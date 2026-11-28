@@ -9,7 +9,7 @@ Closes #
 
 ## 驗證／Verification
 
-- [ ] `python scripts/check_all.py`（完整檢查的單一來源：pytest 與覆蓋率、ruff、mypy、pip-audit、test_sdist、bi_english、recite_check、golden、red_on_base；見 CONTRIBUTING.md） / the full check (single source; see CONTRIBUTING.md)
+- [ ] `python scripts/check_all.py`（完整檢查的單一來源：pytest 與覆蓋率、ruff、mypy、pip_audit、test_sdist、bi_english、recite_check、golden、red_on_base；見 CONTRIBUTING.md） / the full check, its single source: pytest with coverage, ruff, mypy, pip_audit, test_sdist, bi_english, recite_check, golden, red_on_base (see CONTRIBUTING.md)
 - [ ] 每個修正都有「修正前會失敗」的 regression test / every fix has a regression test that fails before it
 - [ ] 行為變更已同步 `README*.md`、`docs/configuration*.md` 與兩份 `CHANGELOG` 的 `[Unreleased]` / docs and both CHANGELOGs updated
 
