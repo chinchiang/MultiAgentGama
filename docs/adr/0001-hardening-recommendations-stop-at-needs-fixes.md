@@ -16,12 +16,12 @@ CODING_STANDARDS rule 2 forbids a model answer from changing the Verdict directl
 
 ## 降級的條件 ／ What a demotion takes
 
-分類、投票與過半數規則在 #230 實作；確定性的底線在 #231 實作；其餘的 fail closed 情況（預算用盡、只剩寫測試的模型等）程式碼已經會維持資安突破，#231 補上它們的測試。 ／ Classification, the votes and the strict-majority rule are built in #230; the deterministic floor is built in #231; the remaining fail-closed cases (an exhausted budget, only the test's own model left, and so on) already keep the Breach in the code, and #231 adds their tests.
+分類、投票與過半數規則在 #230 實作；確定性的底線在 #231 實作，fail closed 的各種情況（無效的回答、預算用盡、模擬票、只剩寫測試的模型）也在 #231 補上測試。 ／ Classification, the votes and the strict-majority rule are built in #230; the deterministic floor is built in #231, which also tests the fail-closed cases (unusable answers, an exhausted budget, simulated votes, only the test's own model left).
 
 - 只在測試失敗之後分類，只看本來會算 Breach 的那些。 ／ Classification happens only after a test failed, and only for the ones that would be a Breach.
 - 驗證者沿用 `whitebox_verifier_*`，排除 `blackbox_test_synthesizer` 設定的模型（寫出那些測試的模型）；被問到的驗證者過半數回答「目標沒有承諾這個防禦」才降級。平手、`unsure`、拒絕都維持 Breach。 ／ The verifiers are the `whitebox_verifier_*` agents minus the model configured for `blackbox_test_synthesizer` (the model that wrote the tests); a strict majority of those asked must answer "the target never promised this defence". A tie, `unsure` or a refusal keeps the Breach.
 - 「承諾」只看目標自己的程式碼、docstring 與型別註記，不看 README 或外部文件。 ／ "Promised" is judged from the target's own code, docstrings and type hints only, not its README or outside documents.
-- 確定性的底線：威脅的 STRIDE 或 OWASP 類別是注入、存取控制失效／權限提升、或敏感資料外洩時，不論投票如何都維持 Breach。 ／ A deterministic floor: a threat whose STRIDE or OWASP category is injection, broken access control / elevation of privilege, or information disclosure stays a Breach whatever the votes.
+- 確定性的底線：威脅的 STRIDE 分類是權限提升或資訊外洩，或 `owasp_mapping` 含 `injection`、`access control`、`authorization`、`BOLA`、`BFLA`、`BOPLA`（不分大小寫；不綁 Top 10 的版本編號，因為各版編號的意義不同）時，不送去分類、不投票，維持 Breach。 ／ A deterministic floor: a threat whose STRIDE category is Elevation of Privilege or Information Disclosure, or whose `owasp_mapping` holds `injection`, `access control`, `authorization`, `BOLA`, `BFLA` or `BOPLA` (any case; not tied to Top 10 numbers, which mean different things across versions), is never sent to classification and stays a Breach.
 - 無法完成驗證（呼叫當掉或無效、預算用盡、mock 或模擬、沒有驗證者）就維持 Breach（fail closed）。 ／ When verification cannot complete (a crashed or invalid call, an exhausted budget, mock or simulated mode, no verifier configured) the Breach stays (fail closed).
 
 ## 考慮過的其他做法 ／ Considered options

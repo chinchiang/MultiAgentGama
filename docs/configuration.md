@@ -107,7 +107,7 @@ CLI 啟動時可用 `--config <路徑>` 改用其他設定檔、`--mode` 覆蓋 
 - **白箱審查者由設定檔決定**：所有以 `whitebox_reviewer_` 為前綴的條目都是審查者，各自使用自己的 `name`、`model_alias`、`temperature` 與 `focus`；**新增或刪除條目即改變審查陣容**。發現編號以模型別名前三碼為前綴（`WB-CLA-01`、`WB-DEE-01`、`WB-GLM-01`、`WB-GEM-01`）。審查者可選擇性回傳 `owasp_mapping`（例如 `LLM01:2026`、`API1:2023`），報告會標在該發現旁。若完全沒有 `whitebox_reviewer_*` 條目，白箱審查會跳過並列為證據缺口（判定不會是 `READY_TO_SHIP`）。
 - **交叉驗證者是動態的**：所有以 `whitebox_verifier_` 為前綴的條目都會參與投票；**新增或刪除條目即增減該模型的票數**。每個 model alias 只投一票：路由到已經有驗證者的 alias 的第二個 verifier 條目會被略過並記警告（保留排序後的第一個 agent id）。每筆發現只由「沒有回報它」的模型投票（模型不評審自己的發現）；其他模型也回報過同一缺陷（去重合併時記錄）則算一票確認，但單靠佐證不會讓驗證「已套用」：沒有任何驗證者真正投下 confirm／reject 時，發現仍是未經驗證的假設（已確認數顯示 N/A）。當設定了至少兩個不同的審查模型時，若設定的獨立驗證模型少於兩個，或存在非模擬的審查發現但未完成有效交叉驗證（全為 `unsure` 或無法使用），品質閘門會記錄 `NO_CROSS_VERIFICATION` 證據缺口（判定最多為 `INCONCLUSIVE`，不會是 `READY_TO_SHIP`）。
 - 其餘 agent（測試生成、威脅建模、攻擊場景合成）由程式以固定 `agent_id` 呼叫，設定檔控制其模型與溫度。
-- **驗證者也替黑箱失敗分類**：每個本來會算資安突破的黑箱失敗，交給 `whitebox_verifier_*` 中排除 `blackbox_test_synthesizer` 模型的驗證者（寫出測試的模型不判斷自己的測試），投 `defect`／`hardening`／`unsure`；被問到的驗證者過半數投 `hardening`，才記為強化建議（`NEEDS_FIXES`，不是 `BLOCKED_CRITICAL_RISK`；`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。所以改掉攻擊合成的 `model_alias`，會改變由哪些驗證者分類。
+- **驗證者也替黑箱失敗分類**：每個本來會算資安突破的黑箱失敗，交給 `whitebox_verifier_*` 中排除 `blackbox_test_synthesizer` 模型的驗證者（寫出測試的模型不判斷自己的測試），投 `defect`／`hardening`／`unsure`；被問到的驗證者過半數投 `hardening`，才記為強化建議（`NEEDS_FIXES`，不是 `BLOCKED_CRITICAL_RISK`；`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。所以改掉攻擊合成的 `model_alias`，會改變由哪些驗證者分類。威脅的 STRIDE 分類是權限提升或資訊外洩，或 `owasp_mapping` 含 `injection`、`access control`、`authorization`、`BOLA`、`BFLA`、`BOPLA`（不分大小寫）時，不送去分類，直接維持資安突破（底線，#231）。
 
 ### 現行 agent 一覽
 
