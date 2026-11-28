@@ -190,10 +190,11 @@ def _read_summary(path: str) -> Optional[Dict[str, Any]]:
 
 
 def warnings_for(rc: int, fail_on: str, summary: Optional[Dict[str, Any]]) -> List[str]:
-    """要以 ::warning:: 發出的訊息：判定為 INCONCLUSIVE 而 fail-on 不會因此讓 job 失敗，以及 hybrid／live 模式下
-    每一次模型呼叫都是模擬的（例如來自 fork 的 PR 拿不到 secrets）。
-    The messages emitted as ::warning::: an INCONCLUSIVE verdict that fail-on does not fail the job on, and every
-    model call being simulated in hybrid / live mode (e.g. a pull request from a fork, which gets no secrets)."""
+    """要以 ::warning:: 發出的訊息：判定為 INCONCLUSIVE 而 fail-on 不會因此讓 job 失敗、hybrid／live 模式下
+    每一次模型呼叫都是模擬的（例如來自 fork 的 PR 拿不到 secrets），以及這次執行用的是 local_subprocess 沙盒（不是隔離邊界）。
+    The messages emitted as ::warning::: an INCONCLUSIVE verdict that fail-on does not fail the job on, every model
+    call being simulated in hybrid / live mode (e.g. a pull request from a fork, which gets no secrets), and the run
+    using the local_subprocess sandbox (not an isolation boundary)."""
     warnings: List[str] = []
     if summary and summary.get("all_simulated") and summary.get("execution_mode") in ("hybrid", "live"):
         warnings.append(bi(
