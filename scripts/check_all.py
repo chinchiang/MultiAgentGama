@@ -1,6 +1,6 @@
 """依序跑開 PR 前的完整檢查，把每一步的結束碼與關鍵行寫進摘要 log（完整檢查的單一來源）。
 
-步驟與參數在 `STEPS`：pytest 與覆蓋率、ruff、mypy、pip-audit、`scripts/test_sdist.py`、`scripts/check_bi_english.py`、
+步驟與參數在 `steps()`：pytest 與覆蓋率、ruff、mypy、pip-audit、`scripts/test_sdist.py`、`scripts/check_bi_english.py`、
 `scripts/recite_design_refs.py --check`、`scripts/golden/run.py --against <rev>` 與
 `scripts/check_new_tests_red_on_base.py --against <rev>`，全部用執行這個 script 的 Python 跑。mypy 與 pytest 覆蓋率
 的參數要和 `.github/workflows/tests.yml` 相同（`tests/test_repo_docs.py` 會檢查）。
@@ -34,7 +34,7 @@ while listing untracked files: <git 的警告>」。git 的警告每一行各算
 Runs the full check before a PR in order and writes each step's exit code and key lines to a summary log (the single
 source of the full check).
 
-The steps and their arguments are in `STEPS`: pytest with coverage, ruff, mypy, pip-audit, `scripts/test_sdist.py`,
+The steps and their arguments are in `steps()`: pytest with coverage, ruff, mypy, pip-audit, `scripts/test_sdist.py`,
 `scripts/check_bi_english.py`, `scripts/recite_design_refs.py --check`, `scripts/golden/run.py --against <rev>` and
 `scripts/check_new_tests_red_on_base.py --against <rev>`, all run with the Python running this script. The mypy and
 pytest coverage arguments must equal those in `.github/workflows/tests.yml` (`tests/test_repo_docs.py` checks).

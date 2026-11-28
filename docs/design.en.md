@@ -2,7 +2,7 @@
 
 English ｜ [正體中文（臺灣）](design.md)
 
-This document describes the design of VibeHarness-MAS: why it is built the way it is, how each component works, how data flows between phases, how the quality gate decides, the sandbox security model, and the known limitations. It corresponds to `vibeharness/__init__.py` version `0.15.0` (`[0.15.0]` in `CHANGELOG.md`, 2026-10-31, the dependency and support round: Python 3.11 as the minimum and the locks moving off packages with known vulnerabilities, with no code changes; `[0.14.0]`, 2026-10-17, the agent-call round: the five agents' model calls through one agent-call module, each agent's call plan and run sharing one set of rules, the call log carrying each call's kind; `[0.13.0]`, 2026-10-17, the architecture round: the quality gate, the settings, the model-call transport, the concurrent calls, identity and the shape checks of model answers each in one module, the sandbox, the file scope, the rule scan and the model answers returned as typed values, a model answer of the wrong shape no longer read as zero findings; `[0.12.0]`, 2026-10-12, the sixth review round: Chinese threats and findings no longer merged by mistake, `--changed-since` keeping non-ASCII names and the files under a symlinked target, probe baseline keys including the file, `--estimate` counting the unmutated-copy batch, litellm parameters with a `key` name part reserved; `[0.11.0]`, 2026-10-11, the fifth review round: the Action's verdict only from the audit summary and `extra-args` checked with the CLI's parser, discovered configs that may only lower spend, litellm callback parameters reserved, unsupported-language files and config-file secrets disclosed, hardened report read-back and Docker output caps; `[0.10.1]`, 2026-10-11, was a fix release: JS/TS coverage on Windows also covers a target under `node_modules`; `[0.10.0]` brought stricter discovered configs, the Action no longer overriding the config's cost guard, null keeping the defaults; `[0.9.0]` brought the third review round: the discovered-config guard, the Action `exec`ing the audit, simulated items kept out of SARIF, the VH-AI-006 rewrite, a per-file time cap on the deterministic rules, `--summary-json`; `[0.8.0]` added JS/TS line coverage; `[0.7.1]` was a fix release: the remaining timeout budget no longer gains a second, and the `--init-config` hint; `[0.7.0]` brought the second review round, PyPI packaging, `--init-config` and config discovery; `[0.6.0]` brought review-driven hardening plus `--cache-only`, `[0.5.1]` was a fix release, `[0.5.0]` added optional mutation testing and `[0.4.0]` brought `--baseline`, `--estimate`, JS/TS dynamic test execution and bilingual zh-TW / en output). Every `path:line` reference is to the files at commit `9d915b0` (the release tag will replace it).
+This document describes the design of VibeHarness-MAS: why it is built the way it is, how each component works, how data flows between phases, how the quality gate decides, the sandbox security model, and the known limitations. It corresponds to `vibeharness/__init__.py` version `0.15.0` (`[0.15.0]` in `CHANGELOG.md`, 2026-10-31, the dependency and support round: Python 3.11 as the minimum and the locks moving off packages with known vulnerabilities, with no code changes; `[0.14.0]`, 2026-10-17, the agent-call round: the five agents' model calls through one agent-call module, each agent's call plan and run sharing one set of rules, the call log carrying each call's kind; `[0.13.0]`, 2026-10-17, the architecture round: the quality gate, the settings, the model-call transport, the concurrent calls, identity and the shape checks of model answers each in one module, the sandbox, the file scope, the rule scan and the model answers returned as typed values, a model answer of the wrong shape no longer read as zero findings; `[0.12.0]`, 2026-10-12, the sixth review round: Chinese threats and findings no longer merged by mistake, `--changed-since` keeping non-ASCII names and the files under a symlinked target, probe baseline keys including the file, `--estimate` counting the unmutated-copy batch, litellm parameters with a `key` name part reserved; `[0.11.0]`, 2026-10-11, the fifth review round: the Action's verdict only from the audit summary and `extra-args` checked with the CLI's parser, discovered configs that may only lower spend, litellm callback parameters reserved, unsupported-language files and config-file secrets disclosed, hardened report read-back and Docker output caps; `[0.10.1]`, 2026-10-11, was a fix release: JS/TS coverage on Windows also covers a target under `node_modules`; `[0.10.0]` brought stricter discovered configs, the Action no longer overriding the config's cost guard, null keeping the defaults; `[0.9.0]` brought the third review round: the discovered-config guard, the Action `exec`ing the audit, simulated items kept out of SARIF, the VH-AI-006 rewrite, a per-file time cap on the deterministic rules, `--summary-json`; `[0.8.0]` added JS/TS line coverage; `[0.7.1]` was a fix release: the remaining timeout budget no longer gains a second, and the `--init-config` hint; `[0.7.0]` brought the second review round, PyPI packaging, `--init-config` and config discovery; `[0.6.0]` brought review-driven hardening plus `--cache-only`, `[0.5.1]` was a fix release, `[0.5.0]` added optional mutation testing and `[0.4.0]` brought `--baseline`, `--estimate`, JS/TS dynamic test execution and bilingual zh-TW / en output). Every `path:line` reference is to the files at commit `4eaf29d` (the release tag will replace it).
 
 How this document relates to the others:
 
@@ -79,9 +79,9 @@ flowchart TD
     EXE1 -. "optional" .-> MUT
     EXE1 --> TM
     MUT -.-> TM
-    GATE["Phase 6 Quality Gate<br/>24 evidence-gap checks<br/>BLOCKED / NEEDS_FIXES / INCONCLUSIVE / READY"]
+    GATE["Phase 6 Quality Gate<br/>34 evidence-gap codes<br/>BLOCKED / NEEDS_FIXES / INCONCLUSIVE / READY"]
     BASE["baseline.py load_baseline loads;<br/>tally.py tally_evidence compares<br/>(--baseline)"]
-    CMD -- "reviewer config: no whitebox_reviewer_* /<br/>fewer than two distinct model aliases" --> GATE
+    CMD -- "reviewer config: no whitebox_reviewer_* /<br/>fewer than two distinct models" --> GATE
     P1 -- "parse failures, skipped / oversized files,<br/>unsupported-language files, config files over the caps" --> GATE
     SAST -- "HIGH+ hits; VH-AI-008/009 integrity hits;<br/>incomplete scans (30 s cap)" --> GATE
     GEN -- "findings without a model test" --> GATE
@@ -810,7 +810,7 @@ Other determinism measures: sorted detected languages, sorted `ai_components`, s
 
 ## 15. Test strategy and CI
 
-### 15.1 The test suite (`tests/`, about 1735 tests)
+### 15.1 The test suite (`tests/`, about 2900 tests)
 
 The development workflow and pre-push checks are in `CONTRIBUTING.md`; vulnerability reporting in `SECURITY.md`.
 
@@ -954,7 +954,7 @@ DAST / fuzzing, hypothesis as a test strategy (the Docker sandbox image ships `h
 | INCONCLUSIVE added; simulated runs can never reach READY_TO_SHIP | "no evidence" is not "pass" | offline mode is never green | PR #1 |
 | reject assertion-less tests | an empty test would count as a defended boundary | the model must write a little more | PR #1, #14 (`mock.assert_*`), #24 (decoy helpers) |
 | drop "block when more than N CRITICAL threats" | threats are hypotheses; only executed evidence can block | threat counts are informational only | PR #1 |
-| cross-model verification instead of a single arbiter | Claude used to judge its own findings | needs at least two distinct reviewer model aliases (ideally different model families) | PR #3 |
+| cross-model verification instead of a single arbiter | Claude used to judge its own findings | needs at least two distinct reviewer models (ideally different model families) | PR #3 |
 | Docker sandbox | the local subprocess is not a security boundary | target dependencies must be baked in | PR #4, #14 (nobody, noexec, in-container timeout) |
 | exit 5 separated from verdicts; unknown verdicts fail closed to 3 | CI must not read a harness crash as "the target is defective" | — | PR #14 |
 | unclassified black-box FAILED counts as an evidence gap | it used to be swallowed while the gate still said READY | more INCONCLUSIVE | PR #14 |
@@ -970,7 +970,7 @@ DAST / fuzzing, hypothesis as a test strategy (the Docker sandbox image ships `h
 | deterministic VH-AI rules; the untrusted-code channel; report sanitization | the harness is itself an LLM application, so every trust boundary needs a control that involves no model | rules target specific shapes and can miss | PR #30 |
 | generated test code kept in the reports | live runs showed "passing" tests asserting the defect itself | larger reports | PR #31 |
 | versioned model ids, https only, `prompt_sha256` | provider swaps must be visible; code must not go in clear text to arbitrary hosts; verdicts must trace back to their inputs | — | PR #30 |
-| crashed batches booked as `invalid` calls; a single reviewer model alias is an evidence gap | a missing review must not pass as "nothing found"; copies of one model agreeing is not corroboration | more INCONCLUSIVE | 2026-10-08 |
+| crashed batches booked as `invalid` calls; a single reviewer model is an evidence gap | a missing review must not pass as "nothing found"; copies of one model agreeing is not corroboration | more INCONCLUSIVE | 2026-10-08 |
 | re-ask an unusable answer once before booking `invalid`; `extra_params` passthrough | in live runs most unusable answers were one-off format slips or thinking eating the budget, and each one made the whole run INCONCLUSIVE | one more call; the re-ask is booked `retried` | 0.3.0 |
 | everything moved under the single top-level package `vibeharness/` (the CLI is `vibeharness.cli`; the root `main.py` is a launcher) | generic names such as `core` / `config` / `main` installed into site-packages collided with other packages and shadowed a user project's own `config` | every import path changes (breaking) | 0.3.0 |
 | response cache, partial report on crash, `local_subprocess` resource caps, SARIF `help`, Chinese injection markers, manual live smoke workflow | a re-run paid for every call again; a crash discarded paid-for results; a generated test could exhaust host memory; Code Scanning alerts had no guidance; Chinese projects' injection phrasings were invisible; the live path was verified by hand only | the cache holds model answers; RLIMIT is POSIX-only | 0.3.0 |
@@ -1006,7 +1006,7 @@ DAST / fuzzing, hypothesis as a test strategy (the Docker sandbox image ships `h
 
 ## 18. Appendix
 
-Line numbers refer to the code at commit `9d915b0` (the release tag will replace it); `python scripts/recite_design_refs.py --check` verifies every reference (`tests/test_design_refs.py` runs the same check in CI), and running it without arguments remaps them to the current code.
+Line numbers refer to the code at commit `4eaf29d` (the release tag will replace it); `python scripts/recite_design_refs.py --check` verifies every reference (`tests/test_design_refs.py` runs the same check in CI), and running it without arguments remaps them to the current code.
 
 ### 18.1 Key constants
 
@@ -1076,7 +1076,7 @@ Line numbers refer to the code at commit `9d915b0` (the release tag will replace
 ### 18.2 Key function index
 
 - `vibeharness/cli.py`: `_load_dependencies` 64, `verdict_exit_code` 130, `_writable_location` 143, `_crash_exit` 154, `_init_config` 163, `main` 218, `_build_parser` 279, `_InspectionParser` 271, `parse_args_for_inspection` 486, `_summary_json` 497, `_main` 522
-- `vibeharness/action_runner.py`: `fails_job` 43, `run_cli` 54, `_non_audit_error` 74, `given_flags` 80, `check_extra_args` 92, `config_from_extra_args` 114, `extra_args_main` 120, `_written` 142, `warnings_for` 192, `main` 222
+- `vibeharness/action_runner.py`: `fails_job` 43, `run_cli` 54, `_non_audit_error` 74, `given_flags` 80, `check_extra_args` 92, `config_from_extra_args` 114, `extra_args_main` 120, `_written` 142, `warnings_for` 192, `main` 223
 - `vibeharness/core/harness.py`: `sorted_call_log` 68, `work_dir_for` 150, `select_symbols` 155, `changed_files` 199, `set_mutation` 245, `_build_sandbox` 255, `run_full_pipeline` 272, `GateEvidence` built 555-601, `_write_partial_report` 713
 - `vibeharness/core/gate.py`: `GapCode` 27, `EvidenceGap` 70, `GateLimits` 78, `ReviewEvidence` 88, `ScopeDisclosure` 102, `ExecutionEvidence` 122, `GateEvidence` 137, `GateResult` 150, `evaluate` 160, verdict 148-155, `_evidence_gaps` 193, `_recommendations` 449
 - `vibeharness/core/tally.py`: `_BLOCKING_SEVERITIES` 18, `Split` 22, `EvidenceTally` 32, `_unsplit` 47, `_partition` 52, `_split_blocking` 78, `tally_evidence` 114, untested threats 125, baseline comparison 132-134

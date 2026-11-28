@@ -2,7 +2,7 @@
 
 [English](design.en.md) ｜ 正體中文（臺灣）
 
-本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.15.0`（`CHANGELOG.md` 的 `[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `9d915b0` 的檔案為準（發布時改為 release tag）。
+本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.15.0`（`CHANGELOG.md` 的 `[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `4eaf29d` 的檔案為準（發布時改為 release tag）。
 
 與其他文件的分工：
 
@@ -79,9 +79,9 @@ flowchart TD
     EXE1 -. "選用" .-> MUT
     EXE1 --> TM
     MUT -.-> TM
-    GATE["Phase 6 Quality Gate<br/>24 項 evidence gap 檢查<br/>BLOCKED / NEEDS_FIXES / INCONCLUSIVE / READY"]
+    GATE["Phase 6 Quality Gate<br/>34 個 evidence gap 代碼<br/>BLOCKED / NEEDS_FIXES / INCONCLUSIVE / READY"]
     BASE["baseline.py load_baseline 載入<br/>tally.py tally_evidence 比對<br/>（--baseline）"]
-    CMD -- "審查者設定：沒有 whitebox_reviewer_*／<br/>少於兩個不同的模型別名" --> GATE
+    CMD -- "審查者設定：沒有 whitebox_reviewer_*／<br/>少於兩個不同的模型" --> GATE
     P1 -- "解析失敗、略過／過大的檔案、<br/>不支援語言的檔案、超過上限的設定類檔案" --> GATE
     SAST -- "HIGH 以上命中；VH-AI-008／009 完整性命中；<br/>未完整掃描（30 秒上限）" --> GATE
     GEN -- "沒有模型測試的發現" --> GATE
@@ -810,7 +810,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:9`�
 
 ## 15. 測試策略與 CI
 
-### 15.1 測試套件（`tests/`，約 1735 個測試）
+### 15.1 測試套件（`tests/`，約 2900 個測試）
 
 開發流程與提交前檢查見 `CONTRIBUTING.md`；弱點通報見 `SECURITY.md`。
 
@@ -954,7 +954,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 | 新增 INCONCLUSIVE；模擬執行永遠拿不到 READY_TO_SHIP | 「沒有證據」不等於「通過」 | 離線模式永遠不會綠 | PR #1 |
 | 拒絕無斷言的空測試 | 空測試會被算成「邊界已防禦」 | 模型要多寫一點 | PR #1、#14（防 `mock.assert_*`）、#24（防誘餌 helper） |
 | 移除「超過 N 個 CRITICAL 威脅就封鎖」 | 威脅是假設，只有執行證據能封鎖 | 威脅數只剩資訊價值 | PR #1 |
-| 交叉驗證取代單一仲裁者 | 原本 Claude 會評審自己的發現 | 需要至少兩個不同的審查模型別名（最好是不同的模型家族） | PR #3 |
+| 交叉驗證取代單一仲裁者 | 原本 Claude 會評審自己的發現 | 需要至少兩個不同的審查模型（最好是不同的模型家族） | PR #3 |
 | Docker 沙盒 | 本機子程序不是安全邊界 | 目標相依要 bake 進映像 | PR #4、#14（nobody、noexec、容器內 timeout） |
 | exit 5 與 verdict 分離；未知判定 fail closed 到 3 | CI 不能把 harness 崩潰讀成「目標有缺陷」 | — | PR #14 |
 | 黑箱 FAILED 未分類計入 evidence gap | 過去會被默默吞掉，閘門仍給 READY | 更多 INCONCLUSIVE | PR #14 |
@@ -970,7 +970,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 | 確定性 VH-AI 規則；不受信任程式碼通道；報告消毒 | harness 本身是 LLM 應用，每個信任邊界要有不經模型的控制 | 規則偏向特定形狀，有漏報 | PR #30 |
 | 報告保存生成測試的程式碼 | live 實測發現「通過」的測試在斷言缺陷本身 | 報告變大 | PR #31 |
 | 帶版本號的模型 id、https-only、`prompt_sha256` | 供應商換模型要可見；程式碼不能明文送到任意主機；判定要能對回輸入 | — | PR #30 |
-| 批次崩潰記成 `invalid` 呼叫；只有一個審查模型別名是 evidence gap | 缺席的審查不能以「沒有發現」通過；同一模型的副本彼此同意不是佐證 | 更多 INCONCLUSIVE | 2026-10-08 |
+| 批次崩潰記成 `invalid` 呼叫；只有一個審查模型是 evidence gap | 缺席的審查不能以「沒有發現」通過；同一模型的副本彼此同意不是佐證 | 更多 INCONCLUSIVE | 2026-10-08 |
 | 無法使用的回應先重問一次再記 `invalid`；`extra_params` 透傳 | live 實測中多數無效回應是一次性的格式失誤或思考吃光額度，每一次都讓整輪 INCONCLUSIVE | 多一次呼叫的成本；重問紀錄為 `retried` | 0.3.0 |
 | 所有程式搬進單一頂層套件 `vibeharness/`（CLI 為 `vibeharness.cli`，根目錄 `main.py` 只是薄殼） | `core`／`config`／`main` 等通用名稱安裝進 site-packages 會與其他套件互撞，也會遮蔽使用者專案自己的 `config` | import 路徑全部改變（breaking） | 0.3.0 |
 | 回應快取、崩潰時的部分報告、`local_subprocess` 資源上限、SARIF `help`、中文注入標記、手動 live smoke workflow | 重跑整輪要再付一次錢；崩潰讓已付費的結果歸零；生成測試可吃光主機記憶體；Code Scanning 的 alert 沒有修復指引；中文專案的注入句型看不到；live 路徑只靠人工驗證 | 快取目錄含模型回應；RLIMIT 只在 POSIX | 0.3.0 |
@@ -1006,7 +1006,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 
 ## 18. 附錄
 
-行號對應 commit `9d915b0` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
+行號對應 commit `4eaf29d` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
 
 ### 18.1 關鍵常數
 
@@ -1076,7 +1076,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 ### 18.2 關鍵函式索引
 
 - `vibeharness/cli.py`：`_load_dependencies` 64、`verdict_exit_code` 130、`_writable_location` 143、`_crash_exit` 154、`_init_config` 163、`main` 218、`_build_parser` 279、`_InspectionParser` 271、`parse_args_for_inspection` 486、`_summary_json` 497、`_main` 522
-- `vibeharness/action_runner.py`：`fails_job` 43、`run_cli` 54、`_non_audit_error` 74、`given_flags` 80、`check_extra_args` 92、`config_from_extra_args` 114、`extra_args_main` 120、`_written` 142、`warnings_for` 192、`main` 222
+- `vibeharness/action_runner.py`：`fails_job` 43、`run_cli` 54、`_non_audit_error` 74、`given_flags` 80、`check_extra_args` 92、`config_from_extra_args` 114、`extra_args_main` 120、`_written` 142、`warnings_for` 192、`main` 223
 - `vibeharness/core/harness.py`：`sorted_call_log` 68、`work_dir_for` 150、`select_symbols` 155、`changed_files` 199、`set_mutation` 245、`_build_sandbox` 255、`run_full_pipeline` 272、`GateEvidence` 組成 555-601、`_write_partial_report` 713
 - `vibeharness/core/gate.py`：`GapCode` 27、`EvidenceGap` 70、`GateLimits` 78、`ReviewEvidence` 88、`ScopeDisclosure` 102、`ExecutionEvidence` 122、`GateEvidence` 137、`GateResult` 150、`evaluate` 160、判定 148-155、`_evidence_gaps` 193、`_recommendations` 449
 - `vibeharness/core/tally.py`：`_BLOCKING_SEVERITIES` 18、`Split` 22、`EvidenceTally` 32、`_unsplit` 47、`_partition` 52、`_split_blocking` 78、`tally_evidence` 114、未測試的威脅 125、baseline 比對 132-134
