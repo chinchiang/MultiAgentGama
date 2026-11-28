@@ -137,7 +137,7 @@ agents:
   whitebox_reviewer_deepseek:
     model_alias: "gemini"      # was deepseek
   whitebox_reviewer_glm:
-    model_alias: "gemini"      # was deepseek
+    model_alias: "gemini"      # was glm
   whitebox_reviewer_gemini:
     model_alias: "gemini"      # already gemini
   whitebox_verifier_claude:

@@ -79,9 +79,9 @@ flowchart TD
     EXE1 -. "optional" .-> MUT
     EXE1 --> TM
     MUT -.-> TM
-    GATE["Phase 6 Quality Gate<br/>24 evidence-gap checks<br/>BLOCKED / NEEDS_FIXES / INCONCLUSIVE / READY"]
+    GATE["Phase 6 Quality Gate<br/>34 evidence-gap codes<br/>BLOCKED / NEEDS_FIXES / INCONCLUSIVE / READY"]
     BASE["baseline.py load_baseline loads;<br/>tally.py tally_evidence compares<br/>(--baseline)"]
-    CMD -- "reviewer config: no whitebox_reviewer_* /<br/>fewer than two distinct model aliases" --> GATE
+    CMD -- "reviewer config: no whitebox_reviewer_* /<br/>fewer than two distinct models" --> GATE
     P1 -- "parse failures, skipped / oversized files,<br/>unsupported-language files, config files over the caps" --> GATE
     SAST -- "HIGH+ hits; VH-AI-008/009 integrity hits;<br/>incomplete scans (30 s cap)" --> GATE
     GEN -- "findings without a model test" --> GATE
@@ -810,7 +810,7 @@ Other determinism measures: sorted detected languages, sorted `ai_components`, s
 
 ## 15. Test strategy and CI
 
-### 15.1 The test suite (`tests/`, about 1735 tests)
+### 15.1 The test suite (`tests/`, about 2900 tests)
 
 The development workflow and pre-push checks are in `CONTRIBUTING.md`; vulnerability reporting in `SECURITY.md`.
 
@@ -954,7 +954,7 @@ DAST / fuzzing, hypothesis as a test strategy (the Docker sandbox image ships `h
 | INCONCLUSIVE added; simulated runs can never reach READY_TO_SHIP | "no evidence" is not "pass" | offline mode is never green | PR #1 |
 | reject assertion-less tests | an empty test would count as a defended boundary | the model must write a little more | PR #1, #14 (`mock.assert_*`), #24 (decoy helpers) |
 | drop "block when more than N CRITICAL threats" | threats are hypotheses; only executed evidence can block | threat counts are informational only | PR #1 |
-| cross-model verification instead of a single arbiter | Claude used to judge its own findings | needs at least two distinct reviewer model aliases (ideally different model families) | PR #3 |
+| cross-model verification instead of a single arbiter | Claude used to judge its own findings | needs at least two distinct reviewer models (ideally different model families) | PR #3 |
 | Docker sandbox | the local subprocess is not a security boundary | target dependencies must be baked in | PR #4, #14 (nobody, noexec, in-container timeout) |
 | exit 5 separated from verdicts; unknown verdicts fail closed to 3 | CI must not read a harness crash as "the target is defective" | — | PR #14 |
 | unclassified black-box FAILED counts as an evidence gap | it used to be swallowed while the gate still said READY | more INCONCLUSIVE | PR #14 |

@@ -79,9 +79,9 @@ flowchart TD
     EXE1 -. "選用" .-> MUT
     EXE1 --> TM
     MUT -.-> TM
-    GATE["Phase 6 Quality Gate<br/>24 項 evidence gap 檢查<br/>BLOCKED / NEEDS_FIXES / INCONCLUSIVE / READY"]
+    GATE["Phase 6 Quality Gate<br/>34 個 evidence gap 代碼<br/>BLOCKED / NEEDS_FIXES / INCONCLUSIVE / READY"]
     BASE["baseline.py load_baseline 載入<br/>tally.py tally_evidence 比對<br/>（--baseline）"]
-    CMD -- "審查者設定：沒有 whitebox_reviewer_*／<br/>少於兩個不同的模型別名" --> GATE
+    CMD -- "審查者設定：沒有 whitebox_reviewer_*／<br/>少於兩個不同的模型" --> GATE
     P1 -- "解析失敗、略過／過大的檔案、<br/>不支援語言的檔案、超過上限的設定類檔案" --> GATE
     SAST -- "HIGH 以上命中；VH-AI-008／009 完整性命中；<br/>未完整掃描（30 秒上限）" --> GATE
     GEN -- "沒有模型測試的發現" --> GATE
@@ -810,7 +810,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:9`�
 
 ## 15. 測試策略與 CI
 
-### 15.1 測試套件（`tests/`，約 1735 個測試）
+### 15.1 測試套件（`tests/`，約 2900 個測試）
 
 開發流程與提交前檢查見 `CONTRIBUTING.md`；弱點通報見 `SECURITY.md`。
 
@@ -954,7 +954,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 | 新增 INCONCLUSIVE；模擬執行永遠拿不到 READY_TO_SHIP | 「沒有證據」不等於「通過」 | 離線模式永遠不會綠 | PR #1 |
 | 拒絕無斷言的空測試 | 空測試會被算成「邊界已防禦」 | 模型要多寫一點 | PR #1、#14（防 `mock.assert_*`）、#24（防誘餌 helper） |
 | 移除「超過 N 個 CRITICAL 威脅就封鎖」 | 威脅是假設，只有執行證據能封鎖 | 威脅數只剩資訊價值 | PR #1 |
-| 交叉驗證取代單一仲裁者 | 原本 Claude 會評審自己的發現 | 需要至少兩個不同的審查模型別名（最好是不同的模型家族） | PR #3 |
+| 交叉驗證取代單一仲裁者 | 原本 Claude 會評審自己的發現 | 需要至少兩個不同的審查模型（最好是不同的模型家族） | PR #3 |
 | Docker 沙盒 | 本機子程序不是安全邊界 | 目標相依要 bake 進映像 | PR #4、#14（nobody、noexec、容器內 timeout） |
 | exit 5 與 verdict 分離；未知判定 fail closed 到 3 | CI 不能把 harness 崩潰讀成「目標有缺陷」 | — | PR #14 |
 | 黑箱 FAILED 未分類計入 evidence gap | 過去會被默默吞掉，閘門仍給 READY | 更多 INCONCLUSIVE | PR #14 |

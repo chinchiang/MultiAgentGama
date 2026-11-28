@@ -137,7 +137,7 @@ agents:
   whitebox_reviewer_deepseek:
     model_alias: "gemini"      # 原為 deepseek
   whitebox_reviewer_glm:
-    model_alias: "gemini"      # 原為 deepseek
+    model_alias: "gemini"      # 原為 glm
   whitebox_reviewer_gemini:
     model_alias: "gemini"      # 原本就是 gemini
   whitebox_verifier_claude:
