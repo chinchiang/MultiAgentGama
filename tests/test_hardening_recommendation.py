@@ -6,25 +6,28 @@ NEEDS_FIXES (#230). Runs the whole pipeline on `clean_live_run`."""
 import json
 import re
 
+import pytest
+
 from clean_live import respond
 
 # 失敗在自己斷言上的攻擊測試：在 master 上它是資安突破 ／ An attack test failing on its own assertion: a Breach on master
 _FAILING_ATTACK = "from calc import add\n\n\ndef test_the_sum_is_audited():\n    assert add(2, 3) == 6, 'no audit trail'\n"
 
 
-def _responder(votes, attacks=None):
+def _responder(votes, attacks=None, threat=None):
     """乾淨的回答，只換掉攻擊測試（讓它們失敗）與分類呼叫的回答。`votes(alias, test_id)` 回傳那個驗證者模型對那支
     測試的票；`attacks` 是威脅 id -> 攻擊測試的程式碼（預設只有 THREAT-01，以自己的斷言失敗）。
     The clean answers with the attack tests replaced (so they fail) and the classification calls answered.
     `votes(alias, test_id)` returns that verifier model's vote on that test; `attacks` maps threat id to attack test
-    code (by default only THREAT-01, failing on its own assertion)."""
+    code (by default only THREAT-01, failing on its own assertion); `threat` overrides fields of every modeled threat
+    (e.g. its `stride_category` or `owasp_mapping`)."""
     attacks = attacks or {"THREAT-01": _FAILING_ATTACK}
 
     def answer(system, user):
-        if "Threat Modeling Specialist" in system and len(attacks) > 1:
+        if "Threat Modeling Specialist" in system and (len(attacks) > 1 or threat):
             base = json.loads(respond(system, user))
-            threat = base["threats"][0]
-            base["threats"] = [dict(threat, threat_id=tid, title=f"{threat['title']} ({tid})") for tid in attacks]
+            first = dict(base["threats"][0], **(threat or {}))
+            base["threats"] = [dict(first, threat_id=tid, title=f"{first['title']} ({tid})") for tid in attacks]
             return json.dumps(base)
         if "Offensive Security" in system:
             tid = next(t for t in attacks if t in user)
@@ -117,5 +120,107 @@ def test_a_tie_of_hardening_and_defect_votes_keeps_the_breach(clean_live_run):
     votes = {"claude": "hardening", "glm": "defect"}
     summary = clean_live_run(config=two_verifiers, responder=_responder(lambda alias, test_id: votes[alias]))
     assert _classified(summary) == ["claude", "glm"]
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
+    assert summary.blackbox_hardening_recommendations == 0
+
+
+@pytest.mark.parametrize("threat", [
+    {"stride_category": "Elevation of Privilege"},
+    {"stride_category": "Information Disclosure"},
+    {"owasp_mapping": "A03:2021 - Injection"},
+    {"owasp_mapping": "API1:2023 - BOLA"},
+    {"owasp_mapping": "LLM01:2025 Prompt Injection"},
+    {"owasp_mapping": "A01:2021 - Broken Access Control"},
+], ids=["elevation-of-privilege", "information-disclosure", "injection", "bola", "prompt-injection",
+        "broken-access-control"])
+def test_a_threat_on_the_floor_stays_a_breach_whatever_the_votes(clean_live_run, threat):
+    """確定性的底線（#231）：STRIDE 分類是權限提升或資訊外洩，或 owasp_mapping 指向注入或存取控制失效（關鍵字、
+    不分大小寫）的威脅不送去分類；每位驗證者都會投 hardening 也一樣，維持資安突破。
+    The deterministic floor (#231): a threat whose STRIDE category is Elevation of Privilege or Information
+    Disclosure, or whose owasp_mapping names injection or broken access control (keywords, any case), is not sent to
+    classification, so even with every verifier ready to vote hardening it stays a Breach."""
+    summary = clean_live_run(responder=_responder(lambda alias, test_id: "hardening", threat=threat))
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+    assert _classified(summary) == []
+
+
+def test_a_threat_off_the_floor_is_still_classified(clean_live_run):
+    """底線的關鍵字不會誤中其他類別：Denial of Service／API4 資源耗用的威脅照樣送去分類，多數 hardening 就是強化建議。
+    The floor's keywords do not catch other categories: a Denial of Service / API4 resource-consumption threat is still
+    classified, and a majority of hardening makes it a Hardening recommendation."""
+    summary = clean_live_run(responder=_responder(lambda alias, test_id: "hardening", threat={
+        "stride_category": "Denial of Service", "owasp_mapping": "API4:2023 - Unrestricted Resource Consumption"}))
+    assert summary.overall_status == "NEEDS_FIXES", summary.overall_status
+    assert _classified(summary) == ["claude", "gemini", "glm"]
+
+
+def _hardening_modes(summary):
+    """分類呼叫的模式（live／simulated／invalid），照呼叫紀錄。 ／ The classification calls' modes, from the call log."""
+    return sorted(c.mode for c in summary.agent_calls if c.kind == "hardening" and c.mode != "retried")
+
+
+def test_unusable_classification_answers_keep_the_breach(clean_live_run):
+    """fail closed（#231）：每位驗證者的分類回答形狀都不對，重問後記成無效呼叫；沒有可用的票，維持資安突破，
+    不另外產生強化建議。
+    Fail closed (#231): every verifier's classification answer has the wrong shape and is booked invalid after the
+    re-ask; with no usable vote the Breach stays and no Hardening recommendation appears."""
+    def answer(system, user):
+        if "independent black-box failure classifier" in system:
+            return '{"unrelated": true}'
+        return _responder(lambda alias, test_id: "hardening")(system, user)
+
+    summary = clean_live_run(responder=answer)
+    assert _hardening_modes(summary) == ["invalid", "invalid", "invalid"]
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+
+
+def test_only_the_synthesizers_own_model_as_verifier_keeps_the_breach(clean_live_run):
+    """fail closed（#231）：只留 deepseek 的驗證者，而攻擊合成也用 deepseek：沒有驗證者能判斷，不發分類呼叫，
+    維持資安突破。
+    Fail closed (#231): only deepseek's verifier is left, and attack synthesis runs on deepseek too: no verifier may
+    judge, no classification call is made, and the Breach stays."""
+    def only_deepseek(config):
+        for alias in ("claude", "glm", "gemini"):
+            del config["agents"][f"whitebox_verifier_{alias}"]
+
+    summary = clean_live_run(config=only_deepseek, responder=_responder(lambda alias, test_id: "hardening"))
+    assert _classified(summary) == []
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
+    assert summary.blackbox_hardening_recommendations == 0
+
+
+def test_an_exhausted_budget_keeps_the_breach(clean_live_run):
+    """fail closed（#231）：hybrid 模式下 max_model_calls 在分類之前用完（分類前有 10 次呼叫），分類呼叫改用模擬，
+    模擬票不算，維持資安突破。
+    Fail closed (#231): in hybrid mode max_model_calls runs out before classification (10 calls come before it), the
+    classification calls are simulated, simulated votes never count, and the Breach stays."""
+    def budget_of_ten(config):
+        config["global"]["max_model_calls"] = 10
+
+    summary = clean_live_run(config=budget_of_ten, responder=_responder(lambda alias, test_id: "hardening"),
+                             mode="hybrid")
+    assert _hardening_modes(summary) == ["simulated", "simulated", "simulated"]
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
+    assert summary.blackbox_hardening_recommendations == 0
+
+
+def test_simulated_classification_votes_keep_the_breach(clean_live_run):
+    """fail closed（#231）：驗證者都改用一個沒設金鑰的模型，hybrid 模式下分類呼叫改用模擬；模擬票不算，維持資安突破。
+    這也代表 mock 模式：mock 的每一票都是模擬的，而 mock 的攻擊合成不寫程式碼，pipeline 上造不出可分類的失敗。
+    Fail closed (#231): the verifiers all route to a model whose key is unset, so in hybrid mode the classification
+    call is simulated; simulated votes never count and the Breach stays. It stands for mock mode too: every mock
+    vote is simulated, and mock attack synthesis writes no code, so the pipeline cannot produce a failure to
+    classify there."""
+    def keyless_verifiers(config):
+        config["models"]["keyless"] = {"model": "openai/keyless-test-model", "api_key_env": "VH_TEST_UNSET_KEY",
+                                       "provider": "openai"}
+        for alias in ("claude", "deepseek", "glm", "gemini"):
+            config["agents"][f"whitebox_verifier_{alias}"]["model_alias"] = "keyless"
+
+    summary = clean_live_run(config=keyless_verifiers, responder=_responder(lambda alias, test_id: "hardening"),
+                             mode="hybrid")
+    assert _hardening_modes(summary) == ["simulated"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
     assert summary.blackbox_hardening_recommendations == 0
