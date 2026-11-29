@@ -340,3 +340,25 @@ def test_a_problem_in_the_baseline_is_known_across_a_move_between_breach_and_har
     # 前提：第一次真的留下了那一種 ／ Premise: the first run really left that kind behind
     assert first.overall_status == ("NEEDS_FIXES" if first_vote == "hardening" else "BLOCKED_CRITICAL_RISK")
     assert (second.overall_status, _known(second)) == ("READY_TO_SHIP", [(_kind(second_vote), "BB-TEST-THREAT-01")])
+
+
+def _blackbox_fingerprint(clean_live_run, tmp_path, vote, report):
+    """用 `vote` 的票跑一次、寫出 JSON 報告，回傳 BB-TEST-THREAT-01 那一筆的 `fingerprint`（沒有時是 None）。
+    Runs once with `vote` as every vote, writes a JSON report and returns the `fingerprint` of BB-TEST-THREAT-01
+    (None when it has none)."""
+    clean_live_run(responder=_responder(lambda alias, test_id: vote), report=report, output_format="json")
+    payload = json.loads((tmp_path / report).read_text(encoding="utf-8"))
+    item = next(i for i in payload["blackbox_test_results"] if i["test_id"] == "BB-TEST-THREAT-01")
+    return item.get("fingerprint")
+
+
+def test_the_json_report_writes_the_breachs_fingerprint_on_a_hardening_recommendation(clean_live_run, tmp_path):
+    """基準（#232）：JSON 報告裡的強化建議帶 `fingerprint`，而且和同一個威脅記成資安突破時的指紋相同；讀基準時不必
+    重算，報告的使用者也能直接比對。
+    Baseline (#232): a Hardening recommendation in the JSON report carries a `fingerprint`, the same one the threat
+    has when it is booked as a Breach; a Baseline need not recompute it, and readers of the report can compare it
+    directly."""
+    breach = _blackbox_fingerprint(clean_live_run, tmp_path, "defect", "breach.json")
+    assert breach, "premise: the Breach in the JSON report carries a fingerprint"
+    hardening = _blackbox_fingerprint(clean_live_run, tmp_path, "hardening", "hardening.json")
+    assert hardening == breach, f"the Hardening recommendation's fingerprint is {hardening!r}, not the Breach's"
