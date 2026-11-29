@@ -278,3 +278,22 @@ def test_a_failure_whose_threat_is_unknown_is_on_the_floor():
     from vibeharness.agents.blackbox.hardening import on_the_floor
 
     assert on_the_floor(None) is True
+
+
+def test_one_hardening_vote_beside_two_unusable_answers_keeps_the_breach(clean_live_run):
+    """fail closed（#231）：三位被問到的驗證者裡，claude 投 hardening，glm 與 gemini 的回答形狀不對、記成無效；缺票仍算
+    在分母裡，一票 hardening 對三位不過半，維持資安突破。
+    Fail closed (#231): of the three verifiers asked, claude votes hardening and glm's and gemini's answers have the
+    wrong shape and are booked invalid; missing votes still count in the denominator, so one hardening vote out of
+    three is no strict majority and the Breach stays."""
+    votes = _responder(lambda alias, test_id: "hardening")
+
+    def answer(system, user):
+        if "independent black-box failure classifier" in system and "(model: claude)" not in system:
+            return '{"unrelated": true}'
+        return votes(system, user)
+
+    summary = clean_live_run(responder=answer)
+    assert _hardening_modes(summary) == ["invalid", "invalid", "live"]
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
