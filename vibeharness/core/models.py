@@ -394,7 +394,8 @@ class VibeHarnessSummary(BaseModel):
 
 
 class BaselineSuppressedItem(BaseModel):
-    kind: str  # 種類："breach" | "whitebox_failure" | "static" ／ "breach" | "whitebox_failure" | "static"
+    # 種類 ／ Kind: "breach" | "hardening_recommendation" | "whitebox_failure" | "static"
+    kind: str
     id: str
     title: str
     fingerprint: str
