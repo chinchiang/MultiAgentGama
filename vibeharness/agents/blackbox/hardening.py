@@ -139,6 +139,8 @@ class HardeningClassifier:
         # 底線上的威脅不送去分類 ／ Threats on the floor are never sent to classification
         failures = [i for i, r in enumerate(results)
                     if r.is_security_exploit_confirmed and not on_the_floor(threats_by_id.get(r.source_ref or ""))]
+        # 沒有驗證者只是提早結束：讓資安突破維持的是下方 `asked` 為 0（過半數不可能成立）
+        # No verifiers only returns early: what keeps the Breach is `asked` being 0 below (no majority can form)
         if not failures or not self.verifiers:
             return list(results)
         tests_by_id = {t.test_id: t for t in tests}
