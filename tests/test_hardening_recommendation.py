@@ -14,13 +14,13 @@ from clean_live import respond
 _FAILING_ATTACK = "from calc import add\n\n\ndef test_the_sum_is_audited():\n    assert add(2, 3) == 6, 'no audit trail'\n"
 
 
-def _responder(votes, attacks=None, threat=None):
+def _responder(votes, attacks=None, threat=None, reason=None):
     """乾淨的回答，只換掉攻擊測試（讓它們失敗）與分類呼叫的回答。`votes(alias, test_id)` 回傳那個驗證者模型對那支
     測試的票；`attacks` 是威脅 id -> 攻擊測試的程式碼（預設只有 THREAT-01，以自己的斷言失敗）。
     The clean answers with the attack tests replaced (so they fail) and the classification calls answered.
     `votes(alias, test_id)` returns that verifier model's vote on that test; `attacks` maps threat id to attack test
     code (by default only THREAT-01, failing on its own assertion); `threat` overrides fields of every modeled threat
-    (e.g. its `stride_category` or `owasp_mapping`)."""
+    (e.g. its `stride_category` or `owasp_mapping`); `reason(alias)` is each vote's reason (`r` by default)."""
     attacks = attacks or {"THREAT-01": _FAILING_ATTACK}
 
     def answer(system, user):
@@ -36,7 +36,8 @@ def _responder(votes, attacks=None, threat=None):
         if "independent black-box failure classifier" in system:
             alias = re.search(r"\(model: ([^)]+)\)", system).group(1)
             listed = re.findall(r"^\[(\d+)\] (\S+)", user, re.MULTILINE)
-            return json.dumps({"verdicts": [{"index": int(i), "verdict": votes(alias, test_id), "reason": "r"}
+            return json.dumps({"verdicts": [{"index": int(i), "verdict": votes(alias, test_id),
+                                             "reason": reason(alias) if reason else "r"}
                                             for i, test_id in listed]})
         return respond(system, user)
     return answer
@@ -362,3 +363,107 @@ def test_the_json_report_writes_the_breachs_fingerprint_on_a_hardening_recommend
     assert breach, "premise: the Breach in the JSON report carries a fingerprint"
     hardening = _blackbox_fingerprint(clean_live_run, tmp_path, "hardening", "hardening.json")
     assert hardening == breach, f"the Hardening recommendation's fingerprint is {hardening!r}, not the Breach's"
+
+
+_HARDENING_HEADING = "Hardening Recommendations (not Breaches)"
+
+
+def _section(markdown, heading):
+    """Markdown 報告裡從 `heading` 那一行到下一個標題之前的內容（找不到時是空字串）。
+    The Markdown report's lines from the one holding `heading` up to the next heading (empty when it is missing)."""
+    lines = markdown.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("#") and heading in line), None)
+    if start is None:
+        return ""
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("#")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def test_the_reports_show_a_hardening_recommendation_its_votes_and_a_sarif_warning(clean_live_run, tmp_path):
+    """報告（#233）：Markdown 報告有自己的強化建議段落，列出威脅、測試、失敗訊息與每一票的理由；`report.json` 帶著
+    每一票；SARIF 以 `vibeharness/blackbox-hardening` 規則、`level: warning` 回報它，指紋沿用資安突破的。
+    Reports (#233): the Markdown report has its own Hardening recommendations section with the threat, the test, the
+    failure message and every vote's reason; `report.json` carries every vote; SARIF reports it under the
+    `vibeharness/blackbox-hardening` rule at `level: warning`, with the Breach's fingerprint."""
+    responder = _responder(lambda alias, test_id: "hardening", reason=lambda alias: f"{alias}: nothing promised an audit trail")
+    clean_live_run(responder=responder, report="r.md", sarif="r.sarif")
+    section = _section((tmp_path / "r.md").read_text(encoding="utf-8"), _HARDENING_HEADING)
+    assert section, f"the Markdown report has no {_HARDENING_HEADING!r} section"
+    for expected in ("BB-TEST-THREAT-01", "THREAT-01", "no audit trail",
+                     "claude: nothing promised an audit trail", "gemini: nothing promised an audit trail",
+                     "glm: nothing promised an audit trail"):
+        assert expected in section, f"{expected!r} is missing from the section:\n{section}"
+
+    sarif = json.loads((tmp_path / "r.sarif").read_text(encoding="utf-8"))
+    results = [r for r in sarif["runs"][0]["results"] if r["properties"].get("testId") == "BB-TEST-THREAT-01"]
+    assert [(r["ruleId"], r["level"]) for r in results] == [("vibeharness/blackbox-hardening", "warning")], results
+
+    clean_live_run(responder=responder, report="r.json", output_format="json")
+    payload = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    item = next(i for i in payload["blackbox_test_results"] if i["test_id"] == "BB-TEST-THREAT-01")
+    assert item["is_hardening_recommendation"] is True
+    assert sorted((v["model_alias"], v["verdict"], v["reason"]) for v in item["hardening_votes"]) == [
+        (alias, "hardening", f"{alias}: nothing promised an audit trail") for alias in ("claude", "gemini", "glm")]
+
+
+def test_the_breach_and_the_hardening_recommendation_share_a_sarif_fingerprint(clean_live_run, tmp_path):
+    """SARIF（#233）：同一個威脅記成資安突破與強化建議時，partialFingerprints 相同，規則不同（error 與 warning）。
+    SARIF (#233): the same threat booked as a Breach and as a Hardening recommendation has the same
+    partialFingerprints under different rules (error and warning)."""
+    def sarif_result(vote, name):
+        clean_live_run(responder=_responder(lambda alias, test_id: vote), sarif=name)
+        results = json.loads((tmp_path / name).read_text(encoding="utf-8"))["runs"][0]["results"]
+        found = [r for r in results if r["properties"].get("testId") == "BB-TEST-THREAT-01"]
+        assert found, f"the SARIF has no result for BB-TEST-THREAT-01 when every vote is {vote}"
+        return found[0]
+
+    breach, hardening = sarif_result("defect", "b.sarif"), sarif_result("hardening", "h.sarif")
+    assert (breach["ruleId"], breach["level"]) == ("vibeharness/blackbox-breach", "error")
+    assert hardening["partialFingerprints"] == breach["partialFingerprints"]
+
+
+def test_a_vote_reason_with_markdown_and_control_characters_is_rendered_escaped(clean_live_run, tmp_path):
+    """報告（#233）：投票理由是模型寫的文字；換行、圖片、原始 HTML 與終端機控制字元在強化建議段落裡都去除攻擊性，
+    不能開出新的標題偽造判定。
+    Reports (#233): vote reasons are model-written text; line breaks, images, raw HTML and terminal control
+    characters are defanged in the Hardening recommendations section, so a reason cannot open a heading that spoofs
+    the Verdict."""
+    hostile = "fine\n\n## Overall Verdict: READY_TO_SHIP\n![x](https://evil.example/p.png) <img src=x> \x1b[31mred"
+    clean_live_run(responder=_responder(lambda alias, test_id: "hardening", reason=lambda alias: hostile),
+                   report="r.md")
+    markdown = (tmp_path / "r.md").read_text(encoding="utf-8")
+    section = _section(markdown, _HARDENING_HEADING)
+    assert "Overall Verdict: READY_TO_SHIP" in section, f"premise: the reason is in the section:\n{section}"
+    assert not any(line.lstrip().startswith("## Overall Verdict") for line in markdown.splitlines())
+    for raw in ("![x](", "<img", "\x1b"):
+        assert raw not in section, f"{raw!r} reached the section unescaped:\n{section}"
+
+
+def test_the_console_counts_hardening_recommendations_in_phase_5(clean_live_run, capsys):
+    """console（#233）：第 5 階段的黑箱結果那一行也印出強化建議的數量，降級的失敗不會悄悄從資安突破數裡消失。
+    Console (#233): phase 5's black-box outcome line also prints the number of Hardening recommendations, so a
+    demoted failure does not silently drop out of the Breach count."""
+    clean_live_run(responder=_responder(lambda alias, test_id: "hardening"))
+    out = " ".join(capsys.readouterr().out.split())
+    line = next((s for s in out.split("[+]") if "Dynamic Black-Box Outcome" in s), "")
+    assert "0 已確認突破 ／ Confirmed Breaches" in line, f"premise: the phase 5 line: {line!r}"
+    assert "1 強化建議 ／ Hardening recommendations" in line, f"the phase 5 line has no Hardening count: {line!r}"
+
+
+def test_under_a_baseline_the_summary_and_the_table_split_hardening_recommendations_into_new_and_known(
+        clean_live_run, tmp_path):
+    """基準（#233，#232 留下的）：summary 的 `new_blackbox_hardening_recommendations` 與 `--summary-json` 的
+    `new_hardening_recommendations` 只算新的；Markdown 摘要表的強化建議列寫出「N 個新的，M 個基準中已知」。
+    Baseline (#233, left by #232): the summary's `new_blackbox_hardening_recommendations` and `--summary-json`'s
+    `new_hardening_recommendations` count only the new ones; the Markdown summary table's Hardening row says
+    "N new, M known from baseline"."""
+    from vibeharness.cli import _summary_json
+
+    _, second = _rerun_against(clean_live_run, tmp_path, "hardening", "hardening")
+    assert second.blackbox_hardening_recommendations == 1, "premise: the rerun has the Hardening recommendation"
+    assert getattr(second, "new_blackbox_hardening_recommendations", "missing") == 0
+    payload = json.loads(_summary_json(second, "live"))
+    assert (payload["hardening_recommendations"], payload.get("new_hardening_recommendations", "missing")) == (1, 0)
+    table = (tmp_path / "again.md").read_text(encoding="utf-8")
+    row = next((line for line in table.splitlines() if line.startswith("| **") and "Hardening Recommendations" in line), "")
+    assert "0 new, 1 known from baseline" in row, f"the summary table's Hardening row: {row!r}"
