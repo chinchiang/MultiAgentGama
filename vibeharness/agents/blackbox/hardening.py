@@ -16,7 +16,9 @@ from vibeharness.core.codecontext import render_symbols, target_root, truncate_t
 from vibeharness.core.i18n import bi
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.model_output import LIST_OF_OBJECTS, OutputSchema
-from vibeharness.core.models import CodeSymbol, GeneratedTest, TestExecutionResult, ThreatItem, VerificationVote
+from vibeharness.core.models import (
+    CodeSymbol, GeneratedTest, STRIDECategory, TestExecutionResult, ThreatItem, VerificationVote,
+)
 from vibeharness.core.threat_symbols import named_symbols
 
 logger = logging.getLogger("VibeHarness.Hardening")
@@ -31,6 +33,24 @@ CODE_CONTEXT_TOKENS = 8000
 TEST_CODE_TOKENS = 1500
 FAILURE_TOKENS = 300
 SYNTHESIZER_AGENT = "blackbox_test_synthesizer"
+# 確定性的底線（docs/adr/0001，#231）：這些 STRIDE 分類，以及 owasp_mapping 含這些關鍵字（不分大小寫）的威脅，
+# 不送去分類，不論投票都維持資安突破
+# The deterministic floor (docs/adr/0001, #231): threats of these STRIDE categories, or whose owasp_mapping holds one
+# of these keywords (any case), are never sent to classification and stay Breaches whatever the votes
+FLOOR_STRIDE = frozenset({STRIDECategory.ELEVATION_OF_PRIVILEGE, STRIDECategory.INFORMATION_DISCLOSURE})
+FLOOR_OWASP_KEYWORDS = ("injection", "access control", "authorization", "bola", "bfla", "bopla")
+
+
+def on_the_floor(threat: Optional[ThreatItem]) -> bool:
+    """這個威脅落在確定性的底線上：STRIDE 分類是權限提升或資訊外洩，或 owasp_mapping 指向注入或存取控制失效；
+    找不到對應的威脅（None）也算，fail closed。
+    The threat is on the deterministic floor: its STRIDE category is Elevation of Privilege or Information
+    Disclosure, or its owasp_mapping names injection or broken access control; a threat that cannot be found (None)
+    counts too, failing closed."""
+    if threat is None:
+        return True
+    mapping = (threat.owasp_mapping or "").lower()
+    return threat.stride_category in FLOOR_STRIDE or any(k in mapping for k in FLOOR_OWASP_KEYWORDS)
 
 
 def _parse_index(value: object) -> Optional[int]:
@@ -115,11 +135,15 @@ class HardeningClassifier:
         """回傳 `results`，其中過半數驗證者投 hardening 的資安突破改為強化建議（帶著每一張票）；其他結果原樣。
         Returns `results` with each Breach that a strict majority of the verifiers voted hardening turned into a
         Hardening recommendation (carrying every vote); other results unchanged."""
-        failures = [i for i, r in enumerate(results) if r.is_security_exploit_confirmed]
+        threats_by_id = {t.threat_id: t for t in threats}
+        # 底線上的威脅不送去分類 ／ Threats on the floor are never sent to classification
+        failures = [i for i, r in enumerate(results)
+                    if r.is_security_exploit_confirmed and not on_the_floor(threats_by_id.get(r.source_ref or ""))]
+        # 沒有驗證者只是提早結束：讓資安突破維持的是下方 `asked` 為 0（過半數不可能成立）
+        # No verifiers only returns early: what keeps the Breach is `asked` being 0 below (no majority can form)
         if not failures or not self.verifiers:
             return list(results)
         tests_by_id = {t.test_id: t for t in tests}
-        threats_by_id = {t.threat_id: t for t in threats}
         chunks = [failures[i:i + TESTS_PER_CALL] for i in range(0, len(failures), TESTS_PER_CALL)]
         jobs = [(agent_id, chunk) for agent_id in self.verifiers for chunk in chunks]
         replies = ask_batch(
