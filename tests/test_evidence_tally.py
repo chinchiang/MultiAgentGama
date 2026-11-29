@@ -238,3 +238,20 @@ def test_a_baseline_loaded_from_a_report_keeps_each_fingerprints_count(tmp_path)
     tally = tally_evidence(static_findings=[hit, hit.model_copy(), hit.model_copy()], target_dir=TARGET,
                            baseline=baseline)
     assert (len(tally.blocking_rule_hits.new), len(tally.blocking_rule_hits.known)) == (1, 2)
+
+
+def test_one_baseline_occurrence_offsets_one_breach_or_hardening_recommendation_not_both():
+    """資安突破與強化建議共用基準裡的次數（#232）：同一個威脅在基準裡出現一次，這次一筆資安突破加一筆強化建議，只有
+    資安突破（先比對）是已知的，強化建議是新的。
+    Breaches and Hardening recommendations share the Baseline's counts (#232): one occurrence of a threat in the
+    Baseline, and this run one Breach plus one Hardening recommendation of it: only the Breach (matched first) is
+    known, and the Hardening recommendation is new."""
+    threat = _threat("THREAT-01")
+    breach = _bb("BB-1", TestStatus.FAILED, breach=True, source_ref=threat.threat_id)
+    hardening = TestExecutionResult(test_id="BB-2", test_type="blackbox_security", status=TestStatus.FAILED,
+                                    is_hardening_recommendation=True, source_ref=threat.threat_id)
+    assert breach_key(breach, threat) == breach_key(hardening, threat)  # 前提：同一個發現身分 ／ premise: one identity
+    tally = tally_evidence(bb_results=[breach, hardening], threats=[threat], target_dir=TARGET,
+                           baseline=Baseline(path="/b.json", breaches={breach_key(breach, threat): 1}))
+    assert (tally.breaches.known, tally.hardening_recommendations.new) == ((breach,), (hardening,))
+    assert [(s.kind, s.id) for s in tally.known_problems] == [("breach", "BB-1")]

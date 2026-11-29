@@ -139,8 +139,12 @@ def _keys_from_report(payload: Dict[str, Any]) -> Baseline:
         if model_simulated and "is_simulated" not in item:
             threat.is_simulated = True
         threats[threat.threat_id] = threat
+    # 強化建議與資安突破共用同一個發現身分（#232），所以兩種都記進 breaches：基準裡的資安突破這次被降級，或反過來，
+    # 都是已知問題
+    # Hardening recommendations share the Breach's Finding identity (#232), so both are recorded in breaches: a
+    # baseline Breach that comes back demoted, or the reverse, is a Known problem
     for item in _dicts(payload.get("blackbox_test_results")):
-        if not item.get("is_security_exploit_confirmed"):
+        if not (item.get("is_security_exploit_confirmed") or item.get("is_hardening_recommendation")):
             continue
         key = item.get("fingerprint")
         if not isinstance(key, str):
@@ -185,10 +189,11 @@ def annotate_report_payload(
     blackbox_results: Iterable[TestExecutionResult],
     threats: Iterable[ThreatItem],
 ) -> Dict[str, Any]:
-    """為 JSON 報告的靜態命中、確認發現、失敗的白箱結果與確認突破就地加上跨執行 ``fingerprint`` 欄位，並回傳 payload。
-    結構描述版本（schema_version）保持不變。
+    """為 JSON 報告的靜態命中、確認發現、失敗的白箱結果、確認突破與強化建議就地加上跨執行 ``fingerprint`` 欄位，
+    並回傳 payload。結構描述版本（schema_version）保持不變。
     Adds cross-run ``fingerprint`` fields in place to the JSON report's static hits, confirmed findings, failed
-    white-box results and confirmed breaches, and returns the payload. The schema version is unchanged."""
+    white-box results, confirmed breaches and Hardening recommendations, and returns the payload. The schema version
+    is unchanged."""
     for item, sf in zip(_dicts(payload["summary"].get("static_findings")), list(static_findings), strict=True):
         item["fingerprint"] = static_key(sf, target_path)
     confirmed = list(confirmed_findings)
@@ -202,7 +207,7 @@ def annotate_report_payload(
                 item["fingerprint"] = key
     threats_by_id = {t.threat_id: t for t in threats}
     for item, r in zip(_dicts(payload.get("blackbox_test_results")), list(blackbox_results), strict=True):
-        if r.is_security_exploit_confirmed:
+        if r.is_security_exploit_confirmed or r.is_hardening_recommendation:
             item["fingerprint"] = breach_key(r, threats_by_id.get(r.source_ref or ""))
     return payload
 
