@@ -297,3 +297,46 @@ def test_one_hardening_vote_beside_two_unusable_answers_keeps_the_breach(clean_l
     assert _hardening_modes(summary) == ["invalid", "invalid", "live"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
     assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+
+
+def _rerun_against(clean_live_run, tmp_path, first_vote, second_vote):
+    """先用 `first_vote` 的票跑一次並寫出 JSON 報告，讀回來當基準，再用 `second_vote` 的票帶著 `--baseline` 重跑；
+    回傳兩次的摘要。
+    Runs once with `first_vote` as every vote and writes a JSON report, loads it as the Baseline, then reruns with
+    `second_vote` under `--baseline`; returns both summaries."""
+    from vibeharness.core.baseline import load_baseline
+
+    first = clean_live_run(responder=_responder(lambda alias, test_id: first_vote), report="base.json",
+                           output_format="json")
+    baseline = load_baseline(str(tmp_path / "base.json"))
+    second = clean_live_run(responder=_responder(lambda alias, test_id: second_vote), baseline=baseline,
+                            report="again.md")
+    return first, second
+
+
+def _known(summary):
+    """已知問題的 (kind, id) ／ The Known problems as (kind, id)."""
+    return [(s.kind, s.id) for s in summary.baseline_suppressed]
+
+
+def _kind(vote):
+    """這次回來的那一種在已知問題裡的 kind ／ The Known problem kind of what came back this time."""
+    return "hardening_recommendation" if vote == "hardening" else "breach"
+
+
+@pytest.mark.parametrize("first_vote, second_vote", [
+    pytest.param("hardening", "hardening", id="hardening-again"),
+    pytest.param("defect", "hardening", id="breach-then-hardening"),
+    pytest.param("hardening", "defect", id="hardening-then-breach"),
+])
+def test_a_problem_in_the_baseline_is_known_across_a_move_between_breach_and_hardening(
+        clean_live_run, tmp_path, first_vote, second_vote):
+    """基準（#232）：強化建議和資安突破共用同一個發現身分（`breach_key`）。基準報告裡的強化建議或資安突破，這次不論
+    回來的是哪一種，都是已知問題：不算進判定，乾淨目標的判定回到 READY_TO_SHIP。
+    Baseline (#232): Hardening recommendations and Breaches share one Finding identity (`breach_key`). A Hardening
+    recommendation or Breach in the baseline report is a Known problem whichever of the two it comes back as: it
+    does not count toward the Verdict, so the clean target's Verdict is READY_TO_SHIP again."""
+    first, second = _rerun_against(clean_live_run, tmp_path, first_vote, second_vote)
+    # 前提：第一次真的留下了那一種 ／ Premise: the first run really left that kind behind
+    assert first.overall_status == ("NEEDS_FIXES" if first_vote == "hardening" else "BLOCKED_CRITICAL_RISK")
+    assert (second.overall_status, _known(second)) == ("READY_TO_SHIP", [(_kind(second_vote), "BB-TEST-THREAT-01")])
