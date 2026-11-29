@@ -42,11 +42,13 @@ FLOOR_OWASP_KEYWORDS = ("injection", "access control", "authorization", "bola", 
 
 
 def on_the_floor(threat: Optional[ThreatItem]) -> bool:
-    """這個威脅落在確定性的底線上：STRIDE 分類是權限提升或資訊外洩，或 owasp_mapping 指向注入或存取控制失效。
+    """這個威脅落在確定性的底線上：STRIDE 分類是權限提升或資訊外洩，或 owasp_mapping 指向注入或存取控制失效；
+    找不到對應的威脅（None）也算，fail closed。
     The threat is on the deterministic floor: its STRIDE category is Elevation of Privilege or Information
-    Disclosure, or its owasp_mapping names injection or broken access control."""
+    Disclosure, or its owasp_mapping names injection or broken access control; a threat that cannot be found (None)
+    counts too, failing closed."""
     if threat is None:
-        return False
+        return True
     mapping = (threat.owasp_mapping or "").lower()
     return threat.stride_category in FLOOR_STRIDE or any(k in mapping for k in FLOOR_OWASP_KEYWORDS)
 

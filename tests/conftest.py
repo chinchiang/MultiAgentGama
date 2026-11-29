@@ -63,7 +63,7 @@ def fake_live(monkeypatch):
 
 @pytest.fixture
 def clean_live_run(fake_live, tmp_path):
-    """乾淨小目標（`tests/clean_live.py` 的 CLEAN_TARGET）在 live 模式＋假 litellm 下跑完整個 pipeline，回傳摘要。
+    """乾淨小目標（`tests/clean_live.py` 的 CLEAN_TARGET）用假 litellm 跑完整個 pipeline（預設 live 模式），回傳摘要。
     `run(files=None, baseline=None, config=None, report="r.md", output_format="md", sarif=None, responder=None,
     mode="live")`：
     先把 files（相對路徑 -> 內容，需要的子目錄會建立）寫進目標（同一個測試裡的後續呼叫沿用同一個目標，前一次寫的
@@ -73,8 +73,8 @@ def clean_live_run(fake_live, tmp_path):
     `clean_live.respond_with`）；`mode` 是執行模式（預設 live；hybrid 讓缺金鑰或預算用盡的呼叫改用模擬）。
     `run.config_path` 是最近一次用的設定檔，`run.target` 是目標目錄（給 `files` 寫不出來的東西用，例如 symlink）。乾淨的一次是 READY_TO_SHIP
     （`tests/test_clean_live_run.py`）。
-    Runs the whole pipeline on the clean small target (CLEAN_TARGET in `tests/clean_live.py`) in live mode with the
-    fake litellm and returns the summary. `run(files=None, baseline=None, config=None, report="r.md",
+    Runs the whole pipeline on the clean small target (CLEAN_TARGET in `tests/clean_live.py`) with the fake litellm
+    (live mode by default) and returns the summary. `run(files=None, baseline=None, config=None, report="r.md",
     output_format="md", sarif=None, responder=None, mode="live")`: files (relative path -> content, with any
     subdirectory they need created) are written into the target first (later calls in the same test reuse that target, so earlier files are
     still there); `baseline` is the Baseline of `--baseline`; `config` is a function editing the config dict, applied

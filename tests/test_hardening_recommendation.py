@@ -42,9 +42,14 @@ def _responder(votes, attacks=None, threat=None):
     return answer
 
 
+def _hardening_calls(summary):
+    """呼叫紀錄裡的分類呼叫（不含重問的中間紀錄）。 ／ The classification calls in the call log (re-asks excluded)."""
+    return [c for c in summary.agent_calls if c.kind == "hardening" and c.mode != "retried"]
+
+
 def _classified(summary):
     """分類呼叫被問到的模型別名（照呼叫紀錄）。 ／ The model aliases the classification calls asked (from the call log)."""
-    return sorted(c.model_alias for c in summary.agent_calls if c.kind == "hardening" and c.mode != "retried")
+    return sorted(c.model_alias for c in _hardening_calls(summary))
 
 
 def test_a_majority_of_hardening_votes_makes_the_failure_a_hardening_recommendation_and_the_verdict_needs_fixes(
@@ -131,8 +136,11 @@ def test_a_tie_of_hardening_and_defect_votes_keeps_the_breach(clean_live_run):
     {"owasp_mapping": "API1:2023 - BOLA"},
     {"owasp_mapping": "LLM01:2025 Prompt Injection"},
     {"owasp_mapping": "A01:2021 - Broken Access Control"},
+    {"owasp_mapping": "Broken Function Level Authorization"},
+    {"owasp_mapping": "API5:2023 - BFLA"},
+    {"owasp_mapping": "API3:2023 - BOPLA"},
 ], ids=["elevation-of-privilege", "information-disclosure", "injection", "bola", "prompt-injection",
-        "broken-access-control"])
+        "broken-access-control", "authorization", "bfla", "bopla"])
 def test_a_threat_on_the_floor_stays_a_breach_whatever_the_votes(clean_live_run, threat):
     """確定性的底線（#231）：STRIDE 分類是權限提升或資訊外洩，或 owasp_mapping 指向注入或存取控制失效（關鍵字、
     不分大小寫）的威脅不送去分類；每位驗證者都會投 hardening 也一樣，維持資安突破。
@@ -157,7 +165,7 @@ def test_a_threat_off_the_floor_is_still_classified(clean_live_run):
 
 def _hardening_modes(summary):
     """分類呼叫的模式（live／simulated／invalid），照呼叫紀錄。 ／ The classification calls' modes, from the call log."""
-    return sorted(c.mode for c in summary.agent_calls if c.kind == "hardening" and c.mode != "retried")
+    return sorted(c.mode for c in _hardening_calls(summary))
 
 
 def test_unusable_classification_answers_keep_the_breach(clean_live_run):
@@ -188,22 +196,57 @@ def test_only_the_synthesizers_own_model_as_verifier_keeps_the_breach(clean_live
     summary = clean_live_run(config=only_deepseek, responder=_responder(lambda alias, test_id: "hardening"))
     assert _classified(summary) == []
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
-    assert summary.blackbox_hardening_recommendations == 0
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+
+
+def test_no_verifier_configured_keeps_the_breach(clean_live_run):
+    """fail closed（#231）：四個 whitebox_verifier_* 都拿掉，沒有人能分類，不發分類呼叫，維持資安突破。
+    Fail closed (#231): with all four whitebox_verifier_* agents removed nobody can classify, no classification call
+    is made, and the Breach stays."""
+    def no_verifiers(config):
+        for alias in ("claude", "deepseek", "glm", "gemini"):
+            del config["agents"][f"whitebox_verifier_{alias}"]
+
+    summary = clean_live_run(config=no_verifiers, responder=_responder(lambda alias, test_id: "hardening"))
+    assert _classified(summary) == []
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+
+
+def test_a_crashing_classification_call_keeps_the_breach(clean_live_run):
+    """fail closed（#231）：分類呼叫在供應商那邊每次都拋出例外；hybrid 模式下重試用完就改用模擬，模擬票不算，
+    維持資安突破。
+    Fail closed (#231): the classification call raises at the provider on every attempt; in hybrid mode it falls
+    back to the simulation once the retries are spent, simulated votes never count, and the Breach stays."""
+    def answer(system, user):
+        if "independent black-box failure classifier" in system:
+            raise RuntimeError("provider exploded")
+        return _responder(lambda alias, test_id: "hardening")(system, user)
+
+    summary = clean_live_run(responder=answer, mode="hybrid")
+    assert _hardening_modes(summary) == ["simulated", "simulated", "simulated"]
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
 
 
 def test_an_exhausted_budget_keeps_the_breach(clean_live_run):
-    """fail closed（#231）：hybrid 模式下 max_model_calls 在分類之前用完（分類前有 10 次呼叫），分類呼叫改用模擬，
-    模擬票不算，維持資安突破。
-    Fail closed (#231): in hybrid mode max_model_calls runs out before classification (10 calls come before it), the
-    classification calls are simulated, simulated votes never count, and the Breach stays."""
-    def budget_of_ten(config):
-        config["global"]["max_model_calls"] = 10
+    """fail closed（#231）：hybrid 模式下 max_model_calls 剛好在分類之前用完，分類呼叫改用模擬，模擬票不算，維持資安
+    突破。上限從一次不設上限的執行算出（分類之外的呼叫數），不寫死內建設定的呼叫數。
+    Fail closed (#231): in hybrid mode max_model_calls runs out just before classification, the classification calls
+    are simulated, simulated votes never count, and the Breach stays. The cap is counted from a run without one (the
+    calls other than classification), not hard-coded from the bundled config."""
+    votes = _responder(lambda alias, test_id: "hardening")
+    uncapped = clean_live_run(responder=votes, mode="hybrid")
+    before = sum(1 for c in uncapped.agent_calls if c.mode != "retried") - len(_hardening_calls(uncapped))
+    assert _hardening_modes(uncapped) == ["live", "live", "live"], "the uncapped run must classify live"
 
-    summary = clean_live_run(config=budget_of_ten, responder=_responder(lambda alias, test_id: "hardening"),
-                             mode="hybrid")
+    def cap(config):
+        config["global"]["max_model_calls"] = before
+
+    summary = clean_live_run(config=cap, responder=votes, mode="hybrid")
     assert _hardening_modes(summary) == ["simulated", "simulated", "simulated"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
-    assert summary.blackbox_hardening_recommendations == 0
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
 
 
 def test_simulated_classification_votes_keep_the_breach(clean_live_run):
@@ -224,3 +267,14 @@ def test_simulated_classification_votes_keep_the_breach(clean_live_run):
     assert _hardening_modes(summary) == ["simulated"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
     assert summary.blackbox_hardening_recommendations == 0
+
+
+def test_a_failure_whose_threat_is_unknown_is_on_the_floor():
+    """fail closed（#231）：找不到對應威脅的失敗也落在底線上，不送去分類。pipeline 上造不出這種情況（`source_ref`
+    一定對得上同一份威脅清單），所以直接問 `on_the_floor`。
+    Fail closed (#231): a failure whose threat cannot be found is on the floor too and is never classified. The
+    pipeline cannot produce it (`source_ref` always matches the same threat list), so this asks `on_the_floor`
+    directly."""
+    from vibeharness.agents.blackbox.hardening import on_the_floor
+
+    assert on_the_floor(None) is True
