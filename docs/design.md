@@ -2,7 +2,7 @@
 
 [English](design.en.md) ｜ 正體中文（臺灣）
 
-本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.15.0`（`CHANGELOG.md` 的 `[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `4c4e2c9` 的檔案為準（發布時改為 release tag）。
+本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.15.0`（`CHANGELOG.md` 的 `[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `63189f0` 的檔案為準（發布時改為 release tag）。
 
 與其他文件的分工：
 
@@ -1006,7 +1006,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 
 ## 18. 附錄
 
-行號對應 commit `4c4e2c9` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
+行號對應 commit `63189f0` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
 
 ### 18.1 關鍵常數
 
@@ -1109,7 +1109,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - `vibeharness/agents/whitebox/test_generator.py`：`plan` 95、`generate_tests_for_findings` 109、`_tests_for_finding` 149、`_validate_and_heal` 230、`_has_required_params` 271、`build_offline_probes` 295、`is_usable_test` 41、`_test_drafts` 384、`TESTS_CALL` 410
 - `vibeharness/agents/blackbox/threat_modeler.py`：`_batches` 44、`_listing` 52、`_stride_category` 91、`_rules_guidance` 152、`_llm_rules_guidance` 186、`plan` 243、`model_system` 255、`_merge_duplicate_threats` 356、`_threat_drafts` 382、`_assign_threat_ids` 431、`THREAT_MODEL_CALL` 524、`_simulated_threat_model` 456
 - `vibeharness/agents/blackbox/scenario_builder.py`：`validate_base_url` 53、`check_server_live` 103、`_code_context` 119、`_hosts_outside_base_url` 143、`_effective_port` 189、`plan` 197、`build_test_cases_from_threats` 210、`_test_for_threat` 260、`_reject_offending_hosts` 379、`_attack_test` 393、`_simulated_attack_test` 417、`ATTACK_CALL` 428
-- `vibeharness/agents/blackbox/hardening.py`：`_classification_votes` 87、`_classification_call` 108、`HardeningClassifier` 118、`classify` 132、`_prepare` 170
+- `vibeharness/agents/blackbox/hardening.py`：`_classification_votes` 87、`_classification_call` 108、`HardeningClassifier` 118、`classify` 132、`_prepare` 172
 - `vibeharness/runners/test_executor.py`：`SuiteResult` 55、`_js_sandbox_or_none` 101、`execute_test_suite` 122、`run_mutant_batch` 163、`_run_group` 220、`_run_individually` 316、`_js_coverage_or_none` 349、`_per_test_budget` 359、`_run_js_modules` 370
 - `vibeharness/runners/attribution.py`：`parse_junit` 129、`attribute` 217、`not_run` 321、`mutant_outcome` 331、`_is_harness_failure` 347、`_target_failed_to_load` 419、`_raised_in_target_code` 473、`_js_is_harness_failure` 490、`_js_raised_in_target_code` 513、`_js_exception_summary` 522、`_js_raw_exception_summary` 528、`_js_is_assertion` 558、`_is_assertion` 567、`header_field` 631、`ModuleOutcome` 655、`not_run_for_sandbox` 704、`attribute_module` 730
 - `vibeharness/reports/report_generator.py`：`generate_markdown_report` 143、`generate_json_report` 429、`generate_sarif_report` 466、`add_rule` 498、`_sarif_root` 688、`_sarif_uri` 734、`_sarif_uri_windows` 780、`_inline` 849、`_cell_code` 879、`_generated_tests_section` 897
