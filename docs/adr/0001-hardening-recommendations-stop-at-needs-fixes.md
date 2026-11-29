@@ -22,7 +22,13 @@ CODING_STANDARDS rule 2 forbids a model answer from changing the Verdict directl
 - 驗證者沿用 `whitebox_verifier_*`，排除 `blackbox_test_synthesizer` 設定的模型（寫出那些測試的模型）；被問到的驗證者過半數回答「目標沒有承諾這個防禦」才降級。平手、`unsure`、拒絕都維持 Breach。 ／ The verifiers are the `whitebox_verifier_*` agents minus the model configured for `blackbox_test_synthesizer` (the model that wrote the tests); a strict majority of those asked must answer "the target never promised this defence". A tie, `unsure` or a refusal keeps the Breach.
 - 「承諾」只看目標自己的程式碼、docstring 與型別註記，不看 README 或外部文件。 ／ "Promised" is judged from the target's own code, docstrings and type hints only, not its README or outside documents.
 - 確定性的底線：威脅的 STRIDE 分類是權限提升或資訊外洩，或 `owasp_mapping` 含 `injection`、`access control`、`authorization`、`BOLA`、`BFLA`、`BOPLA`（不分大小寫；不綁 Top 10 的版本編號，因為各版編號的意義不同）時，不送去分類、不投票，維持 Breach。 ／ A deterministic floor: a threat whose STRIDE category is Elevation of Privilege or Information Disclosure, or whose `owasp_mapping` holds `injection`, `access control`, `authorization`, `BOLA`, `BFLA` or `BOPLA` (any case; not tied to Top 10 numbers, which mean different things across versions), is never sent to classification and stays a Breach.
-- 無法完成驗證（呼叫當掉或無效、預算用盡、mock 或模擬、沒有驗證者）就維持 Breach（fail closed）。 ／ When verification cannot complete (a crashed or invalid call, an exhausted budget, mock or simulated mode, no verifier configured) the Breach stays (fail closed).
+- 無法完成驗證（呼叫當掉或無效、預算用盡、mock 或模擬、沒有驗證者、驗證者只剩寫測試的模型、找不到對應的威脅）就維持 Breach（fail closed）。live 模式下預算用盡或供應商錯誤照原本的設計中止整次執行。 ／ When verification cannot complete (a crashed or invalid call, an exhausted budget, mock or simulated mode, no verifier configured, only the test's own model left as verifier, a threat that cannot be found) the Breach stays (fail closed). In live mode an exhausted budget or a provider error aborts the run, as before.
+
+## 已知限制 ／ Known limits
+
+- 底線的規則是確定性的，但它讀的 `stride_category` 與 `owasp_mapping` 是威脅建模的模型寫的；目標裡的提示注入若讓模型把注入類的威脅標成別的類別，底線就擋不住，只剩過半數與 `NEEDS_FIXES` 的上限把關。 ／ The floor's rule is deterministic, but the `stride_category` and `owasp_mapping` it reads are written by the threat-modeling model; a prompt injection in the target that gets an injection threat labelled as something else gets past the floor, leaving only the strict majority and the `NEEDS_FIXES` limit.
+- `owasp_mapping` 是選填的：只歸在 Tampering、又沒寫 mapping 的 SQL 注入不在底線上；`Access-Control`、`SQLi`、`CWE-89` 這類寫法也比對不到。Spoofing 與 API2 Broken Authentication 不在底線內。 ／ `owasp_mapping` is optional: an SQL injection filed under Tampering with no mapping is not on the floor, and spellings such as `Access-Control`, `SQLi` or `CWE-89` do not match. Spoofing and API2 Broken Authentication are not on the floor.
+- 關鍵字比對會誤中（例如 `dependency injection`），方向是保守的：只會讓結果維持 Breach。 ／ Keyword matching can over-match (`dependency injection`, say), on the safe side: it only keeps a Breach.
 
 ## 考慮過的其他做法 ／ Considered options
 
