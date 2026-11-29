@@ -45,6 +45,8 @@ _LINE_BREAK_RE = re.compile(r"[\n\u2028\u2029\x85]+")
 # whenever the numbering shifted. The run-specific ids are kept in each result's properties.
 SARIF_RULE_WHITEBOX = "vibeharness/whitebox-finding"
 SARIF_RULE_BLACKBOX = "vibeharness/blackbox-breach"
+# 強化建議（#233）：level warning，指紋與資安突破相同 ／ Hardening recommendations (#233): level warning, the Breach's fingerprint
+SARIF_RULE_HARDENING = "vibeharness/blackbox-hardening"
 # 確定性 AI 資安規則保有自己的穩定 id：vibeharness/VH-AI-001、...
 # Deterministic AI-security rules keep their own stable ids: vibeharness/VH-AI-001, ...
 SARIF_RULE_STATIC_PREFIX = "vibeharness/"
@@ -108,6 +110,7 @@ HEADING_WHITEBOX_RESULTS = "### " + bi("白箱測試執行結果", "White-Box Te
 HEADING_MUTANTS = "### 🧬 " + bi("突變測試：存活的變異體", "Mutation Testing: Surviving Mutants")
 HEADING_POCS = "### 🚨 " + bi("已確認弱點的概念驗證（PoC）", "Confirmed Vulnerability Proof of Concepts (PoCs)")
 HEADING_UNTESTED_THREATS = "### ⚪ " + bi("未測試的威脅", "Threats Not Tested")
+HEADING_HARDENING = "### 🛡️ " + bi("強化建議（不是資安突破）", "Hardening Recommendations (not Breaches)")
 METRIC_TABLE_HEADER = f"| {bi('指標', 'Metric')} | {bi('數值', 'Value')} | {bi('目標', 'Target')} |"
 PROVENANCE_TABLE_HEADER = (f"| {bi('代理', 'Agent')} | {bi('模型', 'Model')} | {bi('模式', 'Mode')} | "
                            f"{bi('呼叫數', 'Calls')} | {bi('原因', 'Reason')} |")
@@ -128,6 +131,7 @@ STATUS_FAILED = "❌ " + bi("失敗", "FAILED")
 STATUS_ERROR = "⚠️ " + bi("錯誤（不是發現）", "ERROR (not a finding)")
 STATUS_SKIPPED = "⏭️ " + bi("已略過", "SKIPPED")
 OUTCOME_VULNERABLE = "❌ " + bi("存在弱點", "VULNERABLE")
+OUTCOME_HARDENING = "🛡️ " + bi("強化建議", "HARDENING")
 OUTCOME_NOT_RUN = bi("未執行", "not run")
 LABEL_FROM = bi("來自", "from")
 
@@ -254,6 +258,16 @@ class ReportGenerator:
         else:
             breaches, breach_target = f"`{summary.blackbox_security_breaches}`", bi("不容許任何突破", "0 Breaches Tolerated")
         md.append(f"| **{bi('已確認的黑箱資安突破', 'Confirmed Black-Box Security Breaches')}** | {breaches} | {breach_target} |")
+        # 強化建議（#233）：不是資安突破，但讓判定至少是 NEEDS_FIXES；--baseline 時比照突破列，分出新的與已知的
+        # Hardening recommendations (#233): not Breaches, but they keep the Verdict at NEEDS_FIXES or worse; under
+        # --baseline, like the Breach row, the new and the known ones are shown apart
+        hardening_split = _new_and_known(summary, summary.new_blackbox_hardening_recommendations,
+                                         "hardening_recommendation", "個新的", "new")
+        hardening = f"`{summary.blackbox_hardening_recommendations}`" + (f" ({hardening_split})" if hardening_split else "")
+        hardening_target = bi("0 個新的強化建議", "0 new hardening recommendations") if hardening_split \
+            else bi("0 — 不是資安突破，但判定至少是 NEEDS_FIXES", "0 — not Breaches, but the Verdict is NEEDS_FIXES or worse")
+        md.append(f"| **{bi('黑箱強化建議（不是資安突破）', 'Black-Box Hardening Recommendations (not Breaches)')}** | "
+                  f"{hardening} | {hardening_target} |")
         md.append(f"| **{bi('黑箱測試失敗（未分類）', 'Black-Box Tests Failed (unclassified)')}** | `{summary.blackbox_tests_failed}` | "
                   f"{bi('0 — 失敗的攻擊腳本需人工審查', '0 — failing attack scripts need manual review')} |")
         hits = _new_and_known(summary, summary.new_blocking_rule_hits, "static", "個新的 HIGH+", "HIGH+ new")
@@ -385,7 +399,8 @@ class ReportGenerator:
             md.append(BLACKBOX_TABLE_HEADER)
             md.append("| :--- | :--- | :--- | :--- | :--- |")
             for r in blackbox_results:
-                status_icon = OUTCOME_VULNERABLE if r.is_security_exploit_confirmed else self._status_label(r.status)
+                status_icon = (OUTCOME_VULNERABLE if r.is_security_exploit_confirmed
+                               else OUTCOME_HARDENING if r.is_hardening_recommendation else self._status_label(r.status))
                 md.append(f"| {self._cell_code(r.test_id)} | {r.test_type} | {status_icon} | `{r.duration_seconds}s` | {self._cell(r.failure_reason) or bi('邊界已防禦', 'Boundary defended')} |")
 
             # 檢查是否有重現 PoC
@@ -401,6 +416,7 @@ class ReportGenerator:
                     poc_text = clean_model_text(p.reproduction_poc or "")
                     fence = self._fence(poc_text)
                     md.append(f"{fence}{self._fence_lang(p.language)}\n{poc_text}\n{fence}")
+            md.extend(self._hardening_section(blackbox_results, threat_model))
         else:
             md.append(bi("未執行任何黑箱測試。", "No black-box tests executed."))
 
@@ -594,21 +610,45 @@ class ReportGenerator:
                 result["locations"] = [self._location(uri, self._resolve_line(f, symbols))]
             results.append(result)
 
-        # 2. 已確認的黑箱資安突破，若已知則定位在威脅所針對的符號
-        # 2. Confirmed black-box security breaches, located at the symbol the threat targets if known
+        # 2. 已確認的黑箱資安突破與強化建議（#233），若已知則定位在威脅所針對的符號；強化建議用自己的規則、level
+        # warning，指紋與資安突破相同
+        # 2. Confirmed black-box security breaches and Hardening recommendations (#233), located at the symbol the
+        # threat targets if known; a Hardening recommendation has its own rule at level warning and the Breach's
+        # fingerprint
         threats_by_id = {t.threat_id: t for t in threat_model.threats}
         omitted_breaches = 0
+        omitted_hardening = 0
         for r in blackbox_results:
-            if not r.is_security_exploit_confirmed:
+            hardening = r.is_hardening_recommendation
+            if not (r.is_security_exploit_confirmed or hardening):
                 continue
             threat = threats_by_id.get(r.source_ref or "")
-            # 衍生自模擬威脅（或找不到威脅、而威脅模型是模擬的）的突破：攻擊腳本是範本，不列為結果
-            # A breach derived from a simulated threat (or with no known threat in a simulated threat model): the
+            # 衍生自模擬威脅（或找不到威脅、而威脅模型是模擬的）的項目：攻擊腳本是範本，不列為結果
+            # An item derived from a simulated threat (or with no known threat in a simulated threat model): the
             # attack script is a template, so it is not a result
             if threat.is_simulated if threat else threat_model.is_simulated:
-                omitted_breaches += 1
+                if hardening:
+                    omitted_hardening += 1
+                else:
+                    omitted_breaches += 1
                 continue
-            if SARIF_RULE_BLACKBOX not in rule_index:
+            if hardening and SARIF_RULE_HARDENING not in rule_index:
+                add_rule(
+                    SARIF_RULE_HARDENING, bi("黑箱強化建議（不是資安突破）", "Black-box hardening recommendation (not a breach)"),
+                    bi("攻擊測試以自己的斷言失敗，但被問到的驗證者過半數認為它要求的是目標沒有承諾的防禦。",
+                       "An attack test failed on its own assertion, but a strict majority of the verifiers asked found it "
+                       "demands a defence the target never promised."),
+                    "warning",
+                    help_md=bi("這不是資安突破：跨模型驗證者過半數認為測試（`properties.testId`）要求的防禦，目標的程式碼與"
+                               "文件都沒有承諾。每一票與理由在 Markdown 報告的強化建議段落與 `report.json` 的 "
+                               "`hardening_votes`。決定要不要補上這項防禦；補上之後把測試留作回歸防護。",
+                               "This is not a breach: a strict majority of the cross-model verifiers found that the defence "
+                               "the test (`properties.testId`) demands is promised by neither the target's code nor its "
+                               "docs. Every vote and its reason are in the Markdown report's Hardening recommendations "
+                               "section and in `hardening_votes` in `report.json`. Decide whether to add the defence; "
+                               "once added, keep the test as a regression guard."),
+                )
+            if not hardening and SARIF_RULE_BLACKBOX not in rule_index:
                 add_rule(
                     SARIF_RULE_BLACKBOX, bi("已確認的黑箱資安突破", "Confirmed black-box security breach"),
                     bi("由威脅模型衍生、其防禦斷言對目標失敗的攻擊測試。",
@@ -622,17 +662,19 @@ class ReportGenerator:
                                "(`properties.testId`), then add the missing authorization, validation or limit the threat "
                                "(`properties.threatId`) describes and keep the test as a regression guard."),
                 )
+            rule_id = SARIF_RULE_HARDENING if hardening else SARIF_RULE_BLACKBOX
             derived = f" ({bi('衍生自', 'derived from')} {r.source_ref}{': ' + threat.title if threat else ''})" if r.source_ref else ""
-            text = (f"{bi('已確認的資安突破', 'Confirmed security breach')} {r.test_id}{derived}: "
+            label = bi("強化建議", "Hardening recommendation") if hardening else bi("已確認的資安突破", "Confirmed security breach")
+            text = (f"{label} {r.test_id}{derived}: "
                     f"{r.failure_reason or bi('攻擊測試成功', 'the attack test succeeded')}")
             breach: Dict[str, object] = {
-                "ruleId": SARIF_RULE_BLACKBOX,
-                "ruleIndex": rule_index[SARIF_RULE_BLACKBOX],
-                "level": "error",
+                "ruleId": rule_id,
+                "ruleIndex": rule_index[rule_id],
+                "level": "warning" if hardening else "error",
                 "message": {"text": clean_model_text(text)},
                 "partialFingerprints": {"vibeharness/v1": sarif_breach_fingerprint(r, threat)},
-                "properties": {"testId": r.test_id, "threatId": r.source_ref or "", "security_breach": True,
-                               "simulated": False},
+                "properties": {"testId": r.test_id, "threatId": r.source_ref or "", "security_breach": not hardening,
+                               **({"hardening_recommendation": True} if hardening else {}), "simulated": False},
             }
             target = target_symbol(symbols or [], threat) if threat else None
             if target:
@@ -661,6 +703,7 @@ class ReportGenerator:
                     # Omitted simulated items: Code Scanning does not see them, but their number stays auditable
                     "simulated_whitebox_findings_omitted": omitted_findings,
                     "simulated_breaches_omitted": omitted_breaches,
+                    "simulated_hardening_recommendations_omitted": omitted_hardening,
                     **({"generated_at": summary.run.generated_at, "execution_mode": summary.run.execution_mode,
                         "target_git_commit": summary.run.target_git_commit or ""} if summary.run else {}),
                 },
@@ -942,6 +985,31 @@ class ReportGenerator:
                 md.append(f"- **{bi('預期結果', 'Expected outcome')}**: {self._inline(t.expected_outcome)}\n")
                 md.append(f"{fence}{self._fence_lang(t.language)}\n{code}\n{fence}\n")
                 md.append("</details>\n")
+        return md
+
+    def _hardening_section(self, blackbox_results: List[TestExecutionResult],
+                           threat_model: ThreatModelReport) -> List[str]:
+        """強化建議段落（#233）：每一個強化建議的測試、威脅、失敗訊息，以及每一票與它的理由。全是模型寫的文字，
+        都經過 `_inline`／`_code_span`；用清單而不是子標題，段落才只有一個標題。沒有強化建議時是空的。
+        The Hardening recommendations section (#233): each one's test, threat and failure message, and every vote with
+        its reason. All of it is model-written text, so it goes through `_inline` / `_code_span`; it uses a list, not
+        sub-headings, so the section has a single heading. Empty when there is no Hardening recommendation."""
+        items = [r for r in blackbox_results if r.is_hardening_recommendation]
+        if not items:
+            return []
+        threats_by_id = {t.threat_id: t for t in threat_model.threats}
+        md = [f"\n{HEADING_HARDENING}",
+              bi("被問到的驗證者過半數認為這些測試要求的是目標沒有承諾的防禦：它們不是資安突破，但判定至少是 NEEDS_FIXES。",
+                 "A strict majority of the verifiers asked found these tests demand a defence the target never "
+                 "promised: they are not Breaches, but they keep the Verdict at NEEDS_FIXES or worse.")]
+        for r in items:
+            threat = threats_by_id.get(r.source_ref or "")
+            title = f": {self._inline(threat.title)}" if threat else ""
+            md.append(f"- {self._code_span(r.test_id)} ({bi('威脅', 'threat')} {self._code_span(r.source_ref)}{title})")
+            md.append(f"  - {bi('失敗訊息', 'Failure')}: {self._inline(r.failure_reason) or '-'}")
+            for vote in r.hardening_votes:
+                md.append(f"  - {self._code_span(vote.model_alias)} {self._code_span(vote.verdict)}: "
+                          f"{self._inline(vote.reason) or '-'}")
         return md
 
     def _static_section(self, findings: List[StaticFinding]) -> List[str]:
