@@ -76,7 +76,10 @@ def test_verifier_calls_have_no_float_error(tmp_path):
     (target / "w.py").write_text("".join(f"def w_{i}(x):\n    return x + {i}\n\n" for i in range(15 * 25)), encoding="utf-8")
     est = estimate_run(VibeHarnessCommander(config_path=config, execution_mode="mock"), str(target))
     assert est.whitebox_batches == 25
-    verifiers = {c.model_alias: c.calls_typical for c in est.by_agent if c.agent.startswith("whitebox_verifier_")}
+    # 同一批驗證者也有強化建議分類的列（#234），依據欄分得開 ／ The same verifiers also have Hardening classification rows
+    # (#234), told apart by the basis
+    verifiers = {c.model_alias: c.calls_typical for c in est.by_agent
+                 if c.agent.startswith("whitebox_verifier_") and "Hardening classification" not in c.basis}
     assert verifiers == {"claude": 8, "deepseek": 8, "glm": 8, "gemini": 12}
 
 

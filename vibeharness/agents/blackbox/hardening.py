@@ -7,10 +7,11 @@ judge whether it demands a defect fix or a defence the target never promised. On
 verifiers asked vote `hardening` does the failure become a Hardening recommendation; anything else (a tie, unsure, a
 missing vote, Simulated output, no verifier) keeps the Breach."""
 import logging
+import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from vibeharness.core.agent_call import (
-    AgentCall, AgentInput, CallContext, CallKind, Channel, Content, Part, Untrusted, ask_batch,
+    AgentCall, AgentInput, CallContext, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
 )
 from vibeharness.core.codecontext import render_symbols, target_root, truncate_to_tokens
 from vibeharness.core.i18n import bi
@@ -128,6 +129,22 @@ class HardeningClassifier:
         self.verifiers: Dict[str, str] = {
             agent_id: alias for agent_id, alias in verifiers.items() if gateway.settings.model_for(alias) != writer
         }
+
+    def plan(self, failures: float) -> List[PlannedCalls]:
+        """classify 對 `failures` 支底線以外的失敗會發出的呼叫（#234）：每位驗證者每 TESTS_PER_CALL 支一次呼叫。
+        失敗數是情境（執行前不知道，可能不是整數）；底線上的失敗不送去分類，呼叫端傳入前就要扣掉。每次呼叫帶上的
+        程式碼是預算上限：目標程式碼的上下文，加上那一批每支測試的程式碼與失敗訊息。
+        The calls classify would make for `failures` failures off the floor (#234): one call per verifier per
+        TESTS_PER_CALL. The count is a scenario (not known before the run, possibly not whole); failures on the floor
+        are never classified, so the caller leaves them out first. Each call's code is the budget cap: the target's
+        code context plus each test's code and failure message in that batch."""
+        calls = math.ceil(failures / TESTS_PER_CALL) if failures > 0 else 0
+        per_batch = min(failures, TESTS_PER_CALL) if failures > 0 else 0
+        code_tokens = CODE_CONTEXT_TOKENS + math.ceil(per_batch * (TEST_CODE_TOKENS + FAILURE_TOKENS))
+        return [PlannedCalls(agent_id=agent_id, model_alias=alias, kind=CallKind.HARDENING, calls=calls,
+                             json_output=True, code_tokens=code_tokens, exact=False, assigned=failures,
+                             per_call=TESTS_PER_CALL)
+                for agent_id, alias in self.verifiers.items()]
 
     def classify(self, results: Sequence[TestExecutionResult], tests: Sequence[GeneratedTest],
                  threats: Sequence[ThreatItem], symbols: Sequence[CodeSymbol],

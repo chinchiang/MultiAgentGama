@@ -35,9 +35,9 @@ from vibeharness.core.settings import UNCONFIGURED_ALIAS
 # module's HEAL_CODE_TOKENS is a coincidence: one is an observed output, the other an assumed input,
 # and each is tuned on its own.
 _OVERHEAD = {CallKind.REVIEWER: 450, CallKind.VERIFIER: 350, CallKind.TEST_GENERATOR: 700, CallKind.HEAL: 300,
-             CallKind.THREAT_MODELER: 2200, CallKind.SYNTHESIZER: 900}
+             CallKind.THREAT_MODELER: 2200, CallKind.SYNTHESIZER: 900, CallKind.HARDENING: 600}
 _TYPICAL_OUTPUT = {CallKind.REVIEWER: 1500, CallKind.VERIFIER: 600, CallKind.TEST_GENERATOR: 1500, CallKind.HEAL: 1200,
-                   CallKind.THREAT_MODELER: 2500, CallKind.SYNTHESIZER: 1500}
+                   CallKind.THREAT_MODELER: 2500, CallKind.SYNTHESIZER: 1500, CallKind.HARDENING: 400}
 
 
 class CallEstimate(BaseModel):
@@ -126,7 +126,8 @@ def _of_kind(plans: Sequence[PlannedCalls], kind: CallKind) -> PlannedCalls:
 
 
 def estimate_run(
-    commander, target_dir: str, findings_per_batch: float = 3.0, threats_per_batch: float = 4.0
+    commander, target_dir: str, findings_per_batch: float = 3.0, threats_per_batch: float = 4.0,
+    failed_share: float = 0.3, off_floor_share: float = 0.5,
 ) -> RunEstimate:
     """第 1 階段（符號擷取，不涉及模型）加上各代理的呼叫計畫：精確的部分來自符號，其餘依所述假設推出。
     Phase 1 (symbol extraction, no model) plus the agents' call plans: exact where the symbols decide, from the stated
@@ -149,7 +150,8 @@ def estimate_run(
         target_path=target_dir, files_analyzed=len(scope.analyzed_files), symbols=len(symbols),
         whitebox_batches=wb_batches, threat_batches=len(tm_plans),
         assumptions={"findings_per_reviewer_batch": findings_per_batch, "threats_per_batch": threats_per_batch,
-                     "confirmed_share": 0.7, "tests_per_finding": 1.0, "heal_rate": heal_rate},
+                     "confirmed_share": 0.7, "tests_per_finding": 1.0, "heal_rate": heal_rate,
+                     "failed_share": failed_share, "off_floor_share": off_floor_share},
         retry_invalid_output=retry, max_model_calls=gateway.max_model_calls, cache_only=gateway.cache_only,
         # 變異體各一批，再加上先在未變異複本上確認測試通過的那一批
         # One batch per mutant, plus the batch that first confirms the tests pass on the unmutated copy
@@ -209,6 +211,17 @@ def estimate_run(
     est.by_agent.append(_row(*_one_agent(synthesis), synthesis, reask, heal_rate, bi(
         f"~{threats} 個威脅 × 1 次呼叫，+ 修復（典型 {bb_heal_typical}，每個測試最多 {bb_heal.max_per_call}）",
         f"~{threats} threat(s) × 1 call, + heals (typical {bb_heal_typical}, max {bb_heal.max_per_call} per test)")))
+
+    # 6. 強化建議分類（#234）：攻擊測試以自己的斷言失敗的比例，再扣掉底線上的（它們不送去分類）
+    # 6. Hardening classification (#234): the share of attack tests failing on their own assertion, less those on the
+    # floor (they are never classified)
+    failures = threats * failed_share * off_floor_share
+    for plan in commander.hardening_classifier().plan(failures):
+        est.by_agent.append(_row(plan.agent_id, plan.model_alias, [plan], reask, heal_rate, bi(
+            f"強化建議分類：~{failures:.1f} 支底線以外的失敗（{threats} 個威脅 × failed_share {failed_share:g} × "
+            f"off_floor_share {off_floor_share:g}）/ 每次呼叫 {plan.per_call} 支",
+            f"Hardening classification: ~{failures:.1f} failure(s) off the floor ({threats} threat(s) × failed_share "
+            f"{failed_share:g} × off_floor_share {off_floor_share:g}) / {plan.per_call} per call")))
 
     est.calls_exact = sum(c.calls_exact or 0 for c in est.by_agent)
     est.calls_typical = sum(c.calls_typical for c in est.by_agent)
