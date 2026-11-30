@@ -561,3 +561,50 @@ def test_a_mutation_score_on_mostly_invalid_mutants_is_an_evidence_gap(clean_liv
         "a + b + 1 - 0 killed"]
     assert (mutation["score"], mutation["killed"], mutation["invalid"]) == (100.0, 1, 4)
     assert_only_gap(summary, "4 of 5 mutant(s) were invalid")
+
+
+_NO_DEFECTS = "No defects were exposed"
+
+
+def _one_item_of(kind_type, kind):
+    """`Split[kind_type]` 的一筆項目與建議句該點名的 id ／ One item of `Split[kind_type]` and the id a recommendation should name."""
+    item_id = f"ID-{kind}"
+    if kind_type is TestExecutionResult:
+        return _result(item_id, TestStatus.FAILED, source_ref=f"SRC-{kind}"), item_id
+    if kind_type is StaticFinding:
+        return _rule_hit().model_copy(update={"rule_id": item_id}), item_id
+    if kind_type is str:
+        return item_id, item_id
+    raise AssertionError(f"no sample item for Split[{kind_type!r}] ({kind}): add one here")
+
+
+def test_every_tally_kind_that_fails_the_verdict_has_a_recommendation_naming_it():
+    """證據計數裡每一種會讓判定成為 NEEDS_FIXES 或 BLOCKED_CRITICAL_RISK 的計數，各放一筆新的項目：建議要點名它，而且
+    不能說「No defects were exposed」（#230 一開始只有強化建議時，判定是 NEEDS_FIXES，建議卻說沒有缺陷）。計數的種類
+    從 `EvidenceTally` 的欄位讀出，新增的種類也會被檢查。
+    For each kind in the Evidence tally that makes the Verdict NEEDS_FIXES or BLOCKED_CRITICAL_RISK, one new item: a
+    recommendation names it, and none says "No defects were exposed" (when #230 first had only a Hardening
+    recommendation, the Verdict was NEEDS_FIXES while the recommendation said no defect was exposed). The kinds are
+    read from `EvidenceTally`'s fields, so a new kind is checked too."""
+    import dataclasses
+    import typing
+
+    from vibeharness.core.tally import EvidenceTally, Split
+
+    hints = typing.get_type_hints(EvidenceTally)
+    failing = {}
+    for field in dataclasses.fields(EvidenceTally):
+        if typing.get_origin(hints[field.name]) is not Split:
+            continue
+        (kind_type,) = typing.get_args(hints[field.name])
+        item, item_id = _one_item_of(kind_type, field.name)
+        tally = replace(tally_evidence(), **{field.name: Split(all=(item,), new=(item,), known=())})
+        result = gate_evaluate(replace(clean(), tally=tally))
+        if result.verdict in (Verdict.NEEDS_FIXES, Verdict.BLOCKED_CRITICAL_RISK):
+            failing[field.name] = result
+            named = [rec for rec in result.recommendations if item_id in rec]
+            assert named, f"{field.name}: {result.verdict}, but no recommendation names {item_id}: {result.recommendations}"
+            assert not any(_NO_DEFECTS in rec for rec in result.recommendations), (
+                f"{field.name}: {result.verdict}, but a recommendation says {_NO_DEFECTS!r}")
+    # 前提：至少找到現在會讓判定失敗的四種 ／ Premise: at least the four kinds that fail the Verdict today were found
+    assert {"breaches", "hardening_recommendations", "whitebox_failures", "blocking_rule_hits"} <= set(failing), failing
