@@ -386,6 +386,7 @@ class VibeHarnessSummary(BaseModel):
     blocking_rule_hits: Optional[int] = None
     new_whitebox_tests_failed: Optional[int] = None
     new_blackbox_security_breaches: Optional[int] = None
+    new_blackbox_hardening_recommendations: Optional[int] = None
     # --baseline：先前報告已包含的問題（已知問題）列在這裡，且不計入判定（new_ 計數不含它們）
     # --baseline: problems the previous report already contained (Known problems) are listed here and not counted
     # in the verdict (the new_ counts leave them out)

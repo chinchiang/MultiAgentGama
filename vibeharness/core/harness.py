@@ -523,6 +523,10 @@ class VibeHarnessCommander:
             progress.update(phase=5, blackbox_tests=bb_tests, blackbox_results=bb_results)
             bb_tally = tally_evidence(bb_tests=bb_tests, bb_results=bb_results, threats=threat_report.threats)
             bb_breaches = len(bb_tally.breaches.all)
+            # 強化建議另外計數，降級的失敗不會悄悄從資安突破數裡消失（#233）
+            # Hardening recommendations get their own count, so a demoted failure does not silently drop out of the
+            # Breach count (#233)
+            bb_hardening = len(bb_tally.hardening_recommendations.all)
             # 未分類失敗不可悄悄地從閘門中消失（過去曾如此，導致攻擊腳本實際上
             # 正對目標失敗時，整次執行的判定結果仍為 READY_TO_SHIP）
             # An Unclassified failure must not silently disappear from the gate (it used to, letting the run
@@ -533,6 +537,7 @@ class VibeHarnessCommander:
             self.console.print(
                 f"[+] {bi('動態黑箱結果', 'Dynamic Black-Box Outcome')}: [green]{bb_passed} {bi('已防禦', 'Defended')}[/green] | "
                 f"[red]{bb_breaches} {bi('已確認突破', 'Confirmed Breaches')}[/red] | "
+                f"[yellow]{bb_hardening} {bi('強化建議', 'Hardening recommendations')}[/yellow] | "
                 f"[yellow]{len(bb_failed_unclassified)} {bi('失敗（未分類）', 'Failed (unclassified)')}[/yellow] | "
                 f"[yellow]{bb_not_run} {bi('錯誤／未執行', 'Error/Not Run')}[/yellow] | {len(untested_threats)} {bi('個威脅未測試', 'Threats Not Tested')}"
             )
@@ -644,6 +649,7 @@ class VibeHarnessCommander:
                 blackbox_security_breaches=len(tally.breaches.all),
                 new_blackbox_security_breaches=len(tally.breaches.new),
                 blackbox_hardening_recommendations=len(tally.hardening_recommendations.all),
+                new_blackbox_hardening_recommendations=len(tally.hardening_recommendations.new),
                 blackbox_tests_failed=len(tally.unclassified_failures.all),
                 blackbox_tests_not_run=len(tally.blackbox_not_run.all),
                 untested_threat_ids=list(tally.untested_threats.all),
