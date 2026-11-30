@@ -1,6 +1,7 @@
 """--estimate：不呼叫模型即可得知預期的模型呼叫次數與 token 數。
 --estimate: expected model calls and tokens without calling a model."""
 import json
+import math
 import os
 import sys
 
@@ -76,7 +77,10 @@ def test_verifier_calls_have_no_float_error(tmp_path):
     (target / "w.py").write_text("".join(f"def w_{i}(x):\n    return x + {i}\n\n" for i in range(15 * 25)), encoding="utf-8")
     est = estimate_run(VibeHarnessCommander(config_path=config, execution_mode="mock"), str(target))
     assert est.whitebox_batches == 25
-    verifiers = {c.model_alias: c.calls_typical for c in est.by_agent if c.agent.startswith("whitebox_verifier_")}
+    # 同一批驗證者也有強化建議分類的列（#234），依據欄分得開 ／ The same verifiers also have Hardening classification rows
+    # (#234), told apart by the basis
+    verifiers = {c.model_alias: c.calls_typical for c in est.by_agent
+                 if c.agent.startswith("whitebox_verifier_") and "Hardening classification" not in c.basis}
     assert verifiers == {"claude": 8, "deepseek": 8, "glm": 8, "gemini": 12}
 
 
@@ -126,3 +130,42 @@ def test_cli_estimate_calls_no_model_and_exits_zero(monkeypatch, tmp_path, capsy
     assert exit_info.value.code == 0
     payload = json.loads((tmp_path / "e.json").read_text(encoding="utf-8"))
     assert payload["calls_exact"] == 5 and payload["by_agent"][0]["agent"] == "whitebox_reviewer_claude"
+
+
+def test_the_estimate_lists_the_hardening_classification_calls_off_the_floor():
+    """--estimate（#234）：每位強化建議分類的驗證者一列情境呼叫，失敗數 = 威脅數 × failed_share × off_floor_share
+    （底線上的失敗不送去分類），依據欄寫出這兩個假設；`estimate_lines` 印出這幾列。
+    --estimate (#234): one scenario row per Hardening classification verifier, with failures = threats ×
+    failed_share × off_floor_share (failures on the floor are never classified), the basis naming both assumptions;
+    `estimate_lines` prints the rows."""
+    from vibeharness.agents.blackbox.hardening import HardeningClassifier
+
+    commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
+    est = estimate_run(commander, EXAMPLES)
+    assert (est.assumptions.get("failed_share"), est.assumptions.get("off_floor_share")) == (0.3, 0.5), est.assumptions
+    rows = [c for c in est.by_agent if "Hardening classification" in c.basis]
+    verifiers = HardeningClassifier(commander.gateway, commander.debater.verifiers).verifiers
+    assert sorted((c.agent, c.model_alias) for c in rows) == sorted(verifiers.items()), [c.agent for c in est.by_agent]
+    assert all(c.calls_exact is None and c.calls_typical == 1 and "off the floor" in c.basis for c in rows), rows
+    printed = "\n".join(estimate_lines(est))
+    assert printed.count("Hardening classification") == len(rows)
+
+
+def test_the_classified_failures_leave_out_the_floor_and_follow_both_assumptions():
+    """--estimate（#234）：送去分類的失敗數是威脅數 × failed_share × off_floor_share；底線上的失敗（1 - off_floor_share）
+    不算，兩個假設改了，依據欄寫的失敗數跟著改。
+    --estimate (#234): the failures sent to classification are threats × failed_share × off_floor_share; those on the
+    floor (1 - off_floor_share) are left out, and changing either assumption changes the count the basis states."""
+    commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
+
+    def stated(**shares):
+        est = estimate_run(commander, EXAMPLES, **shares)
+        threats = math.ceil(est.assumptions["threats_per_batch"] * est.threat_batches)
+        bases = {c.basis for c in est.by_agent if "Hardening classification" in c.basis}
+        assert len(bases) == 1, bases
+        return threats, bases.pop()
+
+    threats, basis = stated()
+    assert f"~{threats * 0.3 * 0.5:.1f} failure(s) off the floor" in basis, f"the floor is not left out: {basis}"
+    _, everything = stated(failed_share=1.0, off_floor_share=1.0)
+    assert f"~{threats:.1f} failure(s) off the floor" in everything, everything

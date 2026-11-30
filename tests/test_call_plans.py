@@ -6,7 +6,8 @@ import re
 from collections import Counter
 
 from config_files import load_config, write_config
-from vibeharness.agents.blackbox import scenario_builder, threat_modeler
+from vibeharness.agents.blackbox import hardening, scenario_builder, threat_modeler
+from vibeharness.agents.blackbox.hardening import HardeningClassifier
 from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
 from vibeharness.agents.blackbox.threat_modeler import AutomatedThreatModeler
 from vibeharness.agents.whitebox import test_generator
@@ -17,7 +18,9 @@ from vibeharness.agents.whitebox.test_generator import WhiteboxTestGenerator
 from vibeharness.core.codecontext import estimate_tokens
 from vibeharness.core.agent_call import CallKind
 from vibeharness.core.llm_gateway import LLMGateway
-from vibeharness.core.models import FindingSeverity, ReviewFinding, STRIDECategory, ThreatItem
+from vibeharness.core.models import (
+    FindingSeverity, ReviewFinding, STRIDECategory, TestExecutionResult, TestStatus, ThreatItem,
+)
 from vibeharness.core.sanitize import UNTRUSTED_CODE_CLOSE, UNTRUSTED_CODE_OPEN
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -238,3 +241,49 @@ def test_scenario_builder_plan_is_one_call_per_threat_and_bounds_the_heals(scrip
     assert heal.code_tokens > 0 and heal.calls == len(threats)
     healed = sum(_actual(transport, CallKind.HEAL).values())
     assert healed == len(threats) * scenario_builder.HEAL_ATTEMPTS == heal.calls * heal.max_per_call
+
+
+_LISTED_RE = re.compile(r"^\[(\d+)\] ", re.MULTILINE)
+
+
+def _defect_votes(request):
+    """分類者的回答：對請求裡列出的每一支測試都投 defect ／ A classifier's answer: defect on every test the request lists."""
+    listed = _LISTED_RE.findall(request.messages[1]["content"])
+    return {"verdicts": [{"index": int(i), "verdict": "defect", "reason": "r"} for i in listed]}
+
+
+def _failure(i, threat_id):
+    """一支以自己的斷言失敗、本來會算資安突破的攻擊測試 ／ An attack test that failed on its own assertion, a Breach so far."""
+    return TestExecutionResult(test_id=f"BB-{i}", test_type="blackbox_security", status=TestStatus.FAILED,
+                               is_security_exploit_confirmed=True, source_ref=threat_id)
+
+
+def test_hardening_plan_is_one_call_per_verifier_and_batch_of_failures_off_the_floor(scripted):
+    """強化建議分類的計畫（#234）：每位驗證者（排除攻擊合成的模型）每 TESTS_PER_CALL 支失敗一次呼叫；底線上的失敗
+    不送出，所以計畫只算底線以外的失敗。計畫的呼叫數等於 classify 實際送出的。
+    The Hardening classification plan (#234): one call per verifier (the synthesizer's model left out) per
+    TESTS_PER_CALL failures; failures on the floor are never sent, so the plan counts only those off the floor. The
+    planned calls equal those classify actually sends."""
+    transport = scripted({"whitebox_verifier_*": _defect_votes})
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    # 前提：內建設定的攻擊合成模型 deepseek 不在分類者裡 ／ Premise: the bundled synthesizer model, deepseek, is not
+    # among the classifiers
+    assert gateway.settings.alias_for(hardening.SYNTHESIZER_AGENT) == "deepseek"
+    assert "deepseek" not in classifier.verifiers.values() and len(classifier.verifiers) >= 2, classifier.verifiers
+    off_floor = hardening.TESTS_PER_CALL + 2  # 每位驗證者兩次呼叫 ／ two calls per verifier
+    threats = [_threat(i) for i in range(off_floor)] + [
+        _threat(f"F{i}").model_copy(update={"stride_category": STRIDECategory.INFORMATION_DISCLOSURE}) for i in range(3)]
+    results = [_failure(i, t.threat_id) for i, t in enumerate(threats)]
+    assert sum(hardening.on_the_floor(t) for t in threats) == 3  # 前提 ／ premise
+    plans = classifier.plan(off_floor)
+    classifier.classify(results, [], threats, [], None)
+    assert _planned(plans) == _actual(transport) == Counter({(a, m): 2 for a, m in classifier.verifiers.items()})
+    assert not any(p.exact for p in plans)
+    assert {(p.kind, p.assigned, p.per_call) for p in plans} == {(CallKind.HARDENING, off_floor, hardening.TESTS_PER_CALL)}
+    # 實際列給每位驗證者的失敗數就是底線以外的那些 ／ The failures actually listed to each verifier are those off the floor
+    listed = Counter()
+    for r in transport.requests:
+        listed[r.model_alias] += len(_LISTED_RE.findall(r.messages[1]["content"]))
+    assert set(listed.values()) == {off_floor}
+    assert set(_planned(classifier.plan(0)).values()) == {0}

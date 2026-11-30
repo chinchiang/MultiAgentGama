@@ -146,6 +146,12 @@ class VibeHarnessCommander:
         # TypeScript (everything else reads select_symbols' return value)
         self.scope: Optional[ScopeResult] = None
 
+    def hardening_classifier(self) -> HardeningClassifier:
+        """強化建議的分類者：白箱驗證者中排除攻擊合成模型的那些。第 5 階段用它分類，`--estimate` 用它的呼叫計畫（#234）。
+        The Hardening classifier: the white-box verifiers minus the attack synthesizer's model. Phase 5 classifies with
+        it and `--estimate` reads its call plan (#234)."""
+        return HardeningClassifier(self.gateway, self.debater.verifiers)
+
     @staticmethod
     def work_dir_for(target_dir: str) -> str:
         """測試執行所在、也是匯入解析所依據的目錄：目標本身，或單一檔案的父目錄。
@@ -516,7 +522,7 @@ class VibeHarnessCommander:
             # 本來會算資安突破的失敗交給驗證者分類；過半數投 hardening 的改記為強化建議（docs/adr/0001）
             # The failures that would be Breaches go to the verifiers; those a strict majority votes hardening become
             # Hardening recommendations (docs/adr/0001)
-            bb_results = HardeningClassifier(self.gateway, self.debater.verifiers).classify(
+            bb_results = self.hardening_classifier().classify(
                 bb_suite.results, bb_tests, threat_report.threats, symbols, work_dir
             )
             bb_passed = sum(1 for r in bb_results if r.status == TestStatus.PASSED)
