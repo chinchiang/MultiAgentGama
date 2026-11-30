@@ -432,9 +432,12 @@ def test_a_vote_reason_with_markdown_and_control_characters_is_rendered_escaped(
     clean_live_run(responder=_responder(lambda alias, test_id: "hardening", reason=lambda alias: hostile),
                    report="r.md")
     markdown = (tmp_path / "r.md").read_text(encoding="utf-8")
+    # 先查標題：沒轉義的理由會開出這個標題，把段落截斷 ／ The heading first: an unescaped reason opens it and cuts
+    # the section short
+    opened = [line for line in markdown.splitlines() if line.lstrip().startswith("## Overall Verdict")]
+    assert not opened, f"a vote reason opened a heading in the report: {opened}"
     section = _section(markdown, _HARDENING_HEADING)
     assert "Overall Verdict: READY_TO_SHIP" in section, f"premise: the reason is in the section:\n{section}"
-    assert not any(line.lstrip().startswith("## Overall Verdict") for line in markdown.splitlines())
     for raw in ("![x](", "<img", "\x1b"):
         assert raw not in section, f"{raw!r} reached the section unescaped:\n{section}"
 
@@ -467,3 +470,16 @@ def test_under_a_baseline_the_summary_and_the_table_split_hardening_recommendati
     table = (tmp_path / "again.md").read_text(encoding="utf-8")
     row = next((line for line in table.splitlines() if line.startswith("| **") and "Hardening Recommendations" in line), "")
     assert "0 new, 1 known from baseline" in row, f"the summary table's Hardening row: {row!r}"
+
+
+def test_the_black_box_table_labels_a_hardening_recommendation_hardening_not_failed(clean_live_run, tmp_path):
+    """報告（#233）：黑箱結果表裡，強化建議那一列的狀態是「強化建議 ／ HARDENING」，不是一般的 FAILED，也不是
+    資安突破的 VULNERABLE。
+    Reports (#233): in the black-box result table, a Hardening recommendation's row has the status
+    "強化建議 ／ HARDENING", not a plain FAILED and not a Breach's VULNERABLE."""
+    clean_live_run(responder=_responder(lambda alias, test_id: "hardening"), report="r.md")
+    rows = [line for line in (tmp_path / "r.md").read_text(encoding="utf-8").splitlines()
+            if line.startswith("| `BB-TEST-THREAT-01`")]
+    assert len(rows) == 1, f"premise: one black-box table row for BB-TEST-THREAT-01: {rows}"
+    status = rows[0].split(" | ")[2]
+    assert "強化建議 ／ HARDENING" in status, f"the row's status is {status!r}"
