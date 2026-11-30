@@ -667,7 +667,7 @@ class ReportGenerator:
             label = bi("強化建議", "Hardening recommendation") if hardening else bi("已確認的資安突破", "Confirmed security breach")
             text = (f"{label} {r.test_id}{derived}: "
                     f"{r.failure_reason or bi('攻擊測試成功', 'the attack test succeeded')}")
-            breach: Dict[str, object] = {
+            entry: Dict[str, object] = {
                 "ruleId": rule_id,
                 "ruleIndex": rule_index[rule_id],
                 "level": "warning" if hardening else "error",
@@ -680,8 +680,8 @@ class ReportGenerator:
             if target:
                 uri = self._sarif_uri(target.file_path, root)
                 if uri:
-                    breach["locations"] = [self._location(uri, max(1, target.line_start))]
-            results.append(breach)
+                    entry["locations"] = [self._location(uri, max(1, target.line_start))]
+            results.append(entry)
 
         payload = {
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
