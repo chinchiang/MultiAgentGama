@@ -267,6 +267,10 @@ def test_hardening_plan_is_one_call_per_verifier_and_batch_of_failures_off_the_f
     transport = scripted({"whitebox_verifier_*": _defect_votes})
     gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
     classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    # 前提：內建設定的攻擊合成模型 deepseek 不在分類者裡 ／ Premise: the bundled synthesizer model, deepseek, is not
+    # among the classifiers
+    assert gateway.settings.alias_for(hardening.SYNTHESIZER_AGENT) == "deepseek"
+    assert "deepseek" not in classifier.verifiers.values() and len(classifier.verifiers) >= 2, classifier.verifiers
     off_floor = hardening.TESTS_PER_CALL + 2  # 每位驗證者兩次呼叫 ／ two calls per verifier
     threats = [_threat(i) for i in range(off_floor)] + [
         _threat(f"F{i}").model_copy(update={"stride_category": STRIDECategory.INFORMATION_DISCLOSURE}) for i in range(3)]

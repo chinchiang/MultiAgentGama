@@ -1,6 +1,7 @@
 """--estimate：不呼叫模型即可得知預期的模型呼叫次數與 token 數。
 --estimate: expected model calls and tokens without calling a model."""
 import json
+import math
 import os
 import sys
 
@@ -148,3 +149,23 @@ def test_the_estimate_lists_the_hardening_classification_calls_off_the_floor():
     assert all(c.calls_exact is None and c.calls_typical == 1 and "off the floor" in c.basis for c in rows), rows
     printed = "\n".join(estimate_lines(est))
     assert printed.count("Hardening classification") == len(rows)
+
+
+def test_the_classified_failures_leave_out_the_floor_and_follow_both_assumptions():
+    """--estimate（#234）：送去分類的失敗數是威脅數 × failed_share × off_floor_share；底線上的失敗（1 - off_floor_share）
+    不算，兩個假設改了，依據欄寫的失敗數跟著改。
+    --estimate (#234): the failures sent to classification are threats × failed_share × off_floor_share; those on the
+    floor (1 - off_floor_share) are left out, and changing either assumption changes the count the basis states."""
+    commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
+
+    def stated(**shares):
+        est = estimate_run(commander, EXAMPLES, **shares)
+        threats = math.ceil(est.assumptions["threats_per_batch"] * est.threat_batches)
+        bases = {c.basis for c in est.by_agent if "Hardening classification" in c.basis}
+        assert len(bases) == 1, bases
+        return threats, bases.pop()
+
+    threats, basis = stated()
+    assert f"~{threats * 0.3 * 0.5:.1f} failure(s) off the floor" in basis, f"the floor is not left out: {basis}"
+    _, everything = stated(failed_share=1.0, off_floor_share=1.0)
+    assert f"~{threats:.1f} failure(s) off the floor" in everything, everything
