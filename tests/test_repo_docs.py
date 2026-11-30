@@ -718,3 +718,65 @@ def test_contributing_points_at_check_all_in_both_languages():
     with open(os.path.join(REPO_ROOT, "CONTRIBUTING.md"), encoding="utf-8") as f:
         zh, en = f.read().split("\n## English\n", 1)
     assert "scripts/check_all.py" in zh and "scripts/check_all.py" in en
+
+
+_SUMMARY_JSON_START = "`--summary-json PATH`"
+# README 那一句在哪裡結束 ／ Where the README sentence ends
+_SUMMARY_JSON_END = {"README.md": "。它在報告之後寫出", "README.en.md": ". It is written after the report"}
+_PAREN_RE = re.compile(r"[（(]([^（）()]*)[）)]")
+_CODE_RE = re.compile(r"`([^`]+)`")
+
+
+def _summary_json_fields(text, end):
+    """README 的 `--summary-json` 那一句列出的鍵：(頂層鍵, `model_calls` 的子鍵)。括號外的反引號名稱是頂層鍵；緊接在
+    `model_calls` 後面的括號裡、分號之前的是它的子鍵；其他括號是說明，不算。找不到那一句就丟出 ValueError。
+    The keys the README's `--summary-json` sentence lists: (top-level keys, `model_calls`' sub-keys). Backticked names
+    outside parentheses are top-level keys; those in the parentheses right after `model_calls`, before the semicolon,
+    are its sub-keys; other parentheses are explanations. Raises ValueError when the sentence is missing."""
+    start = text.find(_SUMMARY_JSON_START)
+    stop = text.find(end, start)
+    if start < 0 or stop < 0:
+        raise ValueError("missing --summary-json sentence")
+    sentence = text[start + len(_SUMMARY_JSON_START):stop]
+    sub_keys = set()
+    for match in _PAREN_RE.finditer(sentence):
+        if sentence[:match.start()].rstrip().endswith("`model_calls`"):
+            sub_keys = set(_CODE_RE.findall(re.split(r"[;；]", match.group(1))[0]))
+    top_keys = set(_CODE_RE.findall(_PAREN_RE.sub(" ", sentence)))
+    return top_keys, sub_keys
+
+
+@pytest.mark.parametrize("readme", ["README.md", "README.en.md"])
+def test_the_readme_lists_exactly_the_keys_summary_json_writes(readme):
+    """README 中英的 `--summary-json` 欄位清單和 `cli._summary_json` 實際寫出的鍵完全一致：頂層鍵與 `model_calls` 的
+    子鍵都不多也不少（#230 新增 `hardening_recommendations` 時 README 沒跟上，只有審查抓到）。
+    The `--summary-json` field list in both READMEs matches the keys `cli._summary_json` actually writes: neither
+    more nor fewer top-level keys or `model_calls` sub-keys (when #230 added `hardening_recommendations` the README
+    lagged behind, and only review caught it)."""
+    import json
+    from types import SimpleNamespace
+
+    from vibeharness.cli import _summary_json
+
+    summary = SimpleNamespace(agent_calls=[], overall_status="READY_TO_SHIP", inconclusive_reasons=[],
+                              blackbox_hardening_recommendations=0, new_blackbox_hardening_recommendations=0)
+    written = json.loads(_summary_json(summary, "mock"))
+    with open(os.path.join(REPO_ROOT, readme), encoding="utf-8") as f:
+        listed, listed_calls = _summary_json_fields(f.read(), _SUMMARY_JSON_END[readme])
+    assert listed == set(written), (f"{readme}: not written {sorted(listed - set(written))}, "
+                                    f"not listed {sorted(set(written) - listed)}")
+    assert listed_calls == set(written["model_calls"]), (
+        f"{readme}: model_calls not written {sorted(listed_calls - set(written['model_calls']))}, "
+        f"not listed {sorted(set(written['model_calls']) - listed_calls)}")
+
+
+def test_the_summary_json_field_parser_reads_the_sentence_and_refuses_a_missing_one():
+    """解析器本身：括號裡的說明與 `model_calls` 分號後的 `retried` 不算鍵；找不到那一句時丟出錯誤，而不是回傳空集合。
+    The parser itself: explanations in parentheses and the `retried` after `model_calls`' semicolon are not keys; a
+    missing sentence raises instead of returning empty sets."""
+    text = ("x `--summary-json PATH` writes: `tool`, `model_calls` (`total`, `live`; the `retried` asks are not "
+            "counted), `hardening_recommendations` (the number of `NEEDS_FIXES` items). It is written after the report")
+    assert _summary_json_fields(text, ". It is written after the report") == (
+        {"tool", "model_calls", "hardening_recommendations"}, {"total", "live"})
+    with pytest.raises(ValueError, match="missing --summary-json sentence"):
+        _summary_json_fields("no such sentence", ". It is written after the report")
