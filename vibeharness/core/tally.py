@@ -10,7 +10,8 @@ from typing import Callable, Dict, Generic, List, Optional, Sequence, Tuple, Typ
 from vibeharness.core.baseline import Baseline
 from vibeharness.core.identity import breach_key, static_key, whitebox_failure_key
 from vibeharness.core.models import (
-    BaselineSuppressedItem, FindingSeverity, GeneratedTest, ReviewFinding, StaticFinding, TestExecutionResult, ThreatItem,
+    BaselineSuppressedItem, FindingSeverity, GeneratedTest, KnownProblemKind, ReviewFinding, StaticFinding,
+    TestExecutionResult, ThreatItem,
 )
 
 T = TypeVar("T")
@@ -53,7 +54,7 @@ def _unsplit(items: Sequence[T]) -> Split[T]:
 def _partition(
     items: Sequence[T],
     remaining: Dict[str, int],
-    kind: str,
+    kind: KnownProblemKind,
     describe: Callable[[T], Tuple[Optional[str], str, str]],
     suppressed: List[BaselineSuppressedItem],
 ) -> Split[T]:
@@ -107,13 +108,13 @@ def _split_blocking(
 
     threat_keys = dict(baseline.breaches)
     return (
-        _partition(blocking, dict(baseline.static), "static",
+        _partition(blocking, dict(baseline.static), KnownProblemKind.STATIC,
                    lambda sf: (static_key(sf, target_dir),
                                f"{sf.rule_id}@{os.path.basename(sf.file_path)}:{sf.line_number}", sf.title),
                    suppressed),
-        _partition(wb_failures, dict(baseline.findings), "whitebox_failure", _wb_desc, suppressed),
-        _partition(breaches, threat_keys, "breach", _bb_desc, suppressed),
-        _partition(hardening, threat_keys, "hardening_recommendation", _bb_desc, suppressed),
+        _partition(wb_failures, dict(baseline.findings), KnownProblemKind.WHITEBOX_FAILURE, _wb_desc, suppressed),
+        _partition(breaches, threat_keys, KnownProblemKind.BREACH, _bb_desc, suppressed),
+        _partition(hardening, threat_keys, KnownProblemKind.HARDENING_RECOMMENDATION, _bb_desc, suppressed),
         tuple(suppressed),
     )
 

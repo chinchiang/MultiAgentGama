@@ -394,9 +394,19 @@ class VibeHarnessSummary(BaseModel):
     baseline_suppressed: List["BaselineSuppressedItem"] = Field(default_factory=list)
 
 
+class KnownProblemKind(str, Enum):
+    """已知問題（GLOSSARY：Known problem）的種類：證據計數拆分、`baseline_suppressed` 與報告的新舊數量都用它（#244）。
+    值寫進 JSON 報告，是對外契約。
+    The kinds of Known problem (GLOSSARY): the Evidence tally's split, `baseline_suppressed` and the report's new/known
+    counts all use it (#244). The values are written to the JSON report and are part of its contract."""
+    BREACH = "breach"
+    HARDENING_RECOMMENDATION = "hardening_recommendation"
+    WHITEBOX_FAILURE = "whitebox_failure"
+    STATIC = "static"
+
+
 class BaselineSuppressedItem(BaseModel):
-    # 種類 ／ Kind: "breach" | "hardening_recommendation" | "whitebox_failure" | "static"
-    kind: str
+    kind: KnownProblemKind
     id: str
     title: str
     fingerprint: str

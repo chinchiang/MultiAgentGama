@@ -9,6 +9,7 @@ import urllib.parse
 from typing import Dict, List, Optional, Tuple
 from vibeharness.core.models import (
     CodeSymbol,
+    KnownProblemKind,
     MultiModelDebateResult,
     ReviewFinding,
     ThreatModelReport,
@@ -63,7 +64,8 @@ SARIF_RULE_STATIC_PREFIX = "vibeharness/"
 JSON_SCHEMA_VERSION = "3"
 
 
-def _new_and_known(summary: VibeHarnessSummary, new: Optional[int], kind: str, zh_new: str, en_new: str) -> Optional[str]:
+def _new_and_known(summary: VibeHarnessSummary, new: Optional[int], kind: KnownProblemKind, zh_new: str,
+                   en_new: str) -> Optional[str]:
     """--baseline 時摘要表一列的「N 個新的，M 個基準中已知」：新的計入判定，已知的依 kind 數已知問題清單，不用減法算；
     沒有 --baseline 或不是品質閘門產生的摘要時為 None。
     A summary-table row's "N new, M known from baseline" under --baseline: the new ones count toward the verdict, the
@@ -208,7 +210,7 @@ class ReportGenerator:
             if summary.baseline_suppressed:
                 md.append(f"\n**{bi('基準中的已知問題（不計入）', 'Known from baseline (not counted)')}:**")
                 for item in summary.baseline_suppressed:
-                    md.append(f"- {self._code_span(item.id)} ({item.kind}): {self._inline(item.title)}")
+                    md.append(f"- {self._code_span(item.id)} ({item.kind.value}): {self._inline(item.title)}")
             md.append("")
         if summary.inconclusive_reasons:
             md.append(f"**{bi('證據缺口', 'Evidence gaps')}:**")
@@ -252,7 +254,7 @@ class ReportGenerator:
                   f"({bi(f'{n_not_run} 個未執行', f'{n_not_run} not run')}) | {bi('通過率 100%', '100% Pass Rate')} |")
         md.append(f"| **{bi('已建模的 STRIDE 威脅情境', 'STRIDE Threat Scenarios Modeled')}** | `{summary.total_threats_modeled}` | {bi('完整資產涵蓋', 'Full Asset Coverage')} |")
         md.append(f"| **{bi('沒有可執行測試的威脅', 'Threats Without Executable Test')}** | `{len(summary.untested_threat_ids)}` | {bi('0 個未測試', '0 Untested')} |")
-        breach_split = _new_and_known(summary, summary.new_blackbox_security_breaches, "breach", "個新的", "new")
+        breach_split = _new_and_known(summary, summary.new_blackbox_security_breaches, KnownProblemKind.BREACH, "個新的", "new")
         if breach_split:
             breaches, breach_target = f"`{summary.blackbox_security_breaches}` ({breach_split})", bi("0 個新的突破", "0 new breaches")
         else:
@@ -262,7 +264,7 @@ class ReportGenerator:
         # Hardening recommendations (#233): not Breaches, but they keep the Verdict at NEEDS_FIXES or worse; under
         # --baseline, like the Breach row, the new and the known ones are shown apart
         hardening_split = _new_and_known(summary, summary.new_blackbox_hardening_recommendations,
-                                         "hardening_recommendation", "個新的", "new")
+                                         KnownProblemKind.HARDENING_RECOMMENDATION, "個新的", "new")
         hardening = f"`{summary.blackbox_hardening_recommendations}`" + (f" ({hardening_split})" if hardening_split else "")
         hardening_target = bi("0 個新的強化建議", "0 new hardening recommendations") if hardening_split \
             else bi("0 — 不是資安突破，但判定至少是 NEEDS_FIXES", "0 — not Breaches, but the Verdict is NEEDS_FIXES or worse")
@@ -270,7 +272,7 @@ class ReportGenerator:
                   f"{hardening} | {hardening_target} |")
         md.append(f"| **{bi('黑箱測試失敗（未分類）', 'Black-Box Tests Failed (unclassified)')}** | `{summary.blackbox_tests_failed}` | "
                   f"{bi('0 — 失敗的攻擊腳本需人工審查', '0 — failing attack scripts need manual review')} |")
-        hits = _new_and_known(summary, summary.new_blocking_rule_hits, "static", "個新的 HIGH+", "HIGH+ new")
+        hits = _new_and_known(summary, summary.new_blocking_rule_hits, KnownProblemKind.STATIC, "個新的 HIGH+", "HIGH+ new")
         target = bi("0 個新的 HIGH+", "0 new HIGH+") if hits else "0 HIGH+"
         if not hits and summary.blocking_rule_hits is not None:
             hits = f"{summary.blocking_rule_hits} HIGH+"
