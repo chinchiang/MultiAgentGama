@@ -17,7 +17,7 @@ which never re-asks); response-cache hits
 would make a re-run cheaper and are not predicted.
 """
 import math
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -51,6 +51,12 @@ class CallEstimate(BaseModel):
     prompt_tokens_typical: int = 0
     output_tokens_typical: int = 0
     basis: str = ""  # 數字是如何推導出來的 ／ how the number was derived
+    # 這一列各計畫的呼叫種類（#246）：同一位驗證者的驗證與強化建議分類各是一列，測試靠它分開，不讀依據文字。
+    # 只在內部使用：不寫進 --format json，文字輸出也不印
+    # The call kinds of this row's plans (#246): one verifier's verification and its Hardening classification are two
+    # rows, which tests tell apart by this, not by the basis text. Internal only: not written by
+    # --format json and not printed
+    kinds: FrozenSet[CallKind] = Field(default_factory=frozenset, exclude=True)
 
 
 class RunEstimate(BaseModel):
@@ -106,7 +112,7 @@ def _row(agent_id: str, model_alias: str, plans: Sequence[PlannedCalls], reask: 
         prompt_tokens_typical=sum(n * (p.code_tokens + _OVERHEAD[p.kind])
                                   for p, n in zip(plans, typical, strict=True)),
         output_tokens_typical=sum(n * _TYPICAL_OUTPUT[p.kind] for p, n in zip(plans, typical, strict=True)),
-        basis=basis,
+        basis=basis, kinds=frozenset(p.kind for p in plans),
     )
 
 
