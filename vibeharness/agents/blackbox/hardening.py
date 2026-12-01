@@ -8,25 +8,24 @@ verifiers asked vote `hardening` does the failure become a Hardening recommendat
 missing vote, Simulated output, no verifier) keeps the Breach."""
 import logging
 import math
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence
 
 from vibeharness.core.agent_call import (
-    AgentCall, AgentInput, CallContext, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
+    AgentCall, AgentInput, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
 )
 from vibeharness.core.codecontext import render_symbols, target_root, truncate_to_tokens
-from vibeharness.core.i18n import bi
 from vibeharness.core.llm_gateway import LLMGateway
-from vibeharness.core.model_output import LIST_OF_OBJECTS, OutputSchema
 from vibeharness.core.models import (
     CodeSymbol, GeneratedTest, STRIDECategory, TestExecutionResult, ThreatItem, VerificationVote,
 )
 from vibeharness.core.threat_symbols import named_symbols
+from vibeharness.core.votes import voting_call
 
 logger = logging.getLogger("VibeHarness.Hardening")
 
 # 驗證者的三種票：只有 hardening 是降級票 ／ The verifiers' three votes: only hardening votes to demote
 HARDENING = "hardening"
-_VOTES = {"defect", HARDENING, "unsure"}
+_VOTES = ("defect", HARDENING, "unsure")  # 依說明文字列出的順序 ／ in the order the requirement names them
 # 一次呼叫列出的失敗測試數，與白箱驗證的批次大小相同 ／ Failed tests per call, the white-box verification batch size
 TESTS_PER_CALL = 15
 CODE_CONTEXT_TOKENS = 8000
@@ -54,66 +53,13 @@ def on_the_floor(threat: Optional[ThreatItem]) -> bool:
     return threat.stride_category in FLOOR_STRIDE or any(k in mapping for k in FLOOR_OWASP_KEYWORDS)
 
 
-def _parse_index(value: object) -> Optional[int]:
-    """一張票所指的清單索引；接受加了引號的數字，布林值不是索引。
-    The listing index a vote refers to; quoted numbers are accepted, booleans are not indices."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
-    return None
-
-
-def _usable_vote(item: Mapping[str, object], count: int) -> bool:
-    """一張票可以使用：`index` 是 0 到 `count - 1` 之間的整數，`verdict` 是 defect、hardening 或 unsure（不分大小寫）。
-    A vote is usable: its `index` is an integer from 0 to `count - 1` and its `verdict` is defect, hardening or unsure
-    (any case)."""
-    local = _parse_index(item.get("index"))
-    return local is not None and 0 <= local < count and str(item.get("verdict", "")).strip().lower() in _VOTES
-
-
-def _schema(count: int) -> OutputSchema:
-    """分類回答的形狀：`verdicts` 是物件清單；index 的範圍取決於這次列出幾支測試，所以每次呼叫各建一份。
-    The shape of a classification answer: `verdicts` is a list of objects; the index range depends on how many tests
-    this call lists, so each call builds its own."""
-    return OutputSchema(required={"verdicts": LIST_OF_OBJECTS(
-        usable=lambda item: _usable_vote(item, count),
-        requirement=bi(f"每一項都要有 0 到 {count - 1} 之間的 index，以及 defect、hardening 或 unsure 的 verdict",
-                       f"each item needs an index from 0 to {count - 1} and a verdict of defect, hardening or unsure"),
-    )})
-
-
-def _classification_votes(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tuple[int, VerificationVote]]:
-    """把一次分類呼叫的可用票對應成 (失敗的索引, 票)：同一個 index 只算第一張；模擬輸出的票一律略過。
-    Maps one classification call's usable votes to (failure index, vote): only the first vote on an index counts,
-    and Simulated output's votes are always ignored."""
-    if ctx.simulated:
-        return []
-    alias, idxs = ctx.context
-    votes: List[Tuple[int, VerificationVote]] = []
-    seen = set()
-    for item in items:
-        local = _parse_index(item.get("index"))
-        if local is None or local in seen:
-            continue
-        seen.add(local)
-        votes.append((idxs[local], VerificationVote(
-            model_alias=alias, verdict=str(item.get("verdict", "")).strip().lower(),
-            reason=str(item.get("reason") or ""),
-        )))
-    return votes
-
-
 def _classification_call(count: int) -> AgentCall:
-    return AgentCall(
-        schema=_schema(count), mapper=_classification_votes,
-        channels=(Channel.TARGET_CODE, Channel.MODEL_OUTPUT), logger=logger, kind=CallKind.HARDENING,
-        # 模擬輸出沒有票：樣板判斷不了目標承諾了什麼 ／ Simulated output holds no votes: a template cannot judge
-        # what the target promised
-        simulated=lambda agent_id, alias: {"verdicts": []},
-    )
+    """分類的呼叫：共用的投票呼叫（core/votes.py），用目標程式碼與模型輸出兩個通道（攻擊測試是模型寫的）；context 是
+    (別名, 失敗的索引)。模擬輸出沒有票：樣板判斷不了目標承諾了什麼。
+    The classification call: the shared voting call (core/votes.py), on the target-code and model-output channels
+    (the attack tests are model-written); the context is (alias, failure indices). Simulated output holds no votes:
+    a template cannot judge what the target promised."""
+    return voting_call(count, _VOTES, (Channel.TARGET_CODE, Channel.MODEL_OUTPUT), CallKind.HARDENING, logger)
 
 
 class HardeningClassifier:
