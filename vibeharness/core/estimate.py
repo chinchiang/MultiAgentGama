@@ -51,10 +51,10 @@ class CallEstimate(BaseModel):
     prompt_tokens_typical: int = 0
     output_tokens_typical: int = 0
     basis: str = ""  # 數字是如何推導出來的 ／ how the number was derived
-    # 這一列各計畫的呼叫種類（#246）：同一位驗證者的驗證與強化建議分類各是一列，程式碼與測試靠它分開，不讀依據文字。
+    # 這一列各計畫的呼叫種類（#246）：同一位驗證者的驗證與強化建議分類各是一列，測試靠它分開，不讀依據文字。
     # 只在內部使用：不寫進 --format json，文字輸出也不印
     # The call kinds of this row's plans (#246): one verifier's verification and its Hardening classification are two
-    # rows, which code and tests tell apart by this, not by the basis text. Internal only: not written by
+    # rows, which tests tell apart by this, not by the basis text. Internal only: not written by
     # --format json and not printed
     kinds: FrozenSet[CallKind] = Field(default_factory=frozenset, exclude=True)
 

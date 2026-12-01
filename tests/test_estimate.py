@@ -130,6 +130,8 @@ def test_cli_estimate_calls_no_model_and_exits_zero(monkeypatch, tmp_path, capsy
     assert exit_info.value.code == 0
     payload = json.loads((tmp_path / "e.json").read_text(encoding="utf-8"))
     assert payload["calls_exact"] == 5 and payload["by_agent"][0]["agent"] == "whitebox_reviewer_claude"
+    # 列的呼叫種類只在內部使用（#246），不寫進 JSON ／ A row's call kinds are internal (#246), not written to the JSON
+    assert all("kinds" not in row for row in payload["by_agent"]), payload["by_agent"][0]
 
 
 def test_the_estimate_lists_the_hardening_classification_calls_off_the_floor():
