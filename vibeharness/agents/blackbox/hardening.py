@@ -132,14 +132,21 @@ class HardeningClassifier:
 
     def plan(self, failures: float) -> List[PlannedCalls]:
         """classify 對 `failures` 支底線以外的失敗會發出的呼叫（#234）：每位驗證者每 TESTS_PER_CALL 支一次呼叫。
-        失敗數是情境（執行前不知道，可能不是整數）；底線上的失敗不送去分類，呼叫端傳入前就要扣掉。每次呼叫帶上的
-        程式碼是預算上限：目標程式碼的上下文，加上那一批每支測試的程式碼與失敗訊息。
+        失敗數是情境（執行前不知道，可能不是整數）；底線上的失敗不送去分類，呼叫端傳入前就要扣掉。每次呼叫的程式碼
+        token 都是一整批的預算上限：目標程式碼的上下文，加上 TESTS_PER_CALL 支（失敗比較少時就是全部的失敗）測試各自的
+        程式碼與失敗訊息；每次呼叫都一樣，所以沒有滿的最後一批會高估。
         The calls classify would make for `failures` failures off the floor (#234): one call per verifier per
         TESTS_PER_CALL. The count is a scenario (not known before the run, possibly not whole); failures on the floor
-        are never classified, so the caller leaves them out first. Each call's code is the budget cap: the target's
-        code context plus each test's code and failure message in that batch."""
-        calls = math.ceil(failures / TESTS_PER_CALL) if failures > 0 else 0
-        per_batch = min(failures, TESTS_PER_CALL) if failures > 0 else 0
+        are never classified, so the caller leaves them out first. Each call's code tokens are a full batch's budget
+        cap: the target's code context plus each test's code and failure message for TESTS_PER_CALL tests (or all the
+        failures, when fewer); every call gets the same, so a last batch that is not full is overestimated."""
+        # 沒有失敗只判斷一次：情境值不是正數（0、負數或 NaN）時，呼叫數與每批大小都是 0
+        # No failures is decided once: when the scenario value is not positive (0, negative or NaN), the call count
+        # and the batch size are both 0
+        if failures > 0:
+            calls, per_batch = math.ceil(failures / TESTS_PER_CALL), min(failures, TESTS_PER_CALL)
+        else:
+            calls, per_batch = 0, 0
         code_tokens = CODE_CONTEXT_TOKENS + math.ceil(per_batch * (TEST_CODE_TOKENS + FAILURE_TOKENS))
         return [PlannedCalls(agent_id=agent_id, model_alias=alias, kind=CallKind.HARDENING, calls=calls,
                              json_output=True, code_tokens=code_tokens, exact=False, assigned=failures,

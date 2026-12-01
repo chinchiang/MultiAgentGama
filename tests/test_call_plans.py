@@ -287,3 +287,17 @@ def test_hardening_plan_is_one_call_per_verifier_and_batch_of_failures_off_the_f
         listed[r.model_alias] += len(_LISTED_RE.findall(r.messages[1]["content"]))
     assert set(listed.values()) == {off_floor}
     assert set(_planned(classifier.plan(0)).values()) == {0}
+
+
+def test_hardening_plan_counts_no_calls_for_nan_negative_or_zero_failures():
+    """強化建議分類的失敗數是情境值（#247）：NaN、負數與 0 都算成沒有失敗，0 次呼叫，每次呼叫的程式碼只剩目標的
+    上下文；和驗證者的計畫一樣，NaN 不會讓估算當掉。
+    The Hardening classification's failure count is a scenario value (#247): NaN, negatives and 0 all count as no
+    failures, 0 calls, with each call's code only the target's context; like the verifiers' plan, NaN does not crash
+    the estimate."""
+    gateway = LLMGateway(CONFIG, execution_mode="mock")
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    assert classifier.verifiers  # 前提：有驗證者，計畫才有列 ／ premise: there are verifiers, so the plan has rows
+    for failures in (float("nan"), -1.0, 0, 0.0):
+        plans = classifier.plan(failures)
+        assert {(p.calls, p.code_tokens) for p in plans} == {(0, hardening.CODE_CONTEXT_TOKENS)}, (failures, plans)
