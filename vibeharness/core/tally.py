@@ -46,6 +46,18 @@ class EvidenceTally:
     known_problems: Tuple[BaselineSuppressedItem, ...] = ()
 
 
+@dataclass(frozen=True)
+class _BaselineSplit:
+    """依基準線分開的四種 blocking 證據，加上報告列出的已知問題；欄位與 `EvidenceTally` 的同名欄位相同。
+    The four kinds of blocking evidence split against the Baseline, plus the Known problems as the reports list them;
+    the fields are the `EvidenceTally` fields of the same name."""
+    blocking_rule_hits: Split[StaticFinding]
+    whitebox_failures: Split[TestExecutionResult]
+    breaches: Split[TestExecutionResult]
+    hardening_recommendations: Split[TestExecutionResult]
+    known_problems: Tuple[BaselineSuppressedItem, ...]
+
+
 def _unsplit(items: Sequence[T]) -> Split[T]:
     # 基準不記錄這一種（或沒有基準）：全部都是新的 ／ The Baseline does not record this kind (or no Baseline): all of it is new
     return Split(all=tuple(items), new=tuple(items), known=())
@@ -85,14 +97,12 @@ def _split_blocking(
     breaches: Sequence[TestExecutionResult],
     hardening: Sequence[TestExecutionResult],
     threats: Sequence[ThreatItem],
-) -> Tuple[Split[StaticFinding], Split[TestExecutionResult], Split[TestExecutionResult], Split[TestExecutionResult],
-           Tuple[BaselineSuppressedItem, ...]]:
+) -> _BaselineSplit:
     """依基準線一次分開規則命中、白箱失敗、資安突破與強化建議的新舊項目，並建出已知問題清單。資安突破與強化建議共用
-    同一個發現身分（`breach_key`）與基準裡的次數（#232）：基準有 K 筆，兩種合起來最多抵掉 K 筆。
+    同一個發現身分（`breach_key`）與基準裡的次數（#232），規則寫在抵扣它們的地方。
     Splits blocking rule hits, white-box failures, Breaches and Hardening recommendations into new and known against
     the Baseline in one pass, and builds the Known problems list. Breaches and Hardening recommendations share one
-    Finding identity (`breach_key`) and the Baseline's counts (#232): K in the Baseline offset at most K of the two
-    together."""
+    Finding identity (`breach_key`) and the Baseline's counts (#232); the rule is stated where they are offset."""
     suppressed: List[BaselineSuppressedItem] = []
     findings_by_id: Dict[str, ReviewFinding] = {f.finding_id: f for f in confirmed_findings}
     threats_by_id: Dict[str, ThreatItem] = {t.threat_id: t for t in threats}
@@ -106,17 +116,26 @@ def _split_blocking(
         threat = threats_by_id.get(r.source_ref or "")
         return breach_key(r, threat), r.test_id, (threat.title if threat else r.test_id)
 
+    blocking_rule_hits_split = _partition(
+        blocking, dict(baseline.static), KnownProblemKind.STATIC,
+        lambda sf: (static_key(sf, target_dir), f"{sf.rule_id}@{os.path.basename(sf.file_path)}:{sf.line_number}",
+                    sf.title),
+        suppressed)
+    whitebox_failures_split = _partition(wb_failures, dict(baseline.findings), KnownProblemKind.WHITEBOX_FAILURE,
+                                         _wb_desc, suppressed)
+    # 共用次數（#232）：資安突破與強化建議從同一份 threat_keys 扣，基準裡的一筆只抵掉兩種合起來的一筆。資安突破先扣，強化
+    # 建議只能用剩下的次數，所以下面兩個 `_partition` 呼叫的順序就是規則：基準有 K 筆而這次兩種各有一些時，先抵掉資安突破
+    # Shared counts (#232): Breaches and Hardening recommendations draw on one threat_keys, so one Baseline occurrence
+    # offsets one item of the two together. Breaches draw first and Hardening recommendations get only what is left,
+    # so the order of the two `_partition` calls below is the rule: with K in the Baseline and some of each this run,
+    # the Breaches are offset first
     threat_keys = dict(baseline.breaches)
-    return (
-        _partition(blocking, dict(baseline.static), KnownProblemKind.STATIC,
-                   lambda sf: (static_key(sf, target_dir),
-                               f"{sf.rule_id}@{os.path.basename(sf.file_path)}:{sf.line_number}", sf.title),
-                   suppressed),
-        _partition(wb_failures, dict(baseline.findings), KnownProblemKind.WHITEBOX_FAILURE, _wb_desc, suppressed),
-        _partition(breaches, threat_keys, KnownProblemKind.BREACH, _bb_desc, suppressed),
-        _partition(hardening, threat_keys, KnownProblemKind.HARDENING_RECOMMENDATION, _bb_desc, suppressed),
-        tuple(suppressed),
-    )
+    breaches_split = _partition(breaches, threat_keys, KnownProblemKind.BREACH, _bb_desc, suppressed)
+    hardening_split = _partition(hardening, threat_keys, KnownProblemKind.HARDENING_RECOMMENDATION, _bb_desc,
+                                 suppressed)
+    return _BaselineSplit(blocking_rule_hits=blocking_rule_hits_split, whitebox_failures=whitebox_failures_split,
+                          breaches=breaches_split, hardening_recommendations=hardening_split,
+                          known_problems=tuple(suppressed))
 
 
 def tally_evidence(*, wb_results: Sequence[TestExecutionResult] = (),
@@ -135,23 +154,20 @@ def tally_evidence(*, wb_results: Sequence[TestExecutionResult] = (),
     blocking = [f for f in static_findings if f.severity in _BLOCKING_SEVERITIES]
     tested_threat_ids = {t.source_ref for t in bb_tests}
     if baseline is None:
-        blocking_split = _unsplit(blocking)
-        wb_split = _unsplit(wb_failures)
-        breaches_split = _unsplit(breaches)
-        hardening_split = _unsplit(hardening)
-        known_problems: Tuple[BaselineSuppressedItem, ...] = ()
+        split = _BaselineSplit(blocking_rule_hits=_unsplit(blocking), whitebox_failures=_unsplit(wb_failures),
+                               breaches=_unsplit(breaches), hardening_recommendations=_unsplit(hardening),
+                               known_problems=())
     else:
-        blocking_split, wb_split, breaches_split, hardening_split, known_problems = _split_blocking(
-            baseline, target_dir, blocking, wb_failures, confirmed_findings, breaches, hardening, threats,
-        )
+        split = _split_blocking(baseline, target_dir, blocking, wb_failures, confirmed_findings, breaches, hardening,
+                                threats)
     return EvidenceTally(
-        breaches=breaches_split,
-        hardening_recommendations=hardening_split,
-        whitebox_failures=wb_split,
+        breaches=split.breaches,
+        hardening_recommendations=split.hardening_recommendations,
+        whitebox_failures=split.whitebox_failures,
         unclassified_failures=_unsplit([r for r in bb_results if r.is_unclassified_failure]),
         whitebox_not_run=_unsplit([r for r in wb_results if r.is_not_run]),
         blackbox_not_run=_unsplit([r for r in bb_results if r.is_not_run]),
-        blocking_rule_hits=blocking_split,
+        blocking_rule_hits=split.blocking_rule_hits,
         untested_threats=_unsplit([t.threat_id for t in threats if t.threat_id not in tested_threat_ids]),
-        known_problems=known_problems,
+        known_problems=split.known_problems,
     )
