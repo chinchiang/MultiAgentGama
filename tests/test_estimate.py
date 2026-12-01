@@ -9,6 +9,7 @@ import pytest
 
 from config_files import load_config, write_config
 from vibeharness.core.estimate import estimate_lines, estimate_run
+from vibeharness.core.models import CallKind
 from vibeharness.core.harness import VibeHarnessCommander
 from vibeharness.core.llm_gateway import ConfigError, LLMGateway
 
@@ -77,10 +78,9 @@ def test_verifier_calls_have_no_float_error(tmp_path):
     (target / "w.py").write_text("".join(f"def w_{i}(x):\n    return x + {i}\n\n" for i in range(15 * 25)), encoding="utf-8")
     est = estimate_run(VibeHarnessCommander(config_path=config, execution_mode="mock"), str(target))
     assert est.whitebox_batches == 25
-    # 同一批驗證者也有強化建議分類的列（#234），依據欄分得開 ／ The same verifiers also have Hardening classification rows
-    # (#234), told apart by the basis
-    verifiers = {c.model_alias: c.calls_typical for c in est.by_agent
-                 if c.agent.startswith("whitebox_verifier_") and "Hardening classification" not in c.basis}
+    # 同一批驗證者也有強化建議分類的列（#234），以列的呼叫種類分開（#246） ／ The same verifiers also have Hardening
+    # classification rows (#234), told apart by the row's call kinds (#246)
+    verifiers = {c.model_alias: c.calls_typical for c in est.by_agent if c.kinds == {CallKind.VERIFIER}}
     assert verifiers == {"claude": 8, "deepseek": 8, "glm": 8, "gemini": 12}
 
 
@@ -143,7 +143,7 @@ def test_the_estimate_lists_the_hardening_classification_calls_off_the_floor():
     commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
     est = estimate_run(commander, EXAMPLES)
     assert (est.assumptions.get("failed_share"), est.assumptions.get("off_floor_share")) == (0.3, 0.5), est.assumptions
-    rows = [c for c in est.by_agent if "Hardening classification" in c.basis]
+    rows = [c for c in est.by_agent if c.kinds == {CallKind.HARDENING}]
     verifiers = HardeningClassifier(commander.gateway, commander.debater.verifiers).verifiers
     assert sorted((c.agent, c.model_alias) for c in rows) == sorted(verifiers.items()), [c.agent for c in est.by_agent]
     assert all(c.calls_exact is None and c.calls_typical == 1 and "off the floor" in c.basis for c in rows), rows
@@ -161,7 +161,7 @@ def test_the_classified_failures_leave_out_the_floor_and_follow_both_assumptions
     def stated(**shares):
         est = estimate_run(commander, EXAMPLES, **shares)
         threats = math.ceil(est.assumptions["threats_per_batch"] * est.threat_batches)
-        bases = {c.basis for c in est.by_agent if "Hardening classification" in c.basis}
+        bases = {c.basis for c in est.by_agent if c.kinds == {CallKind.HARDENING}}
         assert len(bases) == 1, bases
         return threats, bases.pop()
 
