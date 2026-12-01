@@ -1068,7 +1068,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 | `INTERRUPTED_EXIT_CODE` | 130 | `vibeharness/cli.py:89` |
 | `DISCOVERED_CONFIG_NAMES`／`DEFAULT_INIT_CONFIG_PATH` | `vibeharness.yaml`、`.vibeharness.yaml`／`vibeharness.yaml` | `vibeharness/core/settings.py:1188`、`vibeharness/cli.py:50` |
 | `NON_AUDIT_FLAGS`／`ACTION_OWNED_FLAGS` | Action 的 `extra-args` 不得包含的旗標：不執行稽核的／有專屬 input 的 | `vibeharness/action_runner.py:33-36`、`:39-40` |
-| `JSON_SCHEMA_VERSION` | "2"（未套用驗證時 `confirmed_whitebox_bugs` 為 null） | `vibeharness/reports/report_generator.py:66` |
+| `JSON_SCHEMA_VERSION` | "3"（summary 沒有前綴的計數算全部、`new_` 計數只算新的；`*_errored` 改名為 `*_not_run`） | `vibeharness/reports/report_generator.py:66` |
 | `DEFAULT_MUTATION_MAX_MUTANTS`／`DEFAULT_MUTATION_MIN_SCORE` | 20／70.0 | `vibeharness/core/settings.py:50-51` |
 | `ELIGIBLE_TEST_TYPES` | 只有 `whitebox_unit`（不會產生其他白箱類型） | `vibeharness/core/mutation.py:33` |
 | `DEFAULT_MAX_COPY_MB` | 200 | `vibeharness/core/settings.py:62` |

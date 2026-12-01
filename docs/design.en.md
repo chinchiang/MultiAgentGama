@@ -1068,7 +1068,7 @@ Line numbers refer to the code at commit `7067b51` (the release tag will replace
 | `INTERRUPTED_EXIT_CODE` | 130 | `vibeharness/cli.py:89` |
 | `DISCOVERED_CONFIG_NAMES` / `DEFAULT_INIT_CONFIG_PATH` | `vibeharness.yaml`, `.vibeharness.yaml` / `vibeharness.yaml` | `vibeharness/core/settings.py:1188`, `vibeharness/cli.py:50` |
 | `NON_AUDIT_FLAGS` / `ACTION_OWNED_FLAGS` | flags the Action's `extra-args` may not hold: those that run no audit / those with an input of their own | `vibeharness/action_runner.py:33-36`, `:39-40` |
-| `JSON_SCHEMA_VERSION` | "2" (`confirmed_whitebox_bugs` is null without verification) | `vibeharness/reports/report_generator.py:66` |
+| `JSON_SCHEMA_VERSION` | "3" (the summary's unprefixed counts are all and the `new_` counts only the new ones; `*_errored` renamed to `*_not_run`) | `vibeharness/reports/report_generator.py:66` |
 | `DEFAULT_MUTATION_MAX_MUTANTS` / `DEFAULT_MUTATION_MIN_SCORE` | 20 / 70.0 | `vibeharness/core/settings.py:50-51` |
 | `ELIGIBLE_TEST_TYPES` | `whitebox_unit` only (no other white-box type is produced) | `vibeharness/core/mutation.py:33` |
 | `DEFAULT_MAX_COPY_MB` | 200 | `vibeharness/core/settings.py:62` |
