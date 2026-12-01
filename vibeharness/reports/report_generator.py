@@ -6,12 +6,14 @@ import pathlib
 import posixpath
 import re
 import urllib.parse
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 from vibeharness.core.models import (
     CodeSymbol,
     KnownProblemKind,
     MultiModelDebateResult,
     ReviewFinding,
+    ThreatItem,
     ThreatModelReport,
     TestExecutionResult,
     GeneratedTest,
@@ -62,6 +64,84 @@ SARIF_RULE_STATIC_PREFIX = "vibeharness/"
 # whitebox_tests_failed and blackbox_security_breaches become all; new_whitebox_tests_failed,
 # new_blackbox_security_breaches and blocking_rule_hits are added); *_errored is renamed to *_not_run
 JSON_SCHEMA_VERSION = "3"
+
+
+@dataclass(frozen=True)
+class _BlackboxRule:
+    """一種黑箱已知問題在 SARIF 裡的寫法：規則（id、說明、help、預設 level）、結果訊息的標籤、結果的 properties，
+    以及略過模擬項目時 run properties 裡的計數鍵。
+    How one kind of black-box Known problem is written in SARIF: its rule (id, descriptions, help, default level),
+    the label of its result messages, its results' properties, and the run-properties key that counts its omitted
+    simulated items."""
+    rule_id: str
+    short: str
+    full: str
+    level: str
+    help_md: str
+    label: str
+    properties: Dict[str, bool]
+    omitted_key: str
+
+
+# SARIF 的黑箱結果依種類查這張表（#248）；順序就是 run properties 裡略過計數的順序
+# SARIF's black-box results look their kind up in this table (#248); its order is the order of the omitted counts
+# in the run properties
+_BLACKBOX_RULES: Dict[KnownProblemKind, _BlackboxRule] = {
+    KnownProblemKind.BREACH: _BlackboxRule(
+        rule_id=SARIF_RULE_BLACKBOX,
+        short=bi("已確認的黑箱資安突破", "Confirmed black-box security breach"),
+        full=bi("由威脅模型衍生、其防禦斷言對目標失敗的攻擊測試。",
+                "A threat-model-derived attack test whose defensive assertion failed against the target."),
+        level="error",
+        help_md=bi("由威脅模型衍生的攻擊腳本對目標執行後，其防禦斷言失敗，也就是攻擊成功。"
+                   "請用報告中的 PoC（`properties.testId`）重現，再補上威脅（`properties.threatId`）所描述的"
+                   "缺少的授權、驗證或限制，並把這個測試留作回歸防護。",
+                   "An attack script derived from the threat model ran against the target and its defensive "
+                   "assertion failed, i.e. the attack succeeded. Reproduce it with the PoC in the report "
+                   "(`properties.testId`), then add the missing authorization, validation or limit the threat "
+                   "(`properties.threatId`) describes and keep the test as a regression guard."),
+        label=bi("已確認的資安突破", "Confirmed security breach"),
+        properties={"security_breach": True},
+        omitted_key="simulated_breaches_omitted",
+    ),
+    KnownProblemKind.HARDENING_RECOMMENDATION: _BlackboxRule(
+        rule_id=SARIF_RULE_HARDENING,
+        short=bi("黑箱強化建議（不是資安突破）", "Black-box hardening recommendation (not a breach)"),
+        full=bi("攻擊測試以自己的斷言失敗，但被問到的驗證者過半數認為它要求的是目標沒有承諾的防禦。",
+                "An attack test failed on its own assertion, but a strict majority of the verifiers asked found it "
+                "demands a defence the target never promised."),
+        level="warning",
+        help_md=bi("這不是資安突破：跨模型驗證者過半數認為測試（`properties.testId`）要求的防禦，目標的程式碼與"
+                   "文件都沒有承諾。每一票與理由在 Markdown 報告的強化建議段落與 `report.json` 的 "
+                   "`hardening_votes`。決定要不要補上這項防禦；補上之後把測試留作回歸防護。",
+                   "This is not a breach: a strict majority of the cross-model verifiers found that the defence "
+                   "the test (`properties.testId`) demands is promised by neither the target's code nor its "
+                   "docs. Every vote and its reason are in the Markdown report's Hardening recommendations "
+                   "section and in `hardening_votes` in `report.json`. Decide whether to add the defence; "
+                   "once added, keep the test as a regression guard."),
+        label=bi("強化建議", "Hardening recommendation"),
+        properties={"security_breach": False, "hardening_recommendation": True},
+        omitted_key="simulated_hardening_recommendations_omitted",
+    ),
+}
+
+
+def _blackbox_kind(result: TestExecutionResult) -> Optional[KnownProblemKind]:
+    """黑箱結果在 SARIF 裡算哪一種已知問題：強化建議優先，其次是已確認的資安突破；兩者都不是時為 None。
+    Which Known problem kind a black-box result is in SARIF: a Hardening recommendation first, then a confirmed
+    Breach; None when it is neither."""
+    if result.is_hardening_recommendation:
+        return KnownProblemKind.HARDENING_RECOMMENDATION
+    if result.is_security_exploit_confirmed:
+        return KnownProblemKind.BREACH
+    return None
+
+
+def _threats_by_id(threat_model: ThreatModelReport) -> Dict[str, ThreatItem]:
+    """威脅模型的威脅依 threat_id 查找；SARIF 的黑箱結果與 Markdown 的強化建議段落共用（#248）。
+    The threat model's threats by threat_id; shared by SARIF's black-box results and the Markdown Hardening
+    recommendations section (#248)."""
+    return {t.threat_id: t for t in threat_model.threats}
 
 
 def _new_and_known(summary: VibeHarnessSummary, new: Optional[int], kind: KnownProblemKind, zh_new: str,
@@ -612,71 +692,37 @@ class ReportGenerator:
                 result["locations"] = [self._location(uri, self._resolve_line(f, symbols))]
             results.append(result)
 
-        # 2. 已確認的黑箱資安突破與強化建議（#233），若已知則定位在威脅所針對的符號；強化建議用自己的規則、level
-        # warning，指紋與資安突破相同
+        # 2. 已確認的黑箱資安突破與強化建議（#233），若已知則定位在威脅所針對的符號；每一種的規則、level、訊息標籤與
+        # properties 查 _BLACKBOX_RULES（#248），強化建議的指紋與資安突破相同
         # 2. Confirmed black-box security breaches and Hardening recommendations (#233), located at the symbol the
-        # threat targets if known; a Hardening recommendation has its own rule at level warning and the Breach's
-        # fingerprint
-        threats_by_id = {t.threat_id: t for t in threat_model.threats}
-        omitted_breaches = 0
-        omitted_hardening = 0
+        # threat targets if known; each kind's rule, level, message label and properties come from _BLACKBOX_RULES
+        # (#248), and a Hardening recommendation has the Breach's fingerprint
+        threats_by_id = _threats_by_id(threat_model)
+        omitted = {kind: 0 for kind in _BLACKBOX_RULES}
         for r in blackbox_results:
-            hardening = r.is_hardening_recommendation
-            if not (r.is_security_exploit_confirmed or hardening):
+            kind = _blackbox_kind(r)
+            if kind is None:
                 continue
+            rule = _BLACKBOX_RULES[kind]
             threat = threats_by_id.get(r.source_ref or "")
             # 衍生自模擬威脅（或找不到威脅、而威脅模型是模擬的）的項目：攻擊腳本是範本，不列為結果
             # An item derived from a simulated threat (or with no known threat in a simulated threat model): the
             # attack script is a template, so it is not a result
             if threat.is_simulated if threat else threat_model.is_simulated:
-                if hardening:
-                    omitted_hardening += 1
-                else:
-                    omitted_breaches += 1
+                omitted[kind] += 1
                 continue
-            if hardening and SARIF_RULE_HARDENING not in rule_index:
-                add_rule(
-                    SARIF_RULE_HARDENING, bi("黑箱強化建議（不是資安突破）", "Black-box hardening recommendation (not a breach)"),
-                    bi("攻擊測試以自己的斷言失敗，但被問到的驗證者過半數認為它要求的是目標沒有承諾的防禦。",
-                       "An attack test failed on its own assertion, but a strict majority of the verifiers asked found it "
-                       "demands a defence the target never promised."),
-                    "warning",
-                    help_md=bi("這不是資安突破：跨模型驗證者過半數認為測試（`properties.testId`）要求的防禦，目標的程式碼與"
-                               "文件都沒有承諾。每一票與理由在 Markdown 報告的強化建議段落與 `report.json` 的 "
-                               "`hardening_votes`。決定要不要補上這項防禦；補上之後把測試留作回歸防護。",
-                               "This is not a breach: a strict majority of the cross-model verifiers found that the defence "
-                               "the test (`properties.testId`) demands is promised by neither the target's code nor its "
-                               "docs. Every vote and its reason are in the Markdown report's Hardening recommendations "
-                               "section and in `hardening_votes` in `report.json`. Decide whether to add the defence; "
-                               "once added, keep the test as a regression guard."),
-                )
-            if not hardening and SARIF_RULE_BLACKBOX not in rule_index:
-                add_rule(
-                    SARIF_RULE_BLACKBOX, bi("已確認的黑箱資安突破", "Confirmed black-box security breach"),
-                    bi("由威脅模型衍生、其防禦斷言對目標失敗的攻擊測試。",
-                       "A threat-model-derived attack test whose defensive assertion failed against the target."),
-                    "error",
-                    help_md=bi("由威脅模型衍生的攻擊腳本對目標執行後，其防禦斷言失敗，也就是攻擊成功。"
-                               "請用報告中的 PoC（`properties.testId`）重現，再補上威脅（`properties.threatId`）所描述的"
-                               "缺少的授權、驗證或限制，並把這個測試留作回歸防護。",
-                               "An attack script derived from the threat model ran against the target and its defensive "
-                               "assertion failed, i.e. the attack succeeded. Reproduce it with the PoC in the report "
-                               "(`properties.testId`), then add the missing authorization, validation or limit the threat "
-                               "(`properties.threatId`) describes and keep the test as a regression guard."),
-                )
-            rule_id = SARIF_RULE_HARDENING if hardening else SARIF_RULE_BLACKBOX
+            idx = add_rule(rule.rule_id, rule.short, rule.full, rule.level, help_md=rule.help_md)
             derived = f" ({bi('衍生自', 'derived from')} {r.source_ref}{': ' + threat.title if threat else ''})" if r.source_ref else ""
-            label = bi("強化建議", "Hardening recommendation") if hardening else bi("已確認的資安突破", "Confirmed security breach")
-            text = (f"{label} {r.test_id}{derived}: "
+            text = (f"{rule.label} {r.test_id}{derived}: "
                     f"{r.failure_reason or bi('攻擊測試成功', 'the attack test succeeded')}")
             entry: Dict[str, object] = {
-                "ruleId": rule_id,
-                "ruleIndex": rule_index[rule_id],
-                "level": "warning" if hardening else "error",
+                "ruleId": rule.rule_id,
+                "ruleIndex": idx,
+                "level": rule.level,
                 "message": {"text": clean_model_text(text)},
                 "partialFingerprints": {"vibeharness/v1": sarif_breach_fingerprint(r, threat)},
-                "properties": {"testId": r.test_id, "threatId": r.source_ref or "", "security_breach": not hardening,
-                               **({"hardening_recommendation": True} if hardening else {}), "simulated": False},
+                "properties": {"testId": r.test_id, "threatId": r.source_ref or "", **rule.properties,
+                               "simulated": False},
             }
             target = target_symbol(symbols or [], threat) if threat else None
             if target:
@@ -704,8 +750,7 @@ class ReportGenerator:
                     # 被略過的模擬項目：Code Scanning 看不到它們，但數量仍可稽核
                     # Omitted simulated items: Code Scanning does not see them, but their number stays auditable
                     "simulated_whitebox_findings_omitted": omitted_findings,
-                    "simulated_breaches_omitted": omitted_breaches,
-                    "simulated_hardening_recommendations_omitted": omitted_hardening,
+                    **{rule.omitted_key: omitted[kind] for kind, rule in _BLACKBOX_RULES.items()},
                     **({"generated_at": summary.run.generated_at, "execution_mode": summary.run.execution_mode,
                         "target_git_commit": summary.run.target_git_commit or ""} if summary.run else {}),
                 },
@@ -999,7 +1044,7 @@ class ReportGenerator:
         items = [r for r in blackbox_results if r.is_hardening_recommendation]
         if not items:
             return []
-        threats_by_id = {t.threat_id: t for t in threat_model.threats}
+        threats_by_id = _threats_by_id(threat_model)
         md = [f"\n{HEADING_HARDENING}",
               bi("被問到的驗證者過半數認為這些測試要求的是目標沒有承諾的防禦：它們不是資安突破，但判定至少是 NEEDS_FIXES。",
                  "A strict majority of the verifiers asked found these tests demand a defence the target never "
