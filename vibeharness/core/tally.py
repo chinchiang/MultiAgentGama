@@ -116,24 +116,24 @@ def _split_blocking(
         threat = threats_by_id.get(r.source_ref or "")
         return breach_key(r, threat), r.test_id, (threat.title if threat else r.test_id)
 
-    blocking_rule_hits = _partition(
+    blocking_rule_hits_split = _partition(
         blocking, dict(baseline.static), KnownProblemKind.STATIC,
         lambda sf: (static_key(sf, target_dir), f"{sf.rule_id}@{os.path.basename(sf.file_path)}:{sf.line_number}",
                     sf.title),
         suppressed)
-    whitebox_failures = _partition(wb_failures, dict(baseline.findings), KnownProblemKind.WHITEBOX_FAILURE, _wb_desc,
-                                   suppressed)
-    # 共用次數（#232）：資安突破與強化建議從同一份 threat_keys 扣，基準裡的一筆只抵掉兩種合起來的一筆。資安突破先扣，
-    # 強化建議只能用剩下的次數，所以兩行的順序就是規則：基準有 K 筆而這次兩種各有一些時，先抵掉的是資安突破
+    whitebox_failures_split = _partition(wb_failures, dict(baseline.findings), KnownProblemKind.WHITEBOX_FAILURE,
+                                         _wb_desc, suppressed)
+    # 共用次數（#232）：資安突破與強化建議從同一份 threat_keys 扣，基準裡的一筆只抵掉兩種合起來的一筆。資安突破先扣，強化
+    # 建議只能用剩下的次數，所以下面兩個 `_partition` 呼叫的順序就是規則：基準有 K 筆而這次兩種各有一些時，先抵掉資安突破
     # Shared counts (#232): Breaches and Hardening recommendations draw on one threat_keys, so one Baseline occurrence
     # offsets one item of the two together. Breaches draw first and Hardening recommendations get only what is left,
-    # so the order of these two lines is the rule: with K in the Baseline and some of each this run, the Breaches are
-    # offset first
+    # so the order of the two `_partition` calls below is the rule: with K in the Baseline and some of each this run,
+    # the Breaches are offset first
     threat_keys = dict(baseline.breaches)
     breaches_split = _partition(breaches, threat_keys, KnownProblemKind.BREACH, _bb_desc, suppressed)
     hardening_split = _partition(hardening, threat_keys, KnownProblemKind.HARDENING_RECOMMENDATION, _bb_desc,
                                  suppressed)
-    return _BaselineSplit(blocking_rule_hits=blocking_rule_hits, whitebox_failures=whitebox_failures,
+    return _BaselineSplit(blocking_rule_hits=blocking_rule_hits_split, whitebox_failures=whitebox_failures_split,
                           breaches=breaches_split, hardening_recommendations=hardening_split,
                           known_problems=tuple(suppressed))
 
