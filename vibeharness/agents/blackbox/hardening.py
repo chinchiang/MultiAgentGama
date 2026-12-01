@@ -140,12 +140,13 @@ class HardeningClassifier:
         are never classified, so the caller leaves them out first. Each call's code tokens are a full batch's budget
         cap: the target's code context plus each test's code and failure message for TESTS_PER_CALL tests (or all the
         failures, when fewer); every call gets the same, so a last batch that is not full is overestimated."""
-        # 沒有失敗（或情境值不是正數）只在這裡判斷一次：之後的呼叫數與每批大小都是 0
-        # No failures (or a scenario value that is not positive) is decided once, here: the call count and the batch
-        # size below both come out 0
-        off_floor = max(failures, 0)
-        calls = math.ceil(off_floor / TESTS_PER_CALL)
-        per_batch = min(off_floor, TESTS_PER_CALL)
+        # 沒有失敗只判斷一次：情境值不是正數（0、負數或 NaN）時，呼叫數與每批大小都是 0
+        # No failures is decided once: when the scenario value is not positive (0, negative or NaN), the call count
+        # and the batch size are both 0
+        if failures > 0:
+            calls, per_batch = math.ceil(failures / TESTS_PER_CALL), min(failures, TESTS_PER_CALL)
+        else:
+            calls, per_batch = 0, 0
         code_tokens = CODE_CONTEXT_TOKENS + math.ceil(per_batch * (TEST_CODE_TOKENS + FAILURE_TOKENS))
         return [PlannedCalls(agent_id=agent_id, model_alias=alias, kind=CallKind.HARDENING, calls=calls,
                              json_output=True, code_tokens=code_tokens, exact=False, assigned=failures,
