@@ -14,6 +14,7 @@ from vibeharness.core.agent_call import (
     AgentCall, AgentInput, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
 )
 from vibeharness.core.codecontext import render_symbols, target_root, truncate_to_tokens
+from vibeharness.core.i18n import bi
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.models import (
     CodeSymbol, GeneratedTest, STRIDECategory, TestExecutionResult, ThreatItem, VerificationVote,
@@ -25,7 +26,7 @@ logger = logging.getLogger("VibeHarness.Hardening")
 
 # 驗證者的三種票：只有 hardening 是降級票 ／ The verifiers' three votes: only hardening votes to demote
 HARDENING = "hardening"
-_VOTES = ("defect", HARDENING, "unsure")  # 依說明文字列出的順序 ／ in the order the requirement names them
+_VOTES = ("defect", HARDENING, "unsure")
 # 一次呼叫列出的失敗測試數，與白箱驗證的批次大小相同 ／ Failed tests per call, the white-box verification batch size
 TESTS_PER_CALL = 15
 CODE_CONTEXT_TOKENS = 8000
@@ -53,13 +54,21 @@ def on_the_floor(threat: Optional[ThreatItem]) -> bool:
     return threat.stride_category in FLOOR_STRIDE or any(k in mapping for k in FLOOR_OWASP_KEYWORDS)
 
 
+def _requirement(count: int) -> str:
+    """分類回答不合形狀時的說明，依這次列出的測試數寫出 index 範圍。
+    What a classification answer must hold, with the index range for the tests this call lists."""
+    return bi(f"每一項都要有 0 到 {count - 1} 之間的 index，以及 defect、hardening 或 unsure 的 verdict",
+              f"each item needs an index from 0 to {count - 1} and a verdict of defect, hardening or unsure")
+
+
 def _classification_call(count: int) -> AgentCall:
     """分類的呼叫：共用的投票呼叫（core/votes.py），用目標程式碼與模型輸出兩個通道（攻擊測試是模型寫的）；context 是
     (別名, 失敗的索引)。模擬輸出沒有票：樣板判斷不了目標承諾了什麼。
     The classification call: the shared voting call (core/votes.py), on the target-code and model-output channels
     (the attack tests are model-written); the context is (alias, failure indices). Simulated output holds no votes:
     a template cannot judge what the target promised."""
-    return voting_call(count, _VOTES, (Channel.TARGET_CODE, Channel.MODEL_OUTPUT), CallKind.HARDENING, logger)
+    return voting_call(count, _VOTES, _requirement, (Channel.TARGET_CODE, Channel.MODEL_OUTPUT), CallKind.HARDENING,
+                       logger)
 
 
 class HardeningClassifier:

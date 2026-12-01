@@ -301,3 +301,19 @@ def test_hardening_plan_counts_no_calls_for_nan_negative_or_zero_failures():
     for failures in (float("nan"), -1.0, 0, 0.0):
         plans = classifier.plan(failures)
         assert {(p.calls, p.code_tokens) for p in plans} == {(0, hardening.CODE_CONTEXT_TOKENS)}, (failures, plans)
+
+
+def test_the_hardening_classifier_accepts_quoted_indices_and_rejects_booleans(scripted):
+    """分類者的票和驗證者的一樣解析索引（#249，core/votes.py）：加了引號的 " 0 " 算對第一支測試的票，True 不是索引，
+    不會被讀成 1 而對第二支測試投票。
+    The classifiers parse a vote's index like the verifiers do (#249, core/votes.py): a quoted " 0 " is a vote on the
+    first test, and True is not an index, so it is not read as 1 and does not vote on the second test."""
+    answer = {"verdicts": [{"index": " 0 ", "verdict": "Hardening ", "reason": "r"},
+                           {"index": True, "verdict": "hardening", "reason": "r"}]}
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=scripted({"whitebox_verifier_*": answer}))
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    threats = [_threat(0), _threat(1)]
+    assert not any(hardening.on_the_floor(t) for t in threats)  # 前提：兩支都送去分類 ／ premise: both are classified
+    first, second = classifier.classify([_failure(0, "T0"), _failure(1, "T1")], [], threats, [], None)
+    assert first.is_hardening_recommendation and {v.verdict for v in first.hardening_votes} == {"hardening"}, first
+    assert not second.is_hardening_recommendation and not second.hardening_votes, second

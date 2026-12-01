@@ -9,12 +9,12 @@ from vibeharness.core.agent_call import (
     AgentCall, AgentInput, AgentReply, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
 )
 from vibeharness.core.model_output import OutputSchema
-from vibeharness.core.votes import votes_schema, voting_call
+from vibeharness.core.votes import voting_call
 
 logger = logging.getLogger("VibeHarness.Debater")
 
 VERIFIER_PREFIX = "whitebox_verifier_"
-# 驗證者的裁決詞彙，依說明文字列出的順序 ／ The verifiers' verdict vocabulary, in the order the requirement names it
+# 驗證者的裁決詞彙 ／ The verifiers' verdict vocabulary
 _VERDICTS = ("confirm", "reject", "unsure")
 
 
@@ -306,11 +306,17 @@ class MultiModelDebater:
         return ["Code the findings refer to:\n", Untrusted(Content.TARGET_CODE, listing), "\n\n"]
 
 
+def _requirement(count: int) -> str:
+    """驗證者回答不合形狀時的說明，依這次列出的發現數寫出 index 範圍。
+    What a verifier's answer must hold, with the index range for the findings this call lists."""
+    return bi(f"每一項都要有 0 到 {count - 1} 之間的 index，以及 confirm、reject 或 unsure 的 verdict",
+              f"each item needs an index from 0 to {count - 1} and a verdict of confirm, reject or unsure")
+
+
 def verdicts_schema(count: int) -> OutputSchema:
-    """驗證者回答的形狀：共用的投票形狀（core/votes.py），詞彙是 confirm、reject、unsure。
-    The shape of a verifier's answer: the shared voting shape (core/votes.py) with the vocabulary confirm, reject,
-    unsure."""
-    return votes_schema(count, _VERDICTS)
+    """驗證者回答的形狀：就是 `_verify_call` 實際送出的那一份。
+    The shape of a verifier's answer: the very one `_verify_call` sends."""
+    return _verify_call(count).schema
 
 
 def _verify_call(count: int) -> AgentCall:
@@ -319,4 +325,4 @@ def _verify_call(count: int) -> AgentCall:
     The verifiers' call: the shared voting call (core/votes.py), on the target-code channel only; the context is
     (alias, finding indices). The Simulated output holds no verdicts: a template cannot judge target-specific
     findings."""
-    return voting_call(count, _VERDICTS, (Channel.TARGET_CODE,), CallKind.VERIFIER, logger)
+    return voting_call(count, _VERDICTS, _requirement, (Channel.TARGET_CODE,), CallKind.VERIFIER, logger)
