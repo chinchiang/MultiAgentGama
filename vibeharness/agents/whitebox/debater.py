@@ -1,20 +1,21 @@
 import logging
 import math
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional
 from vibeharness.core.models import ReviewFinding, MultiModelDebateResult, VerificationVote, CodeSymbol
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.i18n import bi, prompt_text
 from vibeharness.core.codecontext import render_symbols, truncate_to_tokens, target_root
 from vibeharness.core.agent_call import (
-    AgentCall, AgentInput, AgentReply, CallContext, CallKind, Channel, Content, Part, PlannedCalls, Untrusted,
-    ask_batch,
+    AgentCall, AgentInput, AgentReply, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
 )
-from vibeharness.core.model_output import LIST_OF_OBJECTS, OutputSchema
+from vibeharness.core.model_output import OutputSchema
+from vibeharness.core.votes import voting_call
 
 logger = logging.getLogger("VibeHarness.Debater")
 
 VERIFIER_PREFIX = "whitebox_verifier_"
-_VERDICTS = {"confirm", "reject", "unsure"}
+# 驗證者的裁決詞彙 ／ The verifiers' verdict vocabulary
+_VERDICTS = ("confirm", "reject", "unsure")
 
 
 class MultiModelDebater:
@@ -264,20 +265,6 @@ class MultiModelDebater:
                               Untrusted(Content.REVIEWER_FINDING, listing)]
         return AgentInput(system=(system_prompt, system_tail), prompt=prompt, context=(alias, idxs))
 
-    @staticmethod
-    def _parse_index(value: object) -> Optional[int]:
-        """裁決所指的清單索引。模型常把數字加上引號（"0"），以前會默默丟掉那一票；
-        布林值不是索引，即使 bool 是 int 的子類別。
-        The listing index a verdict refers to. Models often quote numbers ("0"), which used to
-        discard the vote silently; booleans are not indices even though bool subclasses int."""
-        if isinstance(value, bool):
-            return None
-        if isinstance(value, int):
-            return value
-        if isinstance(value, str) and value.strip().isdigit():
-            return int(value.strip())
-        return None
-
     def _build_listing(self, findings: List[ReviewFinding], idxs: List[int]) -> str:
         """
         每個待驗證的發現一個區塊，保留每個 [local] 索引，讓裁決仍能對應回去。
@@ -319,59 +306,23 @@ class MultiModelDebater:
         return ["Code the findings refer to:\n", Untrusted(Content.TARGET_CODE, listing), "\n\n"]
 
 
-def is_usable_verdict(item: Mapping[str, object], count: int) -> bool:
-    """驗證者的一項裁決可以使用：`index` 能解析成 0 到 `count`（這次列出的發現數）之間的整數，`verdict` 是
-    confirm、reject 或 unsure（不分大小寫）。辯論者略過其他項目，閘道的形狀檢查也用同一個判斷。
-    A verifier's ruling is usable: its `index` parses to an integer from 0 to `count` (the findings listed in this
-    call) and its `verdict` is confirm, reject or unsure (any case). The debater skips the others, and the gateway's
-    shape check uses the same rule."""
-    local = MultiModelDebater._parse_index(item.get("index"))
-    return local is not None and 0 <= local < count and str(item.get("verdict", "")).strip().lower() in _VERDICTS
+def _requirement(count: int) -> str:
+    """驗證者回答不合形狀時的說明，依這次列出的發現數寫出 index 範圍。
+    What a verifier's answer must hold, with the index range for the findings this call lists."""
+    return bi(f"每一項都要有 0 到 {count - 1} 之間的 index，以及 confirm、reject 或 unsure 的 verdict",
+              f"each item needs an index from 0 to {count - 1} and a verdict of confirm, reject or unsure")
 
 
 def verdicts_schema(count: int) -> OutputSchema:
-    """驗證者回答的形狀（core/model_output.py）：`verdicts` 是物件清單，不為空時至少要有一項可用的裁決；
-    index 的範圍取決於這次呼叫列出幾個發現，所以每次呼叫各建一份。
-    The shape of a verifier's answer (core/model_output.py): `verdicts` is a list of objects, with at least one
-    usable ruling when it is not empty; the index range depends on how many findings this call lists, so each call
-    builds its own."""
-    return OutputSchema(required={"verdicts": LIST_OF_OBJECTS(
-        usable=lambda item: is_usable_verdict(item, count),
-        requirement=bi(f"每一項都要有 0 到 {count - 1} 之間的 index，以及 confirm、reject 或 unsure 的 verdict",
-                       f"each item needs an index from 0 to {count - 1} and a verdict of confirm, reject or unsure"),
-    )})
-
-
-def _verdict_votes(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tuple[int, VerificationVote]]:
-    """把一次驗證呼叫的可用裁決對應成 (發現的索引, 票)：同一個 index 只算第一項；模擬輸出的裁決一律略過
-    （樣板無法評判針對目標的發現）。
-    Maps one verification call's usable rulings to (finding index, vote): only the first ruling on an index counts,
-    and Simulated output's rulings are always ignored (a template cannot judge target-specific findings)."""
-    if ctx.simulated:
-        return []
-    alias, idxs = ctx.context
-    votes: List[Tuple[int, VerificationVote]] = []
-    seen = set()
-    for item in items:
-        local = MultiModelDebater._parse_index(item.get("index"))
-        if local is None or local in seen:
-            continue
-        seen.add(local)
-        votes.append((idxs[local], VerificationVote(
-            model_alias=alias, verdict=str(item.get("verdict", "")).strip().lower(),
-            reason=str(item.get("reason") or ""),
-        )))
-    return votes
+    """驗證者回答的形狀：就是 `_verify_call` 實際送出的那一份。
+    The shape of a verifier's answer: the very one `_verify_call` sends."""
+    return _verify_call(count).schema
 
 
 def _verify_call(count: int) -> AgentCall:
-    """驗證者的呼叫：schema 的 index 範圍取決於這次列出幾個發現，所以每次呼叫各建一份；context 是 (別名, 發現的索引)。
-    The verifiers' call: the schema's index range depends on how many findings this call lists, so each call builds
-    its own; the context is (alias, finding indices)."""
-    return AgentCall(
-        schema=verdicts_schema(count), mapper=_verdict_votes,
-        channels=(Channel.TARGET_CODE,), logger=logger, kind=CallKind.VERIFIER,
-        # 模擬輸出沒有裁決：樣板無法評判針對目標的發現
-        # The Simulated output holds no verdicts: a template cannot judge target-specific findings
-        simulated=lambda agent_id, alias: {"verdicts": []},
-    )
+    """驗證者的呼叫：共用的投票呼叫（core/votes.py），只用目標程式碼通道；context 是 (別名, 發現的索引)。模擬輸出沒有
+    裁決：樣板無法評判針對目標的發現。
+    The verifiers' call: the shared voting call (core/votes.py), on the target-code channel only; the context is
+    (alias, finding indices). The Simulated output holds no verdicts: a template cannot judge target-specific
+    findings."""
+    return voting_call(count, _VERDICTS, _requirement, (Channel.TARGET_CODE,), CallKind.VERIFIER, logger)
