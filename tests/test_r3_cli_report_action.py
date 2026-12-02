@@ -269,6 +269,34 @@ def test_sarif_omits_simulated_findings_and_breaches_and_counts_them(tmp_path):
     assert run["properties"]["simulated_breaches_omitted"] == 1
 
 
+def _hardening_recommendation(test_id, threat_id):
+    return TestExecutionResult(test_id=test_id, test_type="blackbox_security", status=TestStatus.FAILED,
+                               is_hardening_recommendation=True, source_ref=threat_id)
+
+
+def test_sarif_omits_a_simulated_hardening_recommendation_and_counts_it_apart_from_the_breaches(tmp_path):
+    """衍生自模擬威脅的強化建議不是 SARIF 結果，只計入 run properties 的 simulated_hardening_recommendations_omitted，
+    不算進資安突破的計數；真實的強化建議照常列出（#258）。
+    A Hardening recommendation derived from a simulated threat is not a SARIF result and is counted only in the run
+    property simulated_hardening_recommendations_omitted, apart from the Breaches' count; a real one is listed as
+    before (#258)."""
+    summary = VibeHarnessSummary(
+        overall_status="NEEDS_FIXES", total_whitebox_findings=0, confirmed_whitebox_bugs=None, whitebox_tests_passed=0,
+        whitebox_tests_failed=0, total_threats_modeled=2, critical_threats_count=0, blackbox_tests_passed=0,
+        blackbox_security_breaches=0, blackbox_hardening_recommendations=2,
+    )
+    threats = ThreatModelReport(system_description="s", threats=[_threat("THREAT-REAL", False), _threat("THREAT-SIM", True)])
+    run = json.loads(ReportGenerator().generate_sarif_report(
+        summary, MultiModelDebateResult(consensus_summary=""), threats, [],
+        [_hardening_recommendation("HR-1", "THREAT-REAL"), _hardening_recommendation("HR-2", "THREAT-SIM")],
+        str(tmp_path),
+    ))["runs"][0]
+    assert [r["properties"]["testId"] for r in run["results"]] == ["HR-1"]
+    omitted = {k: v for k, v in run["properties"].items() if k.startswith("simulated_")}
+    assert omitted == {"simulated_whitebox_findings_omitted": 0, "simulated_breaches_omitted": 0,
+                       "simulated_hardening_recommendations_omitted": 1}, omitted
+
+
 def test_sarif_omits_a_breach_without_a_known_threat_in_a_simulated_threat_model(tmp_path):
     """找不到威脅、而威脅模型是模擬的：突破同樣略過 ／ No known threat in a simulated threat model: the breach is omitted too."""
     summary = VibeHarnessSummary(
