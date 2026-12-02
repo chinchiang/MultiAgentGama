@@ -47,6 +47,27 @@ def test_exact_figures_match_what_a_real_run_spends(tmp_path):
         assert actual.get(c.agent, 0) == c.calls_exact, c.agent
 
 
+def test_a_re_ask_spends_a_call_above_the_exact_figure_and_within_the_maximum(scripted, tmp_path):
+    """精確值不含重問（#271）：威脅建模的第一個回答無法使用而被重問時，live 執行花的呼叫比精確值多一次，仍在最大值之內。
+    Exact figures leave re-asks out (#271): when the threat modeler's first answer is unusable and is re-asked, a live
+    run spends one call more than the exact figure, still within the maximum."""
+    from vibeharness.agents.blackbox import threat_modeler
+    threat = {"threat_id": "T1", "stride_category": "Tampering", "title": "t"}
+    answers = [{"threats": "not a list", "entrypoints": []}, {"threats": [threat], "entrypoints": []}]
+    transport = scripted({threat_modeler.AGENT_ID: lambda request: answers.pop(0)})
+    commander = VibeHarnessCommander(config_path=_config(tmp_path, {"retry_invalid_output": 1}), execution_mode="live",
+                                     transport=transport)
+    est = estimate_run(commander, EXAMPLES)
+    row = next(c for c in est.by_agent if c.agent == threat_modeler.AGENT_ID)
+    assert (row.calls_exact, row.calls_max) == (1, 2), row  # 前提：一批，允許重問一次 ／ premise: one batch, one re-ask allowed
+    symbols, _ = commander.select_symbols(EXAMPLES)
+    commander.threat_modeler.model_system("desc", ["/api"], symbols=symbols, root_dir=commander.work_dir_for(EXAMPLES))
+    modes = [r.mode for r in commander.gateway.call_log if r.agent_id == threat_modeler.AGENT_ID]
+    # 前提：第一次真的被判定無法使用並重問，第二次是可用的輸出 ／ premise: the first was really re-asked, the second usable
+    assert modes == ["retried", "live"] and not answers, modes
+    assert len(modes) == row.calls_exact + 1 <= row.calls_max
+
+
 def test_scenario_figures_scale_with_assumptions_and_retries(tmp_path):
     commander = VibeHarnessCommander(config_path=_config(tmp_path, {"retry_invalid_output": 0}), execution_mode="mock")
     base = estimate_run(commander, EXAMPLES, findings_per_batch=3)
