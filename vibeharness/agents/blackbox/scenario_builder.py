@@ -15,7 +15,7 @@ from vibeharness.core.codecontext import render_symbols, import_instructions, la
 from vibeharness.core.threat_symbols import named_symbols
 from vibeharness.core.agent_call import (
     AgentCall, Call, CallContext, CallKind, Channel, Content, HealSpec, Part, PlannedCalls, Untrusted, ask,
-    fan_out, heal_invalid_test,
+    fan_out, heal_invalid_test, scenario_count,
 )
 
 logger = logging.getLogger("VibeHarness.ScenarioBuilder")
@@ -203,7 +203,7 @@ class ThreatScenarioBuilder:
         `threat_count`, is a scenario (it comes from the threat model's answer); a count that is not positive (0 or
         negative, and a NaN a library caller passes against the type) counts as no calls (#256)."""
         alias = self.gateway.settings.alias_for(AGENT_ID)
-        threats = threat_count if threat_count > 0 else 0
+        threats = scenario_count(threat_count)
         return [
             PlannedCalls(agent_id=AGENT_ID, model_alias=alias, kind=CallKind.SYNTHESIZER, calls=threats,
                          json_output=True, code_tokens=CODE_CONTEXT_TOKENS, exact=False),

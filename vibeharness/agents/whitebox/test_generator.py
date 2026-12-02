@@ -18,7 +18,7 @@ from vibeharness.core.codecontext import (
 from vibeharness.core.sanitize import prepare_untrusted_code, sanitize_prompt_field
 from vibeharness.core.agent_call import (
     AgentCall, Call, CallContext, CallKind, Channel, Content, HealSpec, Part, PlannedCalls, Untrusted, ask,
-    fan_out, heal_invalid_test,
+    fan_out, heal_invalid_test, scenario_count,
 )
 from vibeharness.core.identity import is_unknown_location
 from vibeharness.core.model_output import LIST_OF_OBJECTS, STRING, OutputSchema
@@ -101,8 +101,8 @@ class WhiteboxTestGenerator:
         `finding_count`, and `tests_per_finding` are a scenario; a finding count that is not positive (0, negative or
         NaN) plans no calls, and a `tests_per_finding` that is not positive plans no heal opportunities (#256)."""
         alias = self.gateway.settings.alias_for(AGENT_ID)
-        generated = math.ceil(finding_count) if finding_count > 0 else 0
-        healed = math.ceil(generated * tests_per_finding) if tests_per_finding > 0 else 0
+        generated = math.ceil(scenario_count(finding_count))
+        healed = math.ceil(generated * scenario_count(tests_per_finding))
         return [
             PlannedCalls(agent_id=AGENT_ID, model_alias=alias, kind=CallKind.TEST_GENERATOR, calls=generated,
                          json_output=True, code_tokens=CODE_CONTEXT_TOKENS, exact=False),

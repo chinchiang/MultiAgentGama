@@ -18,6 +18,7 @@ from vibeharness.agents.whitebox.debater import MultiModelDebater
 from vibeharness.agents.whitebox.multi_reviewer import HeterogeneousReviewerEnsemble
 from vibeharness.agents.whitebox.test_generator import WhiteboxTestGenerator
 from vibeharness.core.codecontext import estimate_tokens
+from vibeharness.core import agent_call
 from vibeharness.core.agent_call import CallKind
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.models import (
@@ -347,3 +348,17 @@ def test_every_scenario_plan_counts_no_calls_for_a_value_that_is_not_positive(na
     if name.endswith("(tests_per_finding)"):
         plans = [p for p in plans if p.kind is CallKind.HEAL]
     assert plans and {p.calls for p in plans} == {0}, (name, value, [(p.kind.value, p.calls) for p in plans])
+
+
+@pytest.mark.parametrize("value, expected", [
+    (float("nan"), 0), (-1, 0), (-1.0, 0), (-0.0, 0), (0, 0), (0.0, 0),
+    (5e-324, 5e-324), (2.5, 2.5), (3, 3), (float("inf"), float("inf")),
+], ids=["nan", "negative-int", "negative", "negative-zero", "zero-int", "zero", "tiny", "fraction", "int", "inf"])
+def test_scenario_count_reads_a_value_that_is_not_positive_as_0_and_keeps_the_rest(value, expected):
+    """scenario_count 是四個情境 plan 共用的規則（#267）：不是正數（0、負數、-0.0 或 NaN）讀成整數 0，正數原樣交回、
+    型別不變（int 仍是 int，PlannedCalls.calls 是 int）。
+    scenario_count is the rule the four scenario plans share (#267): a value that is not positive (0, negative, -0.0
+    or NaN) reads as the integer 0, and a positive one comes back as it is, type kept (an int stays an int, as
+    PlannedCalls.calls is an int)."""
+    result = agent_call.scenario_count(value)
+    assert (result, type(result)) == (expected, type(expected)), (value, result)

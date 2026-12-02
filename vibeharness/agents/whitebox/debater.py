@@ -7,6 +7,7 @@ from vibeharness.core.i18n import bi, prompt_text
 from vibeharness.core.codecontext import render_symbols, truncate_to_tokens, target_root
 from vibeharness.core.agent_call import (
     AgentCall, AgentInput, AgentReply, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
+    scenario_count,
 )
 from vibeharness.core.model_output import OutputSchema
 from vibeharness.core.votes import voting_call
@@ -115,7 +116,7 @@ class MultiModelDebater:
         The number of calls for `assigned` findings (a scenario count, possibly not whole): as many as the batches
         _chunks cuts that many findings into (the same FINDINGS_PER_CALL); none unless it is positive (NaN included).
         Computed directly, without listing every finding."""
-        return math.ceil(assigned / self.FINDINGS_PER_CALL) if assigned > 0 else 0
+        return math.ceil(scenario_count(assigned) / self.FINDINGS_PER_CALL)
 
     def arbitrate(
         self,
