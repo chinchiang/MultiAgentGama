@@ -163,8 +163,8 @@ def test_debater_plan_is_the_verifier_calls_for_the_reported_findings(scripted):
 
 
 def test_debater_plan_counts_no_calls_for_nan_findings_and_stays_cheap_for_huge_ones():
-    """情境數是函式庫呼叫端給的浮點數：NaN 算成沒有發現（0 次呼叫），極大的數立刻算出，不必列出每一筆。
-    Scenario counts are floats from library callers: NaN counts as no findings (0 calls), and a huge count is
+    """情境值是函式庫呼叫端給的浮點數：NaN 算成沒有發現（0 次呼叫），極大的數立刻算出，不必列出每一筆。
+    Scenario figures are floats from library callers: NaN counts as no findings (0 calls), and a huge count is
     computed at once, without listing every finding."""
     debater = MultiModelDebater(LLMGateway(CONFIG, execution_mode="mock"))
     # 先斷言 NaN：極大值那一行在 NaN 修好之前不會執行
@@ -295,7 +295,7 @@ def test_hardening_plan_is_one_call_per_verifier_and_batch_of_failures_off_the_f
 def test_hardening_plan_counts_no_calls_for_nan_negative_or_zero_failures():
     """強化建議分類的失敗數是情境值（#247）：NaN、負數與 0 都算成沒有失敗，0 次呼叫，每次呼叫的程式碼只剩目標的
     上下文；和驗證者的計畫一樣，NaN 不會讓估算當掉。
-    The Hardening classification's failure count is a scenario value (#247): NaN, negatives and 0 all count as no
+    The Hardening classification's failure count is a scenario figure (#247): NaN, negatives and 0 all count as no
     failures, 0 calls, with each call's code only the target's context; like the verifiers' plan, NaN does not crash
     the estimate."""
     gateway = LLMGateway(CONFIG, execution_mode="mock")
@@ -324,7 +324,7 @@ def test_the_hardening_classifier_accepts_quoted_indices_and_rejects_booleans(sc
 
 def _scenario_plans():
     """每個依情境值估算的 plan，各自接一個情境值（#256）。
-    Every plan that takes a scenario value, each fed one (#256)."""
+    Every plan that takes a scenario figure, each fed one (#256)."""
     gateway = LLMGateway(CONFIG, execution_mode="mock")
     debater = MultiModelDebater(gateway)
     return {
@@ -342,7 +342,7 @@ def _scenario_plans():
 def test_every_scenario_plan_counts_no_calls_for_a_value_that_is_not_positive(name, value):
     """情境值不是正數（NaN、負數或 0）時，每個依情境估算的 plan 都是 0 次呼叫、0 個修復機會（#256）；
     tests_per_finding 只影響修復機會，所以那一列只看修復。
-    A scenario value that is not positive (NaN, negative or 0) gives 0 calls and 0 heal opportunities in every
+    A scenario figure that is not positive (NaN, negative or 0) gives 0 calls and 0 heal opportunities in every
     scenario plan (#256); tests_per_finding only drives the heal opportunities, so that row checks the heals only."""
     plans = _scenario_plans()[name](value)
     if name.endswith("(tests_per_finding)"):

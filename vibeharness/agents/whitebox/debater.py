@@ -111,9 +111,9 @@ class MultiModelDebater:
         return [idxs[i:i + self.FINDINGS_PER_CALL] for i in range(0, len(idxs), self.FINDINGS_PER_CALL)]
 
     def _call_count(self, assigned: float) -> int:
-        """分到 `assigned` 筆發現（情境數，可能不是整數）時的呼叫數：與 _chunks 把同樣多筆發現切成的批數相同
+        """分到 `assigned` 筆發現（情境值，可能不是整數）時的呼叫數：與 _chunks 把同樣多筆發現切成的批數相同
         （同一個 FINDINGS_PER_CALL）；不是正數（含 NaN）時沒有呼叫。直接算出，不列出每一筆。
-        The number of calls for `assigned` findings (a scenario count, possibly not whole): as many as the batches
+        The number of calls for `assigned` findings (a scenario figure, possibly not whole): as many as the batches
         _chunks cuts that many findings into (the same FINDINGS_PER_CALL); none unless it is positive (NaN included).
         Computed directly, without listing every finding."""
         return math.ceil(scenario_count(assigned) / self.FINDINGS_PER_CALL)
