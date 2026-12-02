@@ -31,3 +31,16 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      # 既有 bi() 的英文半被改掉或移除、兩份 CHANGELOG 卻沒寫出時擋下（CODING_STANDARDS 第 6 條）。不到一秒，
+      # 但以前只在 check_all.py 的後段與 PR 的 CI 跑，#249 的改動到完整檢查才被抓到。它讀工作目錄，pre-commit 先收起
+      # 沒暫存的改動，所以比對的是這次要 commit 的內容；基準是 HEAD 與 origin/master 的 merge-base
+      # Stops a commit that changes or removes the English half of an existing bi() without naming it in both CHANGELOGs
+      # (CODING_STANDARDS rule 6). It takes under a second, but used to run only late in check_all.py and in the PR's CI,
+      # so #249's change was caught only by the full check. It reads the working tree, and pre-commit stashes unstaged
+      # changes first, so it compares what is being committed; the base is the merge-base of HEAD and origin/master
+      - id: bi-english
+        name: bi() English halves
+        entry: python scripts/check_bi_english.py
+        language: system
+        pass_filenames: false
+        files: ^(vibeharness/.*\.py|main\.py|CHANGELOG(\.en)?\.md)$

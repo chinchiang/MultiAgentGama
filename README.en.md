@@ -361,7 +361,7 @@ MultiAgentGama/
 │   ├── test_threat_symbols.py          # Which symbols a threat's text names: one rule for the attack code and the SARIF location, bare route paths, JS `$`, a longer path never naming a shorter route
 │   ├── test_transport.py               # The model-call seam: one ModelRequest per attempt, fallback, an unavailable transport, the scripted fixture
 │   └── test_windows_env_limit.py       # Windows caps an environment variable at 32767 characters: long string parameters get a short id so tests do not fail at setup
-├── .pre-commit-config.yaml      # pre-commit: ruff (pinned to a commit SHA) and mypy before every commit
+├── .pre-commit-config.yaml      # pre-commit: ruff (pinned to a commit SHA), mypy, the repo-structure tests and the bi() English-half check before every commit
 ├── CHANGELOG.md                 # Changelog (Traditional Chinese); CHANGELOG.en.md is the English version
 ├── CODING_STANDARDS.md          # Coding standards for review (the ones that need judgement); CODING_STANDARDS.en.md is the English version
 ├── CONTRIBUTING.md              # Contributing guide: setup, pre-push checks, steps when changing code, release steps

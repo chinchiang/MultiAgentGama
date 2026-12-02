@@ -361,7 +361,7 @@ MultiAgentGama/
 │   ├── test_threat_symbols.py          # 威脅文字指向哪些符號：攻擊腳本的程式碼與 SARIF 位置同一套規則、只寫路徑的路由、JS 的 `$`、較長的路徑不會對到較短的路由
 │   ├── test_transport.py               # 模型呼叫接縫：每次嘗試一個 ModelRequest、fallback、轉接器不可用、scripted fixture
 │   └── test_windows_env_limit.py       # Windows 環境變數上限 32767 字元：長字串參數改用短 ID，測試不會在 setup 就失敗
-├── .pre-commit-config.yaml      # pre-commit：提交前執行 ruff（釘在 commit SHA）與 mypy
+├── .pre-commit-config.yaml      # pre-commit：提交前執行 ruff（釘在 commit SHA）、mypy、repo 結構測試與 bi() 英文半的檢查
 ├── CHANGELOG.md                 # 變更紀錄（正體中文）；CHANGELOG.en.md 為英文版
 ├── CODING_STANDARDS.md          # 審查用的程式碼規則（需要判斷的那些）；CODING_STANDARDS.en.md 為英文版
 ├── CONTRIBUTING.md              # 貢獻指南：開發環境、提交前檢查、修改時的步驟、發布步驟
