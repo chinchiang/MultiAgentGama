@@ -68,6 +68,17 @@ def test_a_re_ask_spends_a_call_above_the_exact_figure_and_within_the_maximum(sc
     assert len(modes) == row.calls_exact + 1 <= row.calls_max
 
 
+def test_the_closing_line_says_exact_figures_leave_re_asks_out():
+    """結尾那一行不說精確值等於實際花費（#271）：精確值是重新詢問之前的呼叫數，回應快取與 max_model_calls 只會讓它變少。
+    The closing line no longer says exact figures equal what the run spends (#271): they are the calls before any
+    re-ask, which the response cache and max_model_calls can only lower."""
+    commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
+    last = estimate_lines(estimate_run(commander, EXAMPLES))[-1]
+    assert last.endswith(" ／ No model was called. Typical/max figures are scenarios; exact figures are Phase 2 and "
+                         "Phase 4's model calls before any re-ask, which the response cache and max_model_calls can "
+                         "only lower."), last
+
+
 def test_scenario_figures_scale_with_assumptions_and_retries(tmp_path):
     commander = VibeHarnessCommander(config_path=_config(tmp_path, {"retry_invalid_output": 0}), execution_mode="mock")
     base = estimate_run(commander, EXAMPLES, findings_per_batch=3)
