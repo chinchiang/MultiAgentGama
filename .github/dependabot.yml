@@ -42,11 +42,11 @@ updates:
         update-types: ["version-update:semver-major"]
   # .pre-commit-config.yaml 的 hook rev（ruff-pre-commit 釘在 commit SHA＋`# frozen: vX.Y.Z` 註解，Dependabot 會一起改）。
   # ruff 同時釘在 requirements-dev.txt（pip 生態系），兩邊是分開的 PR：tests/test_review_build.py 會在版本不一致時失敗，
-  # 合併其中一個前把另一個也升到同版。
+  # 兩張都會讓 lint 變紅：照 CONTRIBUTING.md 依賴段的做法，另開一張升齊所有釘版的 PR 取代它們。
   # The hook revs in .pre-commit-config.yaml (ruff-pre-commit is pinned to a commit SHA + `# frozen: vX.Y.Z` comment,
   # which Dependabot updates together). ruff is also pinned in requirements-dev.txt (pip ecosystem) and the two arrive
-  # as separate PRs: tests/test_review_build.py fails while they disagree, so bump the other one to the same version
-  # before merging either.
+  # as separate PRs: tests/test_review_build.py fails while they disagree, so both turn lint red;
+  # supersede them with one PR that moves every pin, as CONTRIBUTING.md's Dependencies paragraph describes.
   - package-ecosystem: pre-commit
     directory: /
     schedule:
