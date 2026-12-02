@@ -112,7 +112,7 @@ _Avoid_: retry, re-ask (for this; a re-ask answers a Shape error), self-heal loo
 
 ### 估算 ／ Estimate
 
-**精確值 ／ Exact value**:
+**精確值 ／ Exact figure**:
 估算裡由執行前就知道的輸入（擷取到的符號）算出的數字，例如審查者與威脅建模的呼叫數；它等於實際執行會發出的數量。
 A figure in an estimate computed from inputs known before the run (the extracted symbols), such as the reviewers' and the threat modeler's calls; it equals what the run would actually make.
 _Avoid_: actual count (an estimate measures nothing)
