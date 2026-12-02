@@ -2,7 +2,7 @@
 
 [English](design.en.md) ｜ 正體中文（臺灣）
 
-本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.15.0`（`CHANGELOG.md` 的 `[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `ab9311b` 的檔案為準（發布時改為 release tag）。
+本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.15.0`（`CHANGELOG.md` 的 `[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `b9022cd` 的檔案為準（發布時改為 release tag）。
 
 與其他文件的分工：
 
@@ -29,7 +29,7 @@ Vibe coding（以自然語言提示驅動的程式產生）常見的缺陷型態
 
 1. **以執行結果為準。** 模型的發現與威脅只是假設。只有實際執行過的測試，或者不經模型的確定性規則，才能讓閘門 fail 或 block（`vibeharness/core/gate.py:166-173`）。
 2. **證據缺口 fail closed。** 任何讓判定不可信的情況（用到模擬引擎、模型輸出無效、測試沒跑、威脅沒測、檔案沒分析）都記成 evidence gap，判定最多是 `INCONCLUSIVE`（exit 3）；未知的判定字串也以 exit 3 結束（`vibeharness/cli.py:130-140`；四種判定結果與其結束碼只在 `vibeharness/core/verdict.py:45-50` 定義一次）。
-3. **異構模型去偏差，沒有單一仲裁者。** 四個不同模型家族各自審查；每筆發現由「沒有回報它」的模型投票，模型不評審自己的發現（`vibeharness/agents/whitebox/debater.py:132-141`）。
+3. **異構模型去偏差，沒有單一仲裁者。** 四個不同模型家族各自審查；每筆發現由「沒有回報它」的模型投票，模型不評審自己的發現（`vibeharness/agents/whitebox/debater.py:133-142`）。
 4. **威脅建模先行。** 黑箱測試由 STRIDE／OWASP 威脅矩陣逐項推導，不做盲目的暴力測試。
 5. **目標程式碼是不受信任的輸入。** 送進任何模型前先去隱形字元、遮蔽密鑰，並包進來源標記通道；模型輸出進報告前再消毒（`vibeharness/core/sanitize.py`）。
 6. **成本與規模有硬上限。** `max_model_calls`、`max_concurrent_calls`、`max_files`、token 預算、逾時。
@@ -204,10 +204,10 @@ flowchart TD
 
 ### 失敗處理的共同模式
 
-每個會呼叫模型的階段都把彼此獨立的呼叫交給 `fan_out`（`vibeharness/core/agent_call.py:388-405`），所以這套規則只寫在一處：
+每個會呼叫模型的階段都把彼此獨立的呼叫交給 `fan_out`（`vibeharness/core/agent_call.py:401-418`），所以這套規則只寫在一處：
 
-- `LLMGatewayError` 往上拋。live 模式的失敗要大聲，CLI 以 exit 4 結束。往上拋之前（以及 Ctrl-C 時），該階段仍在排隊的呼叫會被取消、絕不送出：失敗的工作執行緒在自己的執行緒裡就設下中止旗標（`_run_ordered`，`:422-471`），不會再接手排隊中的下一個呼叫，即使主執行緒還在等前面較慢的呼叫。已經在進行中的呼叫會跑完。
-- 其他例外由 `fan_out` 記一行 log（用代理自己的 logger 與它給的雙語標籤，`_book`，`:408-419`），經 `gateway.record_failure` 記成一筆 `invalid` 呼叫，種類是該 `Call` 宣告的 `kind`（`vibeharness/core/llm_gateway.py:608-618`），該呼叫的結果換成代理給的 fallback，其餘呼叫不受影響。六個代理（含強化建議分類）都一樣，所以缺席的那批會成為 evidence gap #3，不會被當成「沒有發現」（測試生成崩潰時，該發現另外留在回傳的 `GeneratedTests.findings_without_model_tests`，即 gap #4）。
+- `LLMGatewayError` 往上拋。live 模式的失敗要大聲，CLI 以 exit 4 結束。往上拋之前（以及 Ctrl-C 時），該階段仍在排隊的呼叫會被取消、絕不送出：失敗的工作執行緒在自己的執行緒裡就設下中止旗標（`_run_ordered`，`:435-484`），不會再接手排隊中的下一個呼叫，即使主執行緒還在等前面較慢的呼叫。已經在進行中的呼叫會跑完。
+- 其他例外由 `fan_out` 記一行 log（用代理自己的 logger 與它給的雙語標籤，`_book`，`:421-432`），經 `gateway.record_failure` 記成一筆 `invalid` 呼叫，種類是該 `Call` 宣告的 `kind`（`vibeharness/core/llm_gateway.py:608-618`），該呼叫的結果換成代理給的 fallback，其餘呼叫不受影響。六個代理（含強化建議分類）都一樣，所以缺席的那批會成為 evidence gap #3，不會被當成「沒有發現」（測試生成崩潰時，該發現另外留在回傳的 `GeneratedTests.findings_without_model_tests`，即 gap #4）。
 - 空結果會在後續階段變成 evidence gap（沒有測試、威脅未測），不會變成「通過」。
 - **崩潰時的部分報告**：這個 `try` 裡（Phase 1 到寫出報告）的任何例外或 Ctrl-C 都會先由 `_write_partial_report`（`vibeharness/core/harness.py:725-759`）把已完成階段的結果寫到 `<output>.partial.json`（`partial: true`、`schema_version`、`phase_reached`、錯誤型別與經 `_safe_reason` 遮蔽的訊息、與摘要相同穩定順序的完整 `agent_calls`（`sorted_call_log`，`vibeharness/core/harness.py:68-78`），以及 `progress` 裡每個階段結束時放進去的靜態命中、發現、驗證結果、白箱測試與結果、威脅、黑箱測試與結果），再 `raise`（`:720-722`）；已付費的模型結果不歸零。CLI 對 Ctrl-C 以 `INTERRUPTED_EXIT_CODE` 130 結束並說明只有 partial 報告（`vibeharness/cli.py:656-660`），其他崩潰經 `_crash_exit`（`vibeharness/cli.py:154-160`）印 traceback 後 exit 5。partial 報告不能當 `--baseline`。
 
@@ -328,11 +328,11 @@ flowchart TD
 
 六個代理（含強化建議分類）的每一次模型呼叫都經這個 module；本節只寫 `:行號` 的引用都指這個檔案。
 
-- **宣告**：`AgentCall`（`:86-112`）是代理對一種呼叫的宣告：回答的 `schema`（`OutputSchema.extract_items` 同時決定 items 在哪裡：`required` 或 `any_of` 裡的 `LIST_OF_OBJECTS` 鍵的物件清單；`any_of` 清單沒有可用項目且回答本身通過同一條 `usable` 規則時改用整個回答；沒有清單鍵時整個回答就是唯一的 item）、把一次呼叫的 items 對應成模型的 `mapper`、用到的不可信通道、選用的 `skip_message`（不可用的物件）與 `malformed_message`（不是物件的項目，帶它在清單裡的位置），模擬輸出 `simulated(agent_id, model_alias)`，以及呼叫的種類 `kind`（`ask` 把它交給閘道，寫進呼叫紀錄與 `ModelRequest`）。每次呼叫的 system prompt、提示片段與 context 是 `ask`（或批次呼叫 `ask_batch` 的 `AgentInput`，`:340-346`）的參數，所以 agent id 或 system prompt 隨呼叫而變的代理（審查者、攻擊合成）也只宣告一次；驗證者的 index 範圍隨呼叫而變，所以由 `ask_batch` 依每個批次各建一個 `AgentCall`。
-- **提示組裝**：user prompt 是一串片段，一般字串原樣串接，`Untrusted(kind, text)` 依內容種類包進通道（`_CHANNEL_OF`，`:57-62`）：目標程式碼與審查者寫的發現走 `<untrusted_target_code>`（後者是 0.6.0 的設計），威脅項目與待修復的生成測試草稿（含其驗證錯誤）走 `<untrusted_model_output>`（第 12 章）。system prompt 是 `(head, tail)`，兩者之間依 `Channel` 的順序插入代理宣告的通道的 policy（`_system_prompt`，`:150-152`）；插入哪幾段由宣告靜態決定，不從這次實際出現的片段推導，所以沒有程式碼片段的那次攻擊合成仍帶著兩段 policy。遮蔽不在這裡做：目標原始碼在 codecontext 產生時就經過 `prepare_untrusted_code`。
-- **只把可用的 items 交給 mapper**（`_usable_items`，`:171-180`）：閘道的形狀檢查已經擋掉不是清單或沒有任何可用項目的回答（第 5.3 節）；清單裡只有部分項目可用時，`ask` 呼叫 `OutputSchema.extract_items` 用 schema 上同一個 `usable` 逐項過濾，宣告了訊息時以代理自己的 logger 記錄（CLI 的 log 格式會顯示 logger 名稱）。`CallContext`（`:78-90`）帶著代理給的 context、這次是否為模擬輸出，以及每個 item 在原始清單裡的位置（`positions`），威脅建模的 warning 以它編號。回答不可用（`invalid`）時不呼叫 mapper（`ask`，`:152-168`）。
-- **回傳**：`AgentReply`（`:115-134`）只有對應好的 `items`、來源 `status`（`live`／`simulated`／`invalid`，以及 `NO_REPLY`（`:147`）的 `none`：給 `fan_out` 當在閘道之外當掉的呼叫的 fallback）、`simulated`／`usable`，以及唯讀的 `fields`（回答的頂層欄位，威脅建模的報告層級欄位從這裡讀）；不露出底層的 `ModelAnswer`。mapper 在工作執行緒裡執行，所以不決定 id：需要依序看全部結果的步驟（審查者的連續編號、威脅 id 的重新編號與合併）在 `fan_out` 之後依呼叫順序做。
-- **純文字與測試修復呼叫**：`ask_text`（`:205-215`）回傳 `TextReply`（`:190-196`：回答原文與來源；模擬輸出沒有文字，也不接受 schema）。白箱測試生成與黑箱攻擊合成共用 `HealSpec`（`:219-237`：歸屬代理、修復次數上限、各語言斷言規則與呼叫計畫 `HealSpec.plan`，估計帶 `HEAL_CODE_TOKENS`，`:202`）與 `heal_invalid_test`（`:240-293`）：把驗證錯誤與未通過靜態檢查的測試草稿一併作為 `GENERATED_TEST` 包進 `<untrusted_model_output>`，附上 `UNTRUSTED_MODEL_POLICY`、以 `kind=CallKind.HEAL` 經 `ask_text` 請模型修復最多 `max_attempts` 次；模擬或空回答立即中止，仍無效的程式碼原樣保留（絕不換成會通過的空測試）。
+- **宣告**：`AgentCall`（`:87-113`）是代理對一種呼叫的宣告：回答的 `schema`（`OutputSchema.extract_items` 同時決定 items 在哪裡：`required` 或 `any_of` 裡的 `LIST_OF_OBJECTS` 鍵的物件清單；`any_of` 清單沒有可用項目且回答本身通過同一條 `usable` 規則時改用整個回答；沒有清單鍵時整個回答就是唯一的 item）、把一次呼叫的 items 對應成模型的 `mapper`、用到的不可信通道、選用的 `skip_message`（不可用的物件）與 `malformed_message`（不是物件的項目，帶它在清單裡的位置），模擬輸出 `simulated(agent_id, model_alias)`，以及呼叫的種類 `kind`（`ask` 把它交給閘道，寫進呼叫紀錄與 `ModelRequest`）。每次呼叫的 system prompt、提示片段與 context 是 `ask`（或批次呼叫 `ask_batch` 的 `AgentInput`，`:353-359`）的參數，所以 agent id 或 system prompt 隨呼叫而變的代理（審查者、攻擊合成）也只宣告一次；驗證者的 index 範圍隨呼叫而變，所以由 `ask_batch` 依每個批次各建一個 `AgentCall`。
+- **提示組裝**：user prompt 是一串片段，一般字串原樣串接，`Untrusted(kind, text)` 依內容種類包進通道（`_CHANNEL_OF`，`:58-63`）：目標程式碼與審查者寫的發現走 `<untrusted_target_code>`（後者是 0.6.0 的設計），威脅項目與待修復的生成測試草稿（含其驗證錯誤）走 `<untrusted_model_output>`（第 12 章）。system prompt 是 `(head, tail)`，兩者之間依 `Channel` 的順序插入代理宣告的通道的 policy（`_system_prompt`，`:151-153`）；插入哪幾段由宣告靜態決定，不從這次實際出現的片段推導，所以沒有程式碼片段的那次攻擊合成仍帶著兩段 policy。遮蔽不在這裡做：目標原始碼在 codecontext 產生時就經過 `prepare_untrusted_code`。
+- **只把可用的 items 交給 mapper**（`_usable_items`，`:172-181`）：閘道的形狀檢查已經擋掉不是清單或沒有任何可用項目的回答（第 5.3 節）；清單裡只有部分項目可用時，`ask` 呼叫 `OutputSchema.extract_items` 用 schema 上同一個 `usable` 逐項過濾，宣告了訊息時以代理自己的 logger 記錄（CLI 的 log 格式會顯示 logger 名稱）。`CallContext`（`:79-91`）帶著代理給的 context、這次是否為模擬輸出，以及每個 item 在原始清單裡的位置（`positions`），威脅建模的 warning 以它編號。回答不可用（`invalid`）時不呼叫 mapper（`ask`，`:153-169`）。
+- **回傳**：`AgentReply`（`:116-135`）只有對應好的 `items`、來源 `status`（`live`／`simulated`／`invalid`，以及 `NO_REPLY`（`:148`）的 `none`：給 `fan_out` 當在閘道之外當掉的呼叫的 fallback）、`simulated`／`usable`，以及唯讀的 `fields`（回答的頂層欄位，威脅建模的報告層級欄位從這裡讀）；不露出底層的 `ModelAnswer`。mapper 在工作執行緒裡執行，所以不決定 id：需要依序看全部結果的步驟（審查者的連續編號、威脅 id 的重新編號與合併）在 `fan_out` 之後依呼叫順序做。
+- **純文字與測試修復呼叫**：`ask_text`（`:206-216`）回傳 `TextReply`（`:191-197`：回答原文與來源；模擬輸出沒有文字，也不接受 schema）。白箱測試生成與黑箱攻擊合成共用 `HealSpec`（`:220-238`：歸屬代理、修復次數上限、各語言斷言規則與呼叫計畫 `HealSpec.plan`，估計帶 `HEAL_CODE_TOKENS`，`:203`）與 `heal_invalid_test`（`:241-294`）：把驗證錯誤與未通過靜態檢查的測試草稿一併作為 `GENERATED_TEST` 包進 `<untrusted_model_output>`，附上 `UNTRUSTED_MODEL_POLICY`、以 `kind=CallKind.HEAL` 經 `ask_text` 請模型修復最多 `max_attempts` 次；模擬或空回答立即中止，仍無效的程式碼原樣保留（絕不換成會通過的空測試）。
 
 ---
 
@@ -359,8 +359,8 @@ flowchart TD
 | :--- | :--- | :--- |
 | reviewer 每批 | 10000 tokens 或 15 個符號 | `vibeharness/agents/whitebox/multi_reviewer.py:77-78` |
 | 威脅建模每批 | 8000 tokens 或 15 個符號 | `vibeharness/agents/blackbox/threat_modeler.py:34-35` |
-| verifier 的程式碼上下文 | 8000 tokens | `vibeharness/agents/whitebox/debater.py:38` |
-| verifier 的 finding 列表 | 6000 tokens，每欄位 `max(40, 6000 // (n*4))` | `vibeharness/agents/whitebox/debater.py:43`、`:273` |
+| verifier 的程式碼上下文 | 8000 tokens | `vibeharness/agents/whitebox/debater.py:39` |
+| verifier 的 finding 列表 | 6000 tokens，每欄位 `max(40, 6000 // (n*4))` | `vibeharness/agents/whitebox/debater.py:44`、`:274` |
 | 測試生成的程式碼上下文 | 4000 tokens | `vibeharness/agents/whitebox/test_generator.py:58` |
 | 攻擊合成的程式碼上下文 | 4000 tokens | `vibeharness/agents/blackbox/scenario_builder.py:31` |
 
@@ -403,14 +403,14 @@ flowchart TD
     C -- 否 --> UND["confirmed 但 undecided<br/>交給測試決定"]
 ```
 
-- verifier 名單來自所有 `whitebox_verifier_*`，**每個模型只留一個**（依解析後的 `models.<alias>.model` 字串比較，`GatewaySettings.model_for`）：兩個 verifier agent 路由到同一個模型時（不論是同一個或兩個別名），只保留排序後的第一個 agent id 並記警告，同一模型不會對同一筆發現投兩次票；缺 `model_alias` 時同樣解析為 `unconfigured`（`:47-70`），所以下面的「不評自家」判斷用的是實際路由的 alias。
-- 派工規則（`:133-141`）：`_rules_on(alias, f.model_alias)`，且驗證者的模型不在佐證模型之中；兩者都比較解析後的模型字串，所以模型換個別名也不評自家的發現、不評自己已經佐證過的。只有 `2 * no > eligible` 時發現才列為爭議，`eligible` 是被分派評審它的驗證者數加上它的佐證數：否決必須過半數「應投票的模型」，不是過半數「回來的票」，所以一張否決配上一張 unsure 或一個失敗的批次仍保留去測試。
-- 初始票（`:143-148`）：`corroborating_models` 每個算一票 `corroborated`；發現是模擬的就不給，模擬的審查者彼此同意不是證據。
-- 判票（`:186-211`）與共識率（`:215`）：`agreeing` 是每筆多數方的票數加總（平手貢獻 0），`decisive` 是所有 `yes + no`，`ratio = agreeing / decisive`。
-- 沒有任何真實票時（`:167-184`）：`arbitration_applied=False`，所有發現原樣保留，`consensus_summary` 註明是未過濾的假設。只有 verifier 的 `confirm` 或 `reject` 算真實票；`unsure` 與單靠佐證都不算，所以每個 verifier 批次都失敗時就是沒有人裁決過，即使有重複被合併。harness 這時把已確認數報為 `None`（JSON 報告為 `null`，Markdown 與 console 顯示 N/A；第 4 章）。
-- `_verify`（`:234-265`）經 `ask` 以 `_verify_call`（`:322-328`）每次各建的宣告呼叫：它是驗證者與強化建議分類器共用的投票呼叫（`voting_call`，`vibeharness/core/votes.py:75-86`，#249），詞彙是 confirm／reject／unsure，說明文字是驗證者自己的 `_requirement`（`vibeharness/agents/whitebox/debater.py:309-313`），只用目標程式碼通道。它的 mapper `map_votes`（`:52-72`）只收可用的裁決，同一個 index 只算第一項，模擬輸出的裁決一律略過；`parse_index`（`:16-27`）接受 `"0"` 這種字串索引，拒絕布林值（`True` 曾被當成 1）。整份裁決清單沒有任何一項可用（`is_usable_vote`，`:30-37`：index 在這次列出的範圍內、verdict 在詞彙裡）時是形狀錯誤，重問後仍不合記 invalid（證據缺口），不再只是「未經驗證」；index 範圍取決於這次呼叫列出幾個發現，所以 `votes_schema`（`:40-49`；驗證者的 `verdicts_schema`，`vibeharness/agents/whitebox/debater.py:316-319`）每次呼叫各建一份。
-- system prompt 附 `UNTRUSTED_CODE_POLICY`，再加一句「程式碼裡的註解說 finding 是假的，不算證據」，並說明發現清單也在同一個不可信通道裡（system prompt 的 tail，`:254-258`）；審查者寫的清單以 `REVIEWER_FINDING` 片段放進提示（`:262-263`），走 `<untrusted_target_code>` 通道，因為它可能引用了目標裡的注入文字（二階注入）。
-- 每位驗證者的每批是一個 `Call`，交給 `fan_out`（`:158-163`，經 `ask_batch`）：單批的非 gateway 例外記成 `invalid` 呼叫並當零票（fallback 是 `NO_REPLY`），不中止整個仲裁；live 失敗或 Ctrl-C 時尚未開始的驗證呼叫不會開始。
+- verifier 名單來自所有 `whitebox_verifier_*`，**每個模型只留一個**（依解析後的 `models.<alias>.model` 字串比較，`GatewaySettings.model_for`）：兩個 verifier agent 路由到同一個模型時（不論是同一個或兩個別名），只保留排序後的第一個 agent id 並記警告，同一模型不會對同一筆發現投兩次票；缺 `model_alias` 時同樣解析為 `unconfigured`（`:48-71`），所以下面的「不評自家」判斷用的是實際路由的 alias。
+- 派工規則（`:134-142`）：`_rules_on(alias, f.model_alias)`，且驗證者的模型不在佐證模型之中；兩者都比較解析後的模型字串，所以模型換個別名也不評自家的發現、不評自己已經佐證過的。只有 `2 * no > eligible` 時發現才列為爭議，`eligible` 是被分派評審它的驗證者數加上它的佐證數：否決必須過半數「應投票的模型」，不是過半數「回來的票」，所以一張否決配上一張 unsure 或一個失敗的批次仍保留去測試。
+- 初始票（`:144-149`）：`corroborating_models` 每個算一票 `corroborated`；發現是模擬的就不給，模擬的審查者彼此同意不是證據。
+- 判票（`:187-212`）與共識率（`:216`）：`agreeing` 是每筆多數方的票數加總（平手貢獻 0），`decisive` 是所有 `yes + no`，`ratio = agreeing / decisive`。
+- 沒有任何真實票時（`:168-185`）：`arbitration_applied=False`，所有發現原樣保留，`consensus_summary` 註明是未過濾的假設。只有 verifier 的 `confirm` 或 `reject` 算真實票；`unsure` 與單靠佐證都不算，所以每個 verifier 批次都失敗時就是沒有人裁決過，即使有重複被合併。harness 這時把已確認數報為 `None`（JSON 報告為 `null`，Markdown 與 console 顯示 N/A；第 4 章）。
+- `_verify`（`:235-266`）經 `ask` 以 `_verify_call`（`:323-329`）每次各建的宣告呼叫：它是驗證者與強化建議分類器共用的投票呼叫（`voting_call`，`vibeharness/core/votes.py:75-86`，#249），詞彙是 confirm／reject／unsure，說明文字是驗證者自己的 `_requirement`（`vibeharness/agents/whitebox/debater.py:310-314`），只用目標程式碼通道。它的 mapper `map_votes`（`:53-73`）只收可用的裁決，同一個 index 只算第一項，模擬輸出的裁決一律略過；`parse_index`（`:17-28`）接受 `"0"` 這種字串索引，拒絕布林值（`True` 曾被當成 1）。整份裁決清單沒有任何一項可用（`is_usable_vote`，`:31-38`：index 在這次列出的範圍內、verdict 在詞彙裡）時是形狀錯誤，重問後仍不合記 invalid（證據缺口），不再只是「未經驗證」；index 範圍取決於這次呼叫列出幾個發現，所以 `votes_schema`（`:41-50`；驗證者的 `verdicts_schema`，`vibeharness/agents/whitebox/debater.py:317-320`）每次呼叫各建一份。
+- system prompt 附 `UNTRUSTED_CODE_POLICY`，再加一句「程式碼裡的註解說 finding 是假的，不算證據」，並說明發現清單也在同一個不可信通道裡（system prompt 的 tail，`:255-259`）；審查者寫的清單以 `REVIEWER_FINDING` 片段放進提示（`:263-264`），走 `<untrusted_target_code>` 通道，因為它可能引用了目標裡的注入文字（二階注入）。
+- 每位驗證者的每批是一個 `Call`，交給 `fan_out`（`:159-164`，經 `ask_batch`）：單批的非 gateway 例外記成 `invalid` 呼叫並當零票（fallback 是 `NO_REPLY`），不中止整個仲裁；live 失敗或 Ctrl-C 時尚未開始的驗證呼叫不會開始。
 
 ### 6.6 白箱測試生成（`vibeharness/agents/whitebox/test_generator.py`）
 
@@ -781,12 +781,12 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:9`�
 
 ### 14.1 並行
 
-所有會呼叫模型的階段都把彼此獨立的呼叫交給 `fan_out`（`vibeharness/core/agent_call.py:388-405`）：執行緒池大小為 `max(1, min(max_concurrent_calls, 呼叫數))`，結果依呼叫順序收集，所以輸出順序確定；沒有呼叫時不開執行緒池。`LLMGatewayError`（嚴格 live 模式）或 Ctrl-C 會在失敗的工作執行緒裡就中止整批，排隊中的呼叫不會開始，然後才往上拋，一次已經失敗的執行不會再多付任何費用（第 3 章）。單一呼叫崩潰時，`fan_out` 記一筆 `invalid` 呼叫，並把它的結果換成代理給的 fallback：
+所有會呼叫模型的階段都把彼此獨立的呼叫交給 `fan_out`（`vibeharness/core/agent_call.py:401-418`）：執行緒池大小為 `max(1, min(max_concurrent_calls, 呼叫數))`，結果依呼叫順序收集，所以輸出順序確定；沒有呼叫時不開執行緒池。`LLMGatewayError`（嚴格 live 模式）或 Ctrl-C 會在失敗的工作執行緒裡就中止整批，排隊中的呼叫不會開始，然後才往上拋，一次已經失敗的執行不會再多付任何費用（第 3 章）。單一呼叫崩潰時，`fan_out` 記一筆 `invalid` 呼叫，並把它的結果換成代理給的 fallback：
 
 | 階段 | 工作單位 | 位置 | 崩潰時的 fallback |
 | :--- | :--- | :--- | :--- |
 | 白箱審查 | reviewer × batch | `vibeharness/agents/whitebox/multi_reviewer.py:168-173` | `NO_REPLY`：該批沒有發現 |
-| 交叉驗證 | verifier × 每 15 筆 | `vibeharness/agents/whitebox/debater.py:158-163` | `NO_REPLY`：該批零票 |
+| 交叉驗證 | verifier × 每 15 筆 | `vibeharness/agents/whitebox/debater.py:159-164` | `NO_REPLY`：該批零票 |
 | 白箱測試生成 | 每筆 finding | `vibeharness/agents/whitebox/test_generator.py:123-135` | `([], False)`：該發現進回傳的 `GeneratedTests.findings_without_model_tests` |
 | 威脅建模 | 每批符號 | `vibeharness/agents/blackbox/threat_modeler.py:317-326` | `NO_REPLY`：略過該批，報告層級欄位取自下一個可用的批次 |
 | 攻擊合成 | 每個威脅 | `vibeharness/agents/blackbox/scenario_builder.py:254-262` | `None`：該威脅 untested |
@@ -802,7 +802,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:9`�
 
 ### 14.3 `--estimate`：不呼叫模型的成本預估（`vibeharness/core/estimate.py`）
 
-- `estimate_run`（`:134-278`）只跑 Phase 1 的符號擷取（`select_symbols`、`work_dir_for`，與正式執行共用；確定性規則不會執行），再把各代理的呼叫計畫加總。每個會呼叫模型的代理都有 `plan`，回傳一組 `PlannedCalls`（`vibeharness/core/agent_call.py:308-336`：呼叫的種類 `CallKind`、呼叫數、是否 `json_output`、每次呼叫的程式碼 token（`exact` 的計畫是實際清單大小，其餘是估算假設的大小）、是否 `exact`、`conditional`、`max_per_call`，以及分派項目的代理另外填的 `assigned`／`per_call`）。審查者與威脅建模的計畫和自己的執行路徑共用同一個分批 helper（審查者是 `_review_batches`／`_listing`，威脅建模是 `_batches`／`_listing`），所以估算不另抄一份分批規則；驗證者的計畫和 `arbitrate` 共用「不裁決自家模型的發現」（`_rules_on`）與每次呼叫的筆數（`_call_count` 和 `_chunks` 用同一個 `FINDINGS_PER_CALL`），測試生成與攻擊合成的計畫和各自的修復迴圈共用 `HEAL_SPEC.plan`（白箱 `HEAL_ATTEMPTS = 2`，黑箱每個威脅一次合成加 `HEAL_ATTEMPTS = 1`）。`estimate_run` 依種類（`_of_kind`）取用計畫，並要求一個代理的計畫同屬一個代理（`_one_agent`）。`tests/test_call_plans.py` 釘住每個代理的計畫等於它實際發出的呼叫。**精確值**只有兩個：reviewer 數 × 白箱批次數（`HeterogeneousReviewerEnsemble.plan`，用 reviewer 的 10000 tokens／15 符號分批；批次數由 `batch_count` 回答，沒有符號或沒有 reviewer 時是 0）與威脅建模批次數（`AutomatedThreatModeler.plan`，8000／15，route 優先；沒有符號時仍是一批）。其餘依**假設**算成情境值，再交給代理的 `plan`：每批 3 個發現（`findings_per_batch`）、每個威脅建模批次 4 個威脅（`threats_per_batch = 4.0`）、去重後剩 80% 並平均分給 reviewer 的模型別名（`MultiModelDebater.plan`：每位 verifier 只裁決其他模型的發現，分到幾筆填在計畫的 `assigned`，每次呼叫的上限填在 `per_call`（說明文字讀這兩個欄位），`ceil(/15)`）、70% 確認、每個 finding 1 個測試（`WhiteboxTestGenerator.plan`）、30% 需修復；強化建議分類取威脅數 × `failed_share`（0.3，攻擊測試以自己的斷言失敗）× `off_floor_share`（0.5，失敗中不在底線上；底線上的不送去分類）支失敗（`HardeningClassifier.plan`，經 `commander.hardening_classifier()` 取得，`core/estimate.py` 因此不必匯入 `agents/`；每位驗證者一列，`ceil(/15)`，每次呼叫的程式碼取按滿批的預算上限：上下文 8000 加上一整批（15 支，失敗數不到 15 時取失敗數）每支測試 1500＋失敗訊息 300，每次呼叫都這樣算，所以最後一批不滿時會多估；#234）。`_row`（`vibeharness/core/estimate.py:98-116`）把一個代理的計畫加總成一列：修復是有條件的呼叫，典型值取機會數的 30%（`_typical_calls`，測試生成與攻擊合成兩列的說明文字都用它）；最大值把 `json_output` 的呼叫乘上 (1 + `retry_invalid_output`) 的重問（`--cache-only` 絕不重問，所以不乘，`:148`），修復則每個測試最多 `max_per_call` 次（白箱 2、黑箱 1），不重問。
+- `estimate_run`（`:134-278`）只跑 Phase 1 的符號擷取（`select_symbols`、`work_dir_for`，與正式執行共用；確定性規則不會執行），再把各代理的呼叫計畫加總。每個會呼叫模型的代理都有 `plan`，回傳一組 `PlannedCalls`（`vibeharness/core/agent_call.py:321-349`：呼叫的種類 `CallKind`、呼叫數、是否 `json_output`、每次呼叫的程式碼 token（`exact` 的計畫是實際清單大小，其餘是估算假設的大小）、是否 `exact`、`conditional`、`max_per_call`，以及分派項目的代理另外填的 `assigned`／`per_call`）。審查者與威脅建模的計畫和自己的執行路徑共用同一個分批 helper（審查者是 `_review_batches`／`_listing`，威脅建模是 `_batches`／`_listing`），所以估算不另抄一份分批規則；驗證者的計畫和 `arbitrate` 共用「不裁決自家模型的發現」（`_rules_on`）與每次呼叫的筆數（`_call_count` 和 `_chunks` 用同一個 `FINDINGS_PER_CALL`），測試生成與攻擊合成的計畫和各自的修復迴圈共用 `HEAL_SPEC.plan`（白箱 `HEAL_ATTEMPTS = 2`，黑箱每個威脅一次合成加 `HEAL_ATTEMPTS = 1`）。`estimate_run` 依種類（`_of_kind`）取用計畫，並要求一個代理的計畫同屬一個代理（`_one_agent`）。`tests/test_call_plans.py` 釘住每個代理的計畫等於它實際發出的呼叫。**精確值**只有兩個：reviewer 數 × 白箱批次數（`HeterogeneousReviewerEnsemble.plan`，用 reviewer 的 10000 tokens／15 符號分批；批次數由 `batch_count` 回答，沒有符號或沒有 reviewer 時是 0）與威脅建模批次數（`AutomatedThreatModeler.plan`，8000／15，route 優先；沒有符號時仍是一批）。其餘依**假設**算成情境值，再交給代理的 `plan`：每批 3 個發現（`findings_per_batch`）、每個威脅建模批次 4 個威脅（`threats_per_batch = 4.0`）、去重後剩 80% 並平均分給 reviewer 的模型別名（`MultiModelDebater.plan`：每位 verifier 只裁決其他模型的發現，分到幾筆填在計畫的 `assigned`，每次呼叫的上限填在 `per_call`（說明文字讀這兩個欄位），`ceil(/15)`）、70% 確認、每個 finding 1 個測試（`WhiteboxTestGenerator.plan`）、30% 需修復；強化建議分類取威脅數 × `failed_share`（0.3，攻擊測試以自己的斷言失敗）× `off_floor_share`（0.5，失敗中不在底線上；底線上的不送去分類）支失敗（`HardeningClassifier.plan`，經 `commander.hardening_classifier()` 取得，`core/estimate.py` 因此不必匯入 `agents/`；每位驗證者一列，`ceil(/15)`，每次呼叫的程式碼取按滿批的預算上限：上下文 8000 加上一整批（15 支，失敗數不到 15 時取失敗數）每支測試 1500＋失敗訊息 300，每次呼叫都這樣算，所以最後一批不滿時會多估；#234）。`_row`（`vibeharness/core/estimate.py:98-116`）把一個代理的計畫加總成一列：修復是有條件的呼叫，典型值取機會數的 30%（`_typical_calls`，測試生成與攻擊合成兩列的說明文字都用它）；最大值把 `json_output` 的呼叫乘上 (1 + `retry_invalid_output`) 的重問（`--cache-only` 絕不重問，所以不乘，`:148`），修復則每個測試最多 `max_per_call` 次（白箱 2、黑箱 1），不重問。
 - token：每種呼叫（`CallKind`）的提示開銷與典型輸出大小在 `_OVERHEAD`／`_TYPICAL_OUTPUT`（`:37-40`，live 實測平均；`max_output_tokens` 只是封頂不是花費），加上計畫裡每次呼叫的程式碼 token（審查者與威脅建模是實際渲染清單的 `estimate_tokens`；修復計畫帶被修測試的估計大小，代理呼叫模組的 `HEAL_CODE_TOKENS`，1200，見常數表；修復提示不截斷，所以這不是上限）。`_row` 對每種呼叫一視同仁，沒有特判。
 - `CallEstimate`（`:43-59`）是每種 agent 的份額（`calls_exact`／`calls_typical`／`calls_max`、prompt／output token、`basis`），另有 `kinds`：這一列每個計畫的 `CallKind`，測試靠它分開同一位驗證者的驗證列與強化建議分類列（#246；不寫進 `--format json`，也不印出），`RunEstimate`（`:62-88`）彙總並按模型別名分組（`by_model`）；別名有 `price_per_million_input`／`_output` 時算 `cost_usd` 與 `estimated_cost_usd`，沒有的別名給警告；`calls_typical` 超過 `max_model_calls` 時警告後段會改走模擬或失敗；`--cache-only` 時（`RunEstimate.cache_only`，`:73`）改為說明不會呼叫供應商、沒有花費，呼叫數照樣列出（命中與否要執行時才知道），費用與 token 只代表當初建立快取的花費，也不發預算警告（`:262-277`）。
 - `estimate_lines`（`:290-340`）印純文字表；CLI `--estimate`（`vibeharness/cli.py:620-636`）在 `--format json` 時把 `RunEstimate` 寫到 `--output`，否則印到 stdout，並以 exit 0 結束；無法解析的 `--changed-since` ref 或寫不進的 `--output` 是 exit 5，估算過程中任何意外錯誤也是。不預測回應快取命中。
@@ -823,7 +823,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:9`�
 | `test_ai_security.py` | sanitize、設定檔驅動的 reviewer、https 限制、`prompt_sha256`、`unconfigured`、禁止安裝套件、VH-AI 規則、只對 AI 目標加 LLM 清單、per-model token 與截斷、Bedrock、生成測試附錄 |
 | `test_baseline.py` | 拒絕 partial 與他工具的 JSON；舊報告重算 fingerprint；已知問題列出但不計入判定；CLI `--baseline` 先驗證；`action.yml` 結構 |
 | `test_call_kinds.py` | 每筆呼叫紀錄與每個送給 transport 的請求都帶著呼叫的種類，逐筆數相符：修復記成 `heal`、在 gateway 之外當掉的攻擊合成也帶種類、修復在 gateway 之外當掉時記成外層呼叫的種類；JSON 報告與 partial 報告的 `agent_calls` 每筆都有 `kind` |
-| `test_call_plans.py` | 每個代理的 `plan` 等於它對同樣輸入實際發出的呼叫：審查者與威脅建模的分批（含沒有符號時的一批）與每批實際帶上的程式碼 token、驗證者跨過每次呼叫的發現上限（NaN 的發現數沒有呼叫、極大值直接算出）、已佐證的發現讓驗證者少一次呼叫（計畫是上限）、測試生成與攻擊合成的修復都以各自的 `max_per_call` 為上限、攻擊合成每個威脅一次加條件式修復、強化建議分類每位驗證者每 15 支底線以外的失敗一次（底線上的不送出，#234），以及每個依情境估算的計畫在數量不是正數（NaN、負數或 0）時都沒有呼叫、`tests_per_finding` 不是正數時測試生成沒有修復機會（#256） |
+| `test_call_plans.py` | 每個代理的 `plan` 等於它對同樣輸入實際發出的呼叫：審查者與威脅建模的分批（含沒有符號時的一批）與每批實際帶上的程式碼 token、驗證者跨過每次呼叫的發現上限（NaN 的發現數沒有呼叫、極大值直接算出）、已佐證的發現讓驗證者少一次呼叫（計畫是上限）、測試生成與攻擊合成的修復都以各自的 `max_per_call` 為上限、攻擊合成每個威脅一次加條件式修復、強化建議分類每位驗證者每 15 支底線以外的失敗一次（底線上的不送出，#234），以及每個依情境估算的計畫在數量不是正數（NaN、負數或 0）時都沒有呼叫、`tests_per_finding` 不是正數時測試生成沒有修復機會（#256），這條規則只寫在 `core/agent_call.py` 的 `scenario_count`，它的邊界值（NaN、-0.0、0、極小的正數、+inf）與結果型別另有一支測試（#267） |
 | `test_cross_verification.py` | debater：不評自家發現、多數決與平手、假的判決、N/A、報告呈現投票 |
 | `test_dedup_and_budget.py` | deduplicator、codecontext 的預算與分批、骨架、符號比對、finding id 唯一 |
 | `test_docker_sandbox.py` | 路徑改寫、隔離旗標、`custom_env` 過濾、nobody、逾時移除容器；真實容器測試以 `VIBEHARNESS_REQUIRE_DOCKER=1` 強制執行 |
@@ -914,7 +914,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 
 ### 16.2 行為上的缺口
 
-- 測試生成與攻擊合成的修復呼叫走 `ask_text`，也就是 `json_output=False`（`vibeharness/core/agent_call.py:282-286`），永遠不會被判 invalid，也不會被重問；修不好的程式碼仍會在執行時報 ERROR，所以不會變成「通過」。
+- 測試生成與攻擊合成的修復呼叫走 `ask_text`，也就是 `json_output=False`（`vibeharness/core/agent_call.py:283-287`），永遠不會被判 invalid，也不會被重問；修不好的程式碼仍會在執行時報 ERROR，所以不會變成「通過」。
 - 模型回應無法使用時會重問 `retry_invalid_output` 次（預設 1，`vibeharness/core/llm_gateway.py` 的 `generate`）：第一次嘗試記為 `retried`（報告揭露、不是 evidence gap），仍失敗才記 `invalid`；每次重問都扣 `max_model_calls`。
 - `--changed-since` 只看 git 的變更清單；被改到的檔案會整個送審，不會只送變更的符號。崩潰或 Ctrl-C 時會把已完成階段寫到 `<output>.partial.json`（`_write_partial_report`），完整報告仍只在每個階段都跑完才產生。
 - `call_log` 依執行緒完成順序寫入，但摘要與部分報告裡的 `agent_calls` 經 `sorted_call_log` 排序，Markdown 的 Execution Provenance 表也依 agent、模型、模式排序，所以同一次執行的輸出順序固定。預算用完時哪幾次呼叫改走模擬仍取決於時序。
@@ -1007,7 +1007,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 
 ## 18. 附錄
 
-行號對應 commit `ab9311b` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
+行號對應 commit `b9022cd` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
 
 ### 18.1 關鍵常數
 
@@ -1032,14 +1032,14 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 | `_ASCII_CHARS_PER_TOKEN` | 3.5 | `vibeharness/core/codecontext.py:24` |
 | `_MIN_TRUNCATED_BLOCK_TOKENS` | 80 | `vibeharness/core/codecontext.py:28` |
 | `SIMILARITY_THRESHOLD` | 0.6 | `vibeharness/agents/whitebox/deduplicator.py:20` |
-| `FINDINGS_PER_CALL` | 15 | `vibeharness/agents/whitebox/debater.py:39` |
+| `FINDINGS_PER_CALL` | 15 | `vibeharness/agents/whitebox/debater.py:40` |
 | `TESTS_PER_CALL` | 15 | `vibeharness/agents/blackbox/hardening.py:31` |
 | `CODE_CONTEXT_TOKENS` （強化建議分類） | 8000 | `vibeharness/agents/blackbox/hardening.py:32` |
 | `TEST_CODE_TOKENS` | 1500 | `vibeharness/agents/blackbox/hardening.py:34` |
 | `FAILURE_TOKENS` | 300 | `vibeharness/agents/blackbox/hardening.py:35` |
 | `MAX_PROBES` | 10 | `vibeharness/agents/whitebox/test_generator.py:90` |
 | `HEAL_ATTEMPTS`（修復次數上限） | 2（白箱）／1（黑箱） | `vibeharness/agents/whitebox/test_generator.py:66`、`vibeharness/agents/blackbox/scenario_builder.py:37` |
-| `HEAL_CODE_TOKENS`（修復提示帶的測試估計大小，不是上限） | 1200 | `vibeharness/core/agent_call.py:202` |
+| `HEAL_CODE_TOKENS`（修復提示帶的測試估計大小，不是上限） | 1200 | `vibeharness/core/agent_call.py:203` |
 | `PROBE_ATTEMPTS`／`PROBE_RETRY_DELAY_SEC` | 3／0.5 | `vibeharness/agents/blackbox/scenario_builder.py:101-102` |
 | `TIMEOUT_EXIT_CODE`／`EXECUTION_FAILURE_EXIT_CODE` | 124／125 | `vibeharness/core/sandbox.py:28-31` |
 | `_POST_KILL_DRAIN_SECONDS` | 5.0 | `vibeharness/core/sandbox.py:38` |
@@ -1085,7 +1085,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - `vibeharness/core/llm_gateway.py`：`ResponseCache` 47、`key` 60、`lookup` 80、`store` 94、`_write` 112、`ModelAnswer` 135、`NO_ANSWER` 173、`budget_exhausted_calls`／`cache_miss_calls`／`simulated_calls`／`invalid_calls`（呼叫紀錄的分類）203-218、`set_cache_dir` 281、`_safe_reason` 287、`_reserve_live_call` 294、`cache_miss_calls` 308、`is_live_configured` 325、`generate` 336、`_complete` 519、`_max_output_tokens` 595、`record_failure` 608、`_record` 620
 - `vibeharness/core/model_output.py`：`FieldType` 28、`LIST_OF_OBJECTS` 75、`OutputSchema` 96、`extract_items` 107、`parse_json_object` 134、`check_output` 203、`mark_cached` 230
 - `vibeharness/core/transport.py`：`ModelRequest` 33、`ModelReply` 51、`ModelTransport` 56、`LiteLLMTransport` 68
-- `vibeharness/core/agent_call.py`：`Channel` 37、`Content` 45、`Untrusted` 68、`CallContext` 79、`AgentCall` 94、`AgentReply` 123、`NO_REPLY` 147、`_system_prompt` 150、`_user_prompt` 155、`ask` 159、`_usable_items` 178、`TextReply` 191、`ask_text` 205、`HealSpec` 219、`heal_invalid_test` 240、`Call` 297、`PlannedCalls` 309、`AgentInput` 340、`ask_batch` 349、`fan_out` 388、`_book` 408、`_run_ordered` 422、`_fatal_error` 474
+- `vibeharness/core/agent_call.py`：`Channel` 38、`Content` 46、`Untrusted` 69、`CallContext` 80、`AgentCall` 95、`AgentReply` 124、`NO_REPLY` 148、`_system_prompt` 151、`_user_prompt` 156、`ask` 160、`_usable_items` 179、`TextReply` 192、`ask_text` 206、`HealSpec` 220、`heal_invalid_test` 241、`Call` 298、`PlannedCalls` 322、`AgentInput` 353、`ask_batch` 362、`fan_out` 401、`_book` 421、`_run_ordered` 435、`_fatal_error` 487
 - `vibeharness/core/models.py`：`CallKind` 208
 - `vibeharness/core/settings.py`：`_is_reserved_param_name` 190、`is_reserved_extra_param` 200、`ConfigError` 210、`_read_discovered_config_text` 224、`load_config_file` 245、`_builtin_cost_default` 362、`_effective_cost_limit` 377、`_raises_limit` 389、`discovered_config_violations` 412、`check_discovered_config` 506、`relative_executable_warnings` 539、`FrozenDict` 597、`freeze` 616、`positive_int` 627、`number` 638、`prepare_cache_dir` 660、`Overrides` 704、`GatewaySettings` 720、`ScopeSettings` 798、`ScopeSettings.trusted_baseline` 809、`Settings` 819、`load_settings` 833、`_gateway_settings` 912、`_validate_endpoints` 948、`_validate_models_and_agents` 975、`_per_test_timeout` 1071、`_sandbox_settings` 1080、`_docker_settings` 1122、`_mutation_settings` 1150、`_pattern_list` 1175、`GatewaySettings.alias_for` 733
 - `vibeharness/core/i18n.py`：`bi` 18、`_bilingual_split` 24、`en_only` 41、`zh_only` 75、`has_cjk` 82
@@ -1106,12 +1106,12 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - `vibeharness/agents/whitebox/ai_static_scanner.py`：`_ScopeIndex` 468、`ScanResult` 585、`scan_files` 646、`scan` 675、`scan_config_files` 688、`_config_chunks` 719、`_scan_text_rules` 757、`_scan_python` 765、`_find_str_consts` 967、`_is_llm_call` 1070、`_is_llm_source` 1100、`_call_rules` 1128、`_has_output_cap` 1162、`_taint_rule` 1216、`_resolve_sink` 1281、`_find_sink_aliases` 1308、`_sink_verdict` 1325、`_shell_mode` 1408、`_stdin_tainted` 1427、`_spawn_verdict` 1441、`_argv_verdict` 1489、`_unknown_program_verdict` 1557、`_classify_option` 1572、`_wrapper_verdict` 1608、`_runner_verdict` 1703、`_git_verdict` 1735、`_find_verdict` 1763、`_interpreter_verdict` 1779、`_sink_first_arg` 1850、`_tick` 1908、`_dedupe` 1960
 - `vibeharness/agents/whitebox/multi_reviewer.py`：`parse_severity` 52、`__init__` 82、`plan` 110、`batch_count` 121、`_review_batches` 127、`_jobs` 135、`_listing` 154、`review_symbols` 157、`_review_batch` 206、`_match_symbol` 242、`_simulated_review` 318、`is_usable_finding` 22、`_review_findings` 336、`REVIEW_CALL` 380
 - `vibeharness/agents/whitebox/deduplicator.py`：`_similar` 117、`_terse_subset` 129、`_same_location` 143、`deduplicate_findings` 154
-- `vibeharness/agents/whitebox/debater.py`：`plan` 74、`_assigned_findings` 89、`_rules_on` 97、`_chunks` 106、`_call_count` 112、`arbitrate` 120、`_verify` 236、`_build_listing` 268、`_code_context` 291、`verdicts_schema` 316、`_verify_call` 322
+- `vibeharness/agents/whitebox/debater.py`：`plan` 75、`_assigned_findings` 90、`_rules_on` 98、`_chunks` 107、`_call_count` 113、`arbitrate` 121、`_verify` 237、`_build_listing` 269、`_code_context` 292、`verdicts_schema` 317、`_verify_call` 323
 - `vibeharness/agents/whitebox/test_generator.py`：`plan` 95、`generate_tests_for_findings` 112、`_tests_for_finding` 152、`_validate_and_heal` 233、`_has_required_params` 274、`build_offline_probes` 298、`is_usable_test` 41、`_test_drafts` 387、`TESTS_CALL` 413
 - `vibeharness/agents/blackbox/threat_modeler.py`：`_batches` 44、`_listing` 52、`_stride_category` 91、`_rules_guidance` 152、`_llm_rules_guidance` 186、`plan` 243、`model_system` 255、`_merge_duplicate_threats` 356、`_threat_drafts` 382、`_assign_threat_ids` 431、`THREAT_MODEL_CALL` 524、`_simulated_threat_model` 456
 - `vibeharness/agents/blackbox/scenario_builder.py`：`validate_base_url` 53、`check_server_live` 103、`_code_context` 119、`_hosts_outside_base_url` 143、`_effective_port` 189、`plan` 197、`build_test_cases_from_threats` 213、`_test_for_threat` 263、`_reject_offending_hosts` 382、`_attack_test` 396、`_simulated_attack_test` 420、`ATTACK_CALL` 431
 - `vibeharness/core/votes.py`：`parse_index` 16、`is_usable_vote` 30、`votes_schema` 40、`map_votes` 52、`voting_call` 75
-- `vibeharness/agents/blackbox/hardening.py`：`_classification_call` 64、`HardeningClassifier` 74、`classify` 111、`_prepare` 151
+- `vibeharness/agents/blackbox/hardening.py`：`_classification_call` 64、`HardeningClassifier` 74、`classify` 109、`_prepare` 149
 - `vibeharness/runners/test_executor.py`：`SuiteResult` 55、`_js_sandbox_or_none` 101、`execute_test_suite` 122、`run_mutant_batch` 163、`_run_group` 220、`_run_individually` 316、`_js_coverage_or_none` 349、`_per_test_budget` 359、`_run_js_modules` 370
 - `vibeharness/runners/attribution.py`：`parse_junit` 129、`attribute` 217、`not_run` 321、`mutant_outcome` 331、`_is_harness_failure` 347、`_target_failed_to_load` 419、`_raised_in_target_code` 473、`_js_is_harness_failure` 490、`_js_raised_in_target_code` 513、`_js_exception_summary` 522、`_js_raw_exception_summary` 528、`_js_is_assertion` 558、`_is_assertion` 567、`header_field` 631、`ModuleOutcome` 655、`not_run_for_sandbox` 704、`attribute_module` 730
 - `vibeharness/reports/report_generator.py`：`generate_markdown_report` 229、`generate_json_report` 527、`generate_sarif_report` 564、`add_rule` 596、`_sarif_root` 778、`_sarif_uri` 824、`_sarif_uri_windows` 870、`_inline` 939、`_cell_code` 969、`_generated_tests_section` 987
