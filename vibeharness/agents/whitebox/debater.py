@@ -74,10 +74,10 @@ class MultiModelDebater:
 
     def plan(self, findings_by_alias: Mapping[str, float]) -> List[PlannedCalls]:
         """arbitrate 會發出的呼叫，依每個模型別名回報的（去重後）發現數：每個驗證者只裁決其他模型的發現，
-        每 FINDINGS_PER_CALL 筆一次呼叫。發現數是情境（執行前不知道），也不知道哪些會被佐證而不必再問。
+        每 FINDINGS_PER_CALL 筆一次呼叫。發現數是情境值（執行前不知道），也不知道哪些會被佐證而不必再問。
         The calls arbitrate would make, from the number of (deduplicated) findings each model alias reported: every
-        verifier rules on the other models' findings only, FINDINGS_PER_CALL per call. The counts are a scenario (not
-        known before the run), and which findings get corroborated, and so need no ruling, is not known either."""
+        verifier rules on the other models' findings only, FINDINGS_PER_CALL per call. The counts are scenario figures
+        (not known before the run), and which findings get corroborated, and so need no ruling, is not known either."""
         plans = []
         for agent_id, alias in self.verifiers.items():
             assigned = self._assigned_findings(findings_by_alias, alias)
