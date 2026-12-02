@@ -197,11 +197,11 @@ class ThreatScenarioBuilder:
     def plan(self, threat_count: int) -> List[PlannedCalls]:
         """build_test_cases_from_threats 會發出的呼叫：每個威脅一次 JSON 呼叫，以及在產生的測試無法通過靜態閘門時最多
         HEAL_ATTEMPTS 次修復（純文字呼叫，不會被重新詢問）。威脅數 `threat_count` 是情境（由威脅建模的回答決定）；
-        不是正數（0、負數，或函式庫呼叫端傳入的 NaN）時算成沒有呼叫（#256）。
+        不是正數（0 或負數；函式庫呼叫端不照型別傳入的 NaN 也一樣）時算成沒有呼叫（#256）。
         The calls build_test_cases_from_threats would make: one JSON call per threat, plus up to HEAL_ATTEMPTS
         plain-text repairs when a synthesized test fails the static gate (never re-asked). The number of threats,
-        `threat_count`, is a scenario (it comes from the threat model's answer); a count that is not positive (0,
-        negative, or NaN from a library caller) counts as no calls (#256)."""
+        `threat_count`, is a scenario (it comes from the threat model's answer); a count that is not positive (0 or
+        negative, and a NaN a library caller passes against the type) counts as no calls (#256)."""
         alias = self.gateway.settings.alias_for(AGENT_ID)
         threats = threat_count if threat_count > 0 else 0
         return [

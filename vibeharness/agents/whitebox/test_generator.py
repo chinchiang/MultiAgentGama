@@ -95,14 +95,14 @@ class WhiteboxTestGenerator:
     def plan(self, finding_count: float, tests_per_finding: float = 1.0) -> List[PlannedCalls]:
         """generate_tests_for_findings 會發出的呼叫：每個發現一次 JSON 呼叫，以及每個產生的測試在無效時最多
         HEAL_ATTEMPTS 次修復（不是 JSON，所以不會被重新詢問）。發現數 `finding_count` 與 `tests_per_finding` 是情境；
-        不是正數（0、負數或 NaN）的情境值算成沒有呼叫（#256）。
+        發現數不是正數（0、負數或 NaN）時沒有呼叫，`tests_per_finding` 不是正數時沒有修復機會（#256）。
         The calls generate_tests_for_findings would make: one JSON call per finding, and up to HEAL_ATTEMPTS repairs
         for each generated test that is invalid (not JSON, so never re-asked). The number of findings,
-        `finding_count`, and `tests_per_finding` are a scenario; a scenario value that is not positive (0, negative or
-        NaN) counts as no calls (#256)."""
+        `finding_count`, and `tests_per_finding` are a scenario; a finding count that is not positive (0, negative or
+        NaN) plans no calls, and a `tests_per_finding` that is not positive plans no heal opportunities (#256)."""
         alias = self.gateway.settings.alias_for(AGENT_ID)
         generated = math.ceil(finding_count) if finding_count > 0 else 0
-        healed = math.ceil(generated * tests_per_finding) if generated > 0 and tests_per_finding > 0 else 0
+        healed = math.ceil(generated * tests_per_finding) if tests_per_finding > 0 else 0
         return [
             PlannedCalls(agent_id=AGENT_ID, model_alias=alias, kind=CallKind.TEST_GENERATOR, calls=generated,
                          json_output=True, code_tokens=CODE_CONTEXT_TOKENS, exact=False),
