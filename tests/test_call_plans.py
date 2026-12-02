@@ -5,6 +5,8 @@ import os
 import re
 from collections import Counter
 
+import pytest
+
 from config_files import load_config, write_config
 from vibeharness.agents.blackbox import hardening, scenario_builder, threat_modeler
 from vibeharness.agents.blackbox.hardening import HardeningClassifier
@@ -317,3 +319,31 @@ def test_the_hardening_classifier_accepts_quoted_indices_and_rejects_booleans(sc
     first, second = classifier.classify([_failure(0, "T0"), _failure(1, "T1")], [], threats, [], None)
     assert first.is_hardening_recommendation and {v.verdict for v in first.hardening_votes} == {"hardening"}, first
     assert not second.is_hardening_recommendation and not second.hardening_votes, second
+
+
+def _scenario_plans():
+    """每個依情境值估算的 plan，各自接一個情境值（#256）。
+    Every plan that takes a scenario value, each fed one (#256)."""
+    gateway = LLMGateway(CONFIG, execution_mode="mock")
+    debater = MultiModelDebater(gateway)
+    return {
+        "WhiteboxTestGenerator.plan": lambda v: WhiteboxTestGenerator(gateway).plan(v),
+        "WhiteboxTestGenerator.plan(tests_per_finding)": lambda v: WhiteboxTestGenerator(gateway).plan(
+            1.0, tests_per_finding=v),
+        "ThreatScenarioBuilder.plan": lambda v: ThreatScenarioBuilder(gateway).plan(v),
+        "MultiModelDebater.plan": lambda v: debater.plan({"claude": v}),
+        "HardeningClassifier.plan": lambda v: HardeningClassifier(gateway, debater.verifiers).plan(v),
+    }
+
+
+@pytest.mark.parametrize("value", [float("nan"), -1.0, 0.0], ids=["nan", "negative", "zero"])
+@pytest.mark.parametrize("name", list(_scenario_plans()))
+def test_every_scenario_plan_counts_no_calls_for_a_value_that_is_not_positive(name, value):
+    """情境值不是正數（NaN、負數或 0）時，每個依情境估算的 plan 都是 0 次呼叫、0 個修復機會（#256）；
+    tests_per_finding 只影響修復機會，所以那一列只看修復。
+    A scenario value that is not positive (NaN, negative or 0) gives 0 calls and 0 heal opportunities in every
+    scenario plan (#256); tests_per_finding only drives the heal opportunities, so that row checks the heals only."""
+    plans = _scenario_plans()[name](value)
+    if name.endswith("(tests_per_finding)"):
+        plans = [p for p in plans if p.kind is CallKind.HEAL]
+    assert plans and {p.calls for p in plans} == {0}, (name, value, [(p.kind.value, p.calls) for p in plans])
