@@ -32,6 +32,7 @@ from vibeharness.core.sanitize import (
 )
 
 _T = TypeVar("_T")
+_N = TypeVar("_N", int, float)
 
 
 class Channel(Enum):
@@ -303,6 +304,18 @@ class Call(Generic[_T]):
     label: Tuple[str, str]
     run: Callable[[], _T]
     kind: Optional[CallKind] = None
+
+
+def scenario_count(value: _N) -> _N:
+    """情境值（執行前不知道、由假設推出的數量，例如發現數、威脅數或失敗數）在計畫裡讀成的數量：不是正數（0、負數、
+    -0.0 或 NaN）讀成 0，正數原樣交回，型別不變（int 仍是 int）。依情境估算的 plan 都經這裡判斷「不是正數」，進位與
+    除法留在各自的 plan（#267）。寫成 `max(value, 0)` 或 `value <= 0` 都會讓 NaN 漏過，所以只在這裡寫一次。
+    How a scenario value (a count not known before the run, derived from assumptions: findings, threats or failures)
+    reads in a plan: one that is not positive (0, negative, -0.0 or NaN) reads as 0, and a positive one comes back as
+    it is, type kept (an int stays an int). Every scenario plan decides "not positive" here and keeps its own rounding
+    and division (#267). Written as `max(value, 0)` or `value <= 0`, NaN would slip through, so it is written once,
+    here."""
+    return value if value > 0 else 0
 
 
 @dataclass(frozen=True)
