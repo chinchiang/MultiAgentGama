@@ -113,14 +113,14 @@ _Avoid_: retry, re-ask (for this; a re-ask answers a Shape error), self-heal loo
 ### 估算 ／ Estimate
 
 **精確值 ／ Exact figure**:
-估算裡由執行前就知道的輸入（擷取到的符號）算出的數字，例如審查者與威脅建模的呼叫數；它等於實際執行會發出的數量。
-A figure in an estimate computed from inputs known before the run (the extracted symbols), such as the reviewers' and the threat modeler's calls; it equals what the run would actually make.
+估算裡由執行前就知道的輸入（擷取到的符號）算出的數字，例如審查者與威脅建模的呼叫數；不計重問時，它就是執行會發出的呼叫數。
+A figure in an estimate computed from inputs known before the run (the extracted symbols), such as the reviewers' and the threat modeler's calls; leaving re-asks aside, it is the number of calls the run makes.
 _Avoid_: actual count (an estimate measures nothing)
 
-**情境值 ／ Scenario value**:
-估算裡由列出的假設（例如每批發現數、確認的比例）推出、執行前無法得知的數量：推出的發現數、威脅數與失敗數，以及由它們算出的呼叫數。它可能不是整數；不是正數的情境值算成沒有呼叫。
-A quantity in an estimate that follows from stated assumptions (findings per batch, the share confirmed) rather than from anything known before the run: the derived findings, threats and failures, and the calls computed from them. It may not be whole, and one that is not positive counts as no calls.
-_Avoid_: scenario figure, scenario count, guess
+**情境值 ／ Scenario figure**:
+估算裡由列出的假設（例如每批發現數、確認的比例）推出、執行前無法得知的數量：推出的發現數、威脅數與失敗數，以及由它們算出的呼叫數。推出的數量可能不是整數；不是正數的情境值算成沒有呼叫。
+A quantity in an estimate that follows from stated assumptions (findings per batch, the share confirmed) rather than from anything known before the run: the derived findings, threats and failures, and the calls computed from them. A derived count may not be whole, and one that is not positive counts as no calls.
+_Avoid_: scenario value, scenario count (the code's docstrings still say these), guess
 
 ### 基準 ／ Baseline
 
