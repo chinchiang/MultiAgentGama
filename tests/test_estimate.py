@@ -26,7 +26,7 @@ def _config(tmp_path, global_overrides=None, model_overrides=None):
     return write_config(tmp_path, cfg)
 
 
-def test_exact_figures_match_what_a_real_run_spends(tmp_path):
+def test_a_mock_run_makes_exactly_the_exact_figures(tmp_path):
     """審查者與威脅建模器的呼叫次數在執行前就已知：mock 執行必須恰好呼叫這麼多次。
     Reviewer and threat-modeler calls are known before the run: the mock run must make exactly that many."""
     commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
@@ -69,7 +69,7 @@ def test_a_re_ask_spends_a_call_above_the_exact_figure_and_within_the_maximum(sc
 
 
 def test_the_closing_line_says_exact_figures_leave_re_asks_out():
-    """結尾那一行不說精確值等於實際花費（#271）：精確值是重新詢問之前的呼叫數，回應快取與 max_model_calls 只會讓它變少。
+    """結尾那一行不說精確值等於實際花費（#271）：精確值是重問之前的呼叫數，回應快取與 max_model_calls 只會讓它變少。
     The closing line no longer says exact figures equal what the run spends (#271): they are the calls before any
     re-ask, which the response cache and max_model_calls can only lower."""
     commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")

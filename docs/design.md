@@ -827,7 +827,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:9`�
 | `test_cross_verification.py` | debater：不評自家發現、多數決與平手、假的判決、N/A、報告呈現投票 |
 | `test_dedup_and_budget.py` | deduplicator、codecontext 的預算與分批、骨架、符號比對、finding id 唯一 |
 | `test_docker_sandbox.py` | 路徑改寫、隔離旗標、`custom_env` 過濾、nobody、逾時移除容器；真實容器測試以 `VIBEHARNESS_REQUIRE_DOCKER=1` 強制執行 |
-| `test_estimate.py` | mock 執行恰好花精確值那麼多次呼叫，被重新詢問的回答讓 live 執行多花一次、仍在最大值之內（#271）、情境值隨假設與重問倍數縮放、價格換算與驗證、驗證者的呼叫數沒有浮點誤差（`test_verifier_calls_have_no_float_error`）、尊重檔案篩選、CLI `--estimate` 不呼叫模型且 exit 0、每位強化建議分類的驗證者一列（`failed_share`／`off_floor_share`，#234） |
+| `test_estimate.py` | mock 執行恰好花精確值那麼多次呼叫，被重問的回答讓 live 執行多花一次、仍在最大值之內（#271）、情境值隨假設與重問倍數縮放、價格換算與驗證、驗證者的呼叫數沒有浮點誤差（`test_verifier_calls_have_no_float_error`）、尊重檔案篩選、CLI `--estimate` 不呼叫模型且 exit 0、每位強化建議分類的驗證者一列（`failed_share`／`off_floor_share`，#234） |
 | `test_fanout.py` | 只透過 `fan_out` 測試扇出：呼叫順序、成功的 `None` 保留、崩潰換成 fallback 並以代理的 logger 與 `agent_id` 記錄、live 失敗與 Ctrl-C 時佇列中的呼叫不會開始、並行數上限、空清單不開執行緒池 |
 | `test_hardening_recommendation.py` | 在 `clean_live_run` 上的強化建議：多數 `hardening` → `NEEDS_FIXES` 且有自己的建議；多數 `defect`、平手、`unsure` → 資安突破；和新的資安突破並存時仍是 `BLOCKED_CRITICAL_RISK`；攻擊合成的模型不投票；`--summary-json` 的數量；Markdown 段落、`report.json` 的票、SARIF `warning` 與共用指紋、理由轉義、console 的數量、`--baseline` 下的新舊拆分（#233） |
 | `test_harness_components.py` | 各元件冒煙測試 |
