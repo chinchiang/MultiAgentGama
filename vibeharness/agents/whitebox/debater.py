@@ -74,10 +74,10 @@ class MultiModelDebater:
 
     def plan(self, findings_by_alias: Mapping[str, float]) -> List[PlannedCalls]:
         """arbitrate 會發出的呼叫，依每個模型別名回報的（去重後）發現數：每個驗證者只裁決其他模型的發現，
-        每 FINDINGS_PER_CALL 筆一次呼叫。發現數是情境（執行前不知道），也不知道哪些會被佐證而不必再問。
+        每 FINDINGS_PER_CALL 筆一次呼叫。發現數是情境值（執行前不知道），也不知道哪些會被佐證而不必再問。
         The calls arbitrate would make, from the number of (deduplicated) findings each model alias reported: every
-        verifier rules on the other models' findings only, FINDINGS_PER_CALL per call. The counts are a scenario (not
-        known before the run), and which findings get corroborated, and so need no ruling, is not known either."""
+        verifier rules on the other models' findings only, FINDINGS_PER_CALL per call. The counts are scenario figures
+        (not known before the run), and which findings get corroborated, and so need no ruling, is not known either."""
         plans = []
         for agent_id, alias in self.verifiers.items():
             assigned = self._assigned_findings(findings_by_alias, alias)
@@ -111,9 +111,9 @@ class MultiModelDebater:
         return [idxs[i:i + self.FINDINGS_PER_CALL] for i in range(0, len(idxs), self.FINDINGS_PER_CALL)]
 
     def _call_count(self, assigned: float) -> int:
-        """分到 `assigned` 筆發現（情境數，可能不是整數）時的呼叫數：與 _chunks 把同樣多筆發現切成的批數相同
+        """分到 `assigned` 筆發現（情境值，可能不是整數）時的呼叫數：與 _chunks 把同樣多筆發現切成的批數相同
         （同一個 FINDINGS_PER_CALL）；不是正數（含 NaN）時沒有呼叫。直接算出，不列出每一筆。
-        The number of calls for `assigned` findings (a scenario count, possibly not whole): as many as the batches
+        The number of calls for `assigned` findings (a scenario figure, possibly not whole): as many as the batches
         _chunks cuts that many findings into (the same FINDINGS_PER_CALL); none unless it is positive (NaN included).
         Computed directly, without listing every finding."""
         return math.ceil(scenario_count(assigned) / self.FINDINGS_PER_CALL)

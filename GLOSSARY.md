@@ -120,7 +120,7 @@ _Avoid_: actual count (an estimate measures nothing)
 **情境值 ／ Scenario figure**:
 估算裡由列出的假設（例如每批發現數、確認的比例）推出、執行前無法得知的數量：推出的發現數、威脅數與失敗數，以及由它們算出的呼叫數。推出的數量可能不是整數；不是正數的情境值算成沒有呼叫。
 A quantity in an estimate that follows from stated assumptions (findings per batch, the share confirmed) rather than from anything known before the run: the derived findings, threats and failures, and the calls computed from them. A derived count may not be whole, and one that is not positive counts as no calls.
-_Avoid_: scenario value, scenario count (the code's docstrings still say these), guess
+_Avoid_: scenario value, scenario count, guess
 
 ### 基準 ／ Baseline
 

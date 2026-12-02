@@ -87,16 +87,16 @@ class HardeningClassifier:
 
     def plan(self, failures: float) -> List[PlannedCalls]:
         """classify 對 `failures` 支底線以外的失敗會發出的呼叫（#234）：每位驗證者每 TESTS_PER_CALL 支一次呼叫。
-        失敗數是情境（執行前不知道，可能不是整數）；底線上的失敗不送去分類，呼叫端傳入前就要扣掉。每次呼叫的程式碼
+        失敗數是情境值（執行前不知道，可能不是整數）；底線上的失敗不送去分類，呼叫端傳入前就要扣掉。每次呼叫的程式碼
         token 都是一整批的預算上限：目標程式碼的上下文，加上 TESTS_PER_CALL 支（失敗比較少時就是全部的失敗）測試各自的
         程式碼與失敗訊息；每次呼叫都一樣，所以沒有滿的最後一批會高估。
         The calls classify would make for `failures` failures off the floor (#234): one call per verifier per
-        TESTS_PER_CALL. The count is a scenario (not known before the run, possibly not whole); failures on the floor
-        are never classified, so the caller leaves them out first. Each call's code tokens are a full batch's budget
-        cap: the target's code context plus each test's code and failure message for TESTS_PER_CALL tests (or all the
-        failures, when fewer); every call gets the same, so a last batch that is not full is overestimated."""
+        TESTS_PER_CALL. The count is a scenario figure (not known before the run, possibly not whole); failures on the
+        floor are never classified, so the caller leaves them out first. Each call's code tokens are a full batch's
+        budget cap: the target's code context plus each test's code and failure message for TESTS_PER_CALL tests (or all
+        the failures, when fewer); every call gets the same, so a last batch that is not full is overestimated."""
         # 有沒有失敗交給 scenario_count 判斷：不是正數（0、負數、-0.0 或 NaN）的情境值讀成 0，呼叫數與每批大小都是 0
-        # scenario_count decides whether there are any failures: a scenario value that is not positive (0, negative,
+        # scenario_count decides whether there are any failures: a scenario figure that is not positive (0, negative,
         # -0.0 or NaN) reads as 0, which makes both the call count and the batch size 0
         counted = scenario_count(failures)
         calls, per_batch = math.ceil(counted / TESTS_PER_CALL), min(counted, TESTS_PER_CALL)
