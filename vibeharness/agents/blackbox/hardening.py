@@ -95,9 +95,9 @@ class HardeningClassifier:
         are never classified, so the caller leaves them out first. Each call's code tokens are a full batch's budget
         cap: the target's code context plus each test's code and failure message for TESTS_PER_CALL tests (or all the
         failures, when fewer); every call gets the same, so a last batch that is not full is overestimated."""
-        # 沒有失敗由 scenario_count 判斷：情境值不是正數（0、負數或 NaN）時讀成 0，呼叫數與每批大小都是 0
-        # No failures is decided by scenario_count: a scenario value that is not positive (0, negative or NaN) reads
-        # as 0, so the call count and the batch size are both 0
+        # 有沒有失敗交給 scenario_count 判斷：不是正數（0、負數、-0.0 或 NaN）的情境值讀成 0，呼叫數與每批大小都是 0
+        # scenario_count decides whether there are any failures: a scenario value that is not positive (0, negative,
+        # -0.0 or NaN) reads as 0, which makes both the call count and the batch size 0
         counted = scenario_count(failures)
         calls, per_batch = math.ceil(counted / TESTS_PER_CALL), min(counted, TESTS_PER_CALL)
         code_tokens = CODE_CONTEXT_TOKENS + math.ceil(per_batch * (TEST_CODE_TOKENS + FAILURE_TOKENS))
