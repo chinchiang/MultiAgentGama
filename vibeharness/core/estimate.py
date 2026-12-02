@@ -335,6 +335,8 @@ def estimate_lines(est: RunEstimate) -> List[str]:
                           "only after Phase 3 has passing tests"))
     for w in est.warnings:
         lines.append(f"[!] {w}")
-    lines.append(bi("沒有呼叫任何模型。典型／最大數字是情境推估；精確數字是第 2 與第 4 階段實際會花費的。",
-                    "No model was called. Typical/max figures are scenarios; exact figures are what Phase 2 and Phase 4 will spend."))
+    lines.append(bi("沒有呼叫任何模型。典型／最大數字是情境推估；精確值是第 2 與第 4 階段在重問之前的模型呼叫數，"
+                    "回應快取與 max_model_calls 只會讓它變少。",
+                    "No model was called. Typical/max figures are scenarios; exact figures are Phase 2 and Phase 4's model "
+                    "calls before any re-ask, which the response cache and max_model_calls can only lower."))
     return lines
