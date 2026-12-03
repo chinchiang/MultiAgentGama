@@ -6,11 +6,12 @@ Apply every rule below to a diff under review. Only rules that need judgement li
 
 ## 1. Every fix has a regression test that is red before the fix
 
-- The new test reaches the changed branch: take the fix out and it fails. A test that only checks "does not crash" or that a structure exists does not count.
-- The suite runs offline: mock Execution mode plus the fake litellm in `tests/conftest.py`, with no API key and no network.
+- The test that proves the fix reaches the changed branch: take the fix out and it fails. A test that only checks "does not crash" or that a structure exists does not count.
+- A further test may pin existing behaviour the fix relies on or describes and pass on `master` too: the PR says why, and a sensitivity check (`scripts/check_reversions.py`) shows it notices the change it guards. `scripts/check_new_tests_red_on_base.py` lists which new tests are red on the merge-base.
+- The suite runs offline and independent of the machine: mock Execution mode plus the fake litellm in `tests/conftest.py`, with no API key and no network; a result depends only on tmp_path and the repo, never on a directory above them or the real home (`tests/conftest.py` makes the home directory pytest's basetemp, and the golden diff gives its child processes the work root as home).
 - Agent calls run concurrently on threads through `fan_out` in `vibeharness/core/agent_call.py`, so a fake responder in a test that keeps shared state needs a lock.
 - A fake that injects a fault records whether the injection triggered, and the test fails when it never did.
-- A violation looks like: a fix with no test; a new test that also passes on `master`; a test that needs a real model or the network; a fault injection that can stop triggering while the test still passes.
+- A violation looks like: a fix with no test; a fix's test that also passes on `master`; a test that needs a real model or the network, or whose result changes with a `.git` or a file above tmp_path or in the real home; a fault injection that can stop triggering while the test still passes.
 
 ## 2. Only Executed evidence decides the Verdict
 
@@ -39,7 +40,7 @@ Apply every rule below to a diff under review. Only rules that need judgement li
 ## 6. Fixed output strings are bilingual and their English half stays
 
 - Fixed strings in reports, the console, logs, failure reasons and SARIF text all go through `bi("中文", "English")` from `vibeharness/core/i18n.py`.
-- The English half of an existing string does not change: CI and fingerprint matching rely on it. A change the maintainer approves names the old and the new English text in `[Unreleased]` of both CHANGELOGs (`scripts/check_bi_english.py` checks on each PR that the old text is named).
+- The English half of an existing string does not change: CI and fingerprint matching rely on it. A change needs the maintainer's approval and names the old and the new English text in `[Unreleased]` of both CHANGELOGs.
 - Prompts sent to a model stay English; a bilingual reason goes through `en_only()` before it enters a prompt.
 - A violation looks like: a new fixed string in one language only; a changed English half of an existing `bi()`; Chinese or bilingual text in a prompt.
 
@@ -66,5 +67,6 @@ Apply every rule below to a diff under review. Only rules that need judgement li
 | Third-party actions pinned to a commit SHA with a version comment | `tests/test_review_build.py`, the repo's Actions settings |
 | zh / en document pairs have the same line count, version numbers agree | `tests/test_r2_packaging.py` |
 | `path:line` references in the design documents | `tests/test_design_refs.py` |
+| A changed or removed English half of an existing `bi()` is named in `[Unreleased]` of both CHANGELOGs | `scripts/check_bi_english.py` (`.github/workflows/bi-english.yml`, pre-commit) |
 | A behaviour-changing PR links an issue (`Closes #N`, `Refs #N` in a commit) | `.github/workflows/pr-issue-link.yml` |
 | Lint, types, coverage ≥ 93% | CI's `ruff check .`, `mypy`, `pytest --cov-fail-under=93` |

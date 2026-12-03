@@ -6,11 +6,12 @@
 
 ## 1. 每個修正都有一個修正前會紅的回歸測試
 
-- 新測試要走到這次改動的分支：把修正拿掉，它就會失敗。只驗證「不會當掉」或結構存在的測試不算。
-- 測試套件離線執行：mock 執行模式加上 `tests/conftest.py` 的假 litellm，不需要 API 金鑰或網路。
+- 證明這個修正的那支測試要走到這次改動的分支：把修正拿掉，它就會失敗。只驗證「不會當掉」或結構存在的測試不算。
+- 另外固定修正所依賴或所描述的既有行為的測試，可以在 `master` 上也通過：PR 要說明原因，並用敏感度檢查（`scripts/check_reversions.py`）證明它察覺得到它守的那個改動。`scripts/check_new_tests_red_on_base.py` 會列出哪些新測試在 merge-base 上是紅的。
+- 測試套件離線執行，也不受機器環境影響：mock 執行模式加上 `tests/conftest.py` 的假 litellm，不需要 API 金鑰或網路；結果只取決於 tmp_path 與 repo 本身，上層目錄與真正的家目錄都不能左右它（`tests/conftest.py` 把家目錄指到 pytest 的 basetemp，golden diff 讓子行程以 work 根目錄當家目錄）。
 - 代理呼叫經 `vibeharness/core/agent_call.py` 的 `fan_out` 以執行緒並行，測試裡的假回應器若有共用狀態，要加鎖。
 - 會注入錯誤的假物件要記錄注入有沒有觸發；從沒觸發時，測試要失敗。
-- 違規的樣子：修正沒有附測試；新測試在 `master` 上也會通過；測試需要真實模型或網路；注入的錯誤沒有觸發，測試卻照樣通過。
+- 違規的樣子：修正沒有附測試；證明修正的測試在 `master` 上也會通過；測試需要真實模型或網路，或結果會因 tmp_path 上層、真正的家目錄裡的 `.git` 或檔案而改變；注入的錯誤沒有觸發，測試卻照樣通過。
 
 ## 2. 判定結果只由已執行的證據決定
 
@@ -39,7 +40,7 @@
 ## 6. 固定輸出字串雙語，英文半不變
 
 - 報告、終端機、日誌、失敗原因與 SARIF 文字的固定字串，一律經 `vibeharness/core/i18n.py` 的 `bi("中文", "English")`。
-- 既有字串的英文半不改：CI 與指紋比對靠它。維護者核准的改動，兩份 CHANGELOG 的 `[Unreleased]` 都要寫出舊的與新的英文（`scripts/check_bi_english.py` 在 PR 上檢查舊的英文有沒有寫出）。
+- 既有字串的英文半不改：CI 與指紋比對靠它。改動要經維護者核准，兩份 CHANGELOG 的 `[Unreleased]` 都要寫出舊的與新的英文。
 - 送給模型的提示詞維持英文；雙語的原因進提示詞前先經 `en_only()`。
 - 違規的樣子：新的固定字串只有一種語言；改了既有 `bi()` 的英文半；中文或雙語文字進了提示詞。
 
@@ -66,5 +67,6 @@
 | 第三方 action 釘 commit SHA 並附版本註解 | `tests/test_review_build.py`、repo 的 Actions 設定 |
 | 中英文件成對的行數相同、版本號一致 | `tests/test_r2_packaging.py` |
 | 設計文件的 `path:line` 引用 | `tests/test_design_refs.py` |
+| 既有 `bi()` 的英文半改了或拿掉，兩份 CHANGELOG 的 `[Unreleased]` 要寫出它 | `scripts/check_bi_english.py`（`.github/workflows/bi-english.yml`、pre-commit） |
 | 行為改動的 PR 連到 issue（`Closes #N`，commit 帶 `Refs #N`） | `.github/workflows/pr-issue-link.yml` |
 | lint、型別、覆蓋率 ≥ 93% | CI 的 `ruff check .`、`mypy`、`pytest --cov-fail-under=93` |

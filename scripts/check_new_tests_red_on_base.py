@@ -1,6 +1,7 @@
-"""分支新增或改動的測試，在基準 revision 的程式碼上要是紅的（CODING_STANDARDS 第 1 條；#150）。
+"""證明修正的測試，在基準 revision 的程式碼上要是紅的（CODING_STANDARDS 第 1 條；#150）。
 
-修正的回歸測試要在修正之前失敗：「a new test that also passes on `master`」是違規。這支 script 找出工作目錄的
+修正的回歸測試要在修正之前失敗：「a fix's test that also passes on `master`」是違規；另外固定既有行為的測試可以在
+基準上綠，PR 要說明原因。這支 script 找出工作目錄的
 `tests/` 裡，相對於與 `--against` 的 merge-base 新增或 AST 不同的測試函式，把 merge-base 掛成暫時的 detached
 worktree、換上工作目錄的 `tests/`，跑這些測試所在的檔案，只讀它們的結果，逐一列出它們在基準上是紅、綠還是
 skipped。紅的附上失敗原因，看得出是不是因為錯的理由紅（例如 `ImportError`）；參數化的測試算一筆，有任何 case
@@ -25,9 +26,10 @@ skipped。紅的附上失敗原因，看得出是不是因為錯的理由紅（�
 用法：
     python scripts/check_new_tests_red_on_base.py --against master [--timeout 1200]
 
-The tests a branch adds or changes must be red on the base revision's code (CODING_STANDARDS rule 1; #150).
+The test that proves a fix must be red on the base revision's code (CODING_STANDARDS rule 1; #150).
 
-A fix's regression test fails before the fix: "a new test that also passes on `master`" is a violation. This script
+A fix's regression test fails before the fix: "a fix's test that also passes on `master`" is a violation; a further
+test that pins existing behaviour may be green on the base, and the PR says why. This script
 finds the test functions in the working tree's `tests/` that are new or whose AST differs from the merge-base with
 `--against`, adds that merge-base as a temporary detached worktree with the working tree's `tests/` in place of its
 own, runs the files those tests are in, reads only their results, and lists each one as red, green or skipped on the
