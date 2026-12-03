@@ -74,9 +74,9 @@ def test_majority_decides_and_ties_are_kept(scripted):
     # B, C and D are undecided: kept for testing, but not majority-confirmed
     assert result.undecided_count == 3
     assert len(result.confirmed_findings) - result.undecided_count == 0
-    # 一致的決定性票數：A 的 2 張 = 7 張決定性票中的 2 張（A 2、B 2、C 1、D 2）
-    # Agreeing decisive votes: A's 2 = 2 of 7 decisive votes (A 2, B 2, C 1, D 2)
-    assert abs(result.model_agreement_ratio - 2 / 7) < 1e-9
+    # 一致的決定性票數只算已決定的發現（A 的 2 票駁回），未決平手不計入分母（#286）
+    # Agreeing decisive votes count only decided findings (A's 2 rejects); undecided ties stay out of the denominator (#286)
+    assert abs(result.model_agreement_ratio - 1.0) < 1e-9
     votes_a = {v.model_alias: v.verdict for v in result.disputed_findings[0].verification_votes}
     assert votes_a == {"deepseek": "reject", "glm": "reject", "gemini": "unsure"}
 
@@ -255,3 +255,50 @@ def test_harness_defaults_in_live_items_reach_prompts_in_english_only(scripted):
     gateway = LLMGateway(CONFIG, execution_mode="live", transport=scripted({"whitebox_verifier_*": rule}))
     MultiModelDebater(gateway).arbitrate([finding])
     assert seen and all("Potential Defect" in p and not has_cjk(p) for p in seen)
+
+
+def test_two_model_full_corroboration_applies_arbitration_without_gap(tmp_path, scripted):
+    """雙模型評議中，所有非模擬發現都已被另一個模型獨立佐證時，沒有剩餘驗證批次也不應誤報 NO_CROSS_VERIFICATION（#286）。
+    In a 2-model ensemble where every non-simulated finding is already corroborated by the other model, having no
+    remaining verifier batch must still count as arbitration applied and not emit NO_CROSS_VERIFICATION (#286)."""
+    import yaml
+    from vibeharness.core.gate import GapCode, GateEvidence, ReviewEvidence, evaluate
+    from vibeharness.core.models import ThreatModelReport
+    from vibeharness.core.tally import tally_evidence
+
+    with open(CONFIG, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    for alias in ("glm", "gemini"):
+        del cfg["agents"][f"whitebox_reviewer_{alias}"], cfg["agents"][f"whitebox_verifier_{alias}"]
+    path = tmp_path / "two.yaml"
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    gw = LLMGateway(str(path), execution_mode="live", transport=scripted({}))
+    finding = _finding("A", "claude", corroborating=["deepseek"])
+    result = MultiModelDebater(gw).arbitrate([finding])
+    assert result.arbitration_applied is True
+    assert result.model_agreement_ratio == 1.0
+    gate_res = evaluate(GateEvidence(
+        threat_report=ThreatModelReport(system_description="s"),
+        tally=tally_evidence(target_dir=str(tmp_path)),
+        review=ReviewEvidence(
+            reviewers_configured=True, reviewer_models=("claude", "deepseek"),
+            verifier_models=("claude", "deepseek"), arbitration_applied=result.arbitration_applied,
+            confirmed_findings=list(result.confirmed_findings),
+        ),
+    ))
+    assert GapCode.NO_CROSS_VERIFICATION not in {g.code for g in gate_res.gaps}
+
+
+def test_model_agreement_ratio_excludes_undecided_ties_from_denominator(scripted):
+    """未決平手不應計入 `model_agreement_ratio` 的分母（#286）：一筆 2-0 確認加一筆 1-1 平手時，一致率為 1.0。
+    Undecided ties must not enter `model_agreement_ratio`'s denominator (#286): one 2-0 confirmed finding beside one
+    1-1 tie yields 1.0, not 0.5."""
+    gateway, _ = _gateway(scripted, {
+        "deepseek": {"A": "confirm", "B": "confirm"},
+        "glm": {"A": "confirm", "B": "reject"},
+        "gemini": {"A": "unsure", "B": "unsure"},
+    })
+    result = MultiModelDebater(gateway).arbitrate([_finding("A", "claude"), _finding("B", "claude")])
+    assert result.arbitration_applied is True
+    assert result.undecided_count == 1
+    assert result.model_agreement_ratio == 1.0

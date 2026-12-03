@@ -442,3 +442,21 @@ def test_estimate_skips_docker_and_output_writability_and_json_format_defaults_t
     assert _run_cli(monkeypatch, "-t", str(target), "-m", "mock", "--estimate", "--format", "json") == 0
     assert (tmp_path / "vibe_harness_report.json").is_file()
     assert not (tmp_path / "vibe_harness_report.md").exists()
+
+
+@pytest.mark.parametrize("bad_value", [False, True, 0.0])
+def test_positive_int_rejects_bool_and_float_before_zero_check(tmp_path, bad_value):
+    """`positive_int` 必須拒絕布林值與浮點數（含 `False == 0`、`0.0 == 0`），不能靜默解除上限（#282）。
+    `positive_int` must reject booleans and floats (including `False == 0` and `0.0 == 0`), never silently disabling
+    a cap (#282)."""
+    from vibeharness.core.settings import ConfigError, load_settings, positive_int
+
+    with pytest.raises(ConfigError):
+        positive_int(bad_value, "sandbox_memory_mb")
+    assert positive_int(0, "sandbox_memory_mb") is None
+    assert positive_int(None, "sandbox_memory_mb") is None
+
+    yaml_val = "false" if bad_value is False else ("true" if bad_value is True else "0.0")
+    config = _write_config(tmp_path, f"global:\n  sandbox_memory_mb: {yaml_val}\n")
+    with pytest.raises(ConfigError):
+        load_settings(config, origin="explicit")

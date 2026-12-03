@@ -501,17 +501,26 @@ class LLMGateway:
                 booked = mark_cached(reason) if cached is not None and attempt == 0 else reason
                 # --cache-only 絕不重新詢問：重新詢問是網路呼叫
                 # --cache-only never re-asks: a re-ask is a network call
-                if (not self.cache_only and json_output and attempt < self.retry_invalid_output
-                        and self._reserve_live_call()):
-                    self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
-                                 attempt=attempt, kind=kind)
-                    attempt += 1
-                    logger.warning(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出（{booked}）；重新詢問（{attempt}/{self.retry_invalid_output}）",
-                                      f"[{agent_id}] {model_name} returned unusable output ({booked}); re-asking ({attempt}/{self.retry_invalid_output})"))
-                    # 提示維持英文：只有原因的英文部分會送達模型
-                    # The prompt stays English: only the English half of the reason reaches the model
-                    prompt_text = user_prompt + _RETRY_SUFFIX.format(reason=en_only(reason))
-                    continue
+                if not self.cache_only and json_output and attempt < self.retry_invalid_output:
+                    if self._reserve_live_call():
+                        self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
+                                     attempt=attempt, kind=kind)
+                        attempt += 1
+                        logger.warning(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出（{booked}）；重新詢問（{attempt}/{self.retry_invalid_output}）",
+                                          f"[{agent_id}] {model_name} returned unusable output ({booked}); re-asking ({attempt}/{self.retry_invalid_output})"))
+                        # 提示維持英文：只有原因的英文部分會送達模型
+                        # The prompt stays English: only the English half of the reason reaches the model
+                        prompt_text = user_prompt + _RETRY_SUFFIX.format(reason=en_only(reason))
+                        continue
+                    logger.error(bi(f"[{agent_id}] {model_name} 重新詢問時呼叫預算已用盡（先前的失敗：{booked}）",
+                                    f"[{agent_id}] {model_name} exhausted call budget before re-ask (prior failure: {booked})"))
+                    self._record(agent_id, model_alias, model_name, "invalid", BUDGET_EXHAUSTED_REASON,
+                                 prompt_sha256=prompt_hash, attempt=attempt, kind=kind)
+                    if self.execution_mode == "live":
+                        raise LLMGatewayError(
+                            f"[{agent_id}] {bi(f'無法以 {model_name} 執行線上模式', f'cannot run live with {model_name}')}: {BUDGET_EXHAUSTED_REASON}"
+                        )
+                    return ModelAnswer(mode="invalid", model=model_name, reason=BUDGET_EXHAUSTED_REASON)
                 logger.error(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出：{booked}",
                                 f"[{agent_id}] {model_name} returned unusable output: {booked}"))
                 self._record(agent_id, model_alias, model_name, "invalid", booked, prompt_sha256=prompt_hash,

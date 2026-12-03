@@ -248,10 +248,8 @@ def js_import_instructions(file_path: str, symbol_name: Optional[str] = None) ->
         lines.append(f"Module system: ESM (top-level import/export detected). Import named exports: "
                      f"`import {{ {top} }} from \"{url}\"`.")
     elif kind == "cjs":
-        lines.append(f"Module system: CommonJS (require/module.exports detected). Import it as: "
-                     f"`import target from \"{url}\"; const {{ {top} }} = target;` or "
-                     f"`import {{ createRequire }} from \"node:module\"; const require = createRequire(import.meta.url); "
-                     f"const {{ {top} }} = require({safe_abs!r});`")
+        lines.append(f"Module system: CommonJS (require/module.exports detected). Import it via the default import: "
+                     f"`import target from \"{url}\"; const {{ {top} }} = target;`")
     else:
         lines.append("Module system: not detected. Try the ESM named import first; if Node reports a CommonJS "
                      "module, use the default-import form.")

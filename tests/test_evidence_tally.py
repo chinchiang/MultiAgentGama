@@ -255,3 +255,35 @@ def test_one_baseline_occurrence_offsets_one_breach_or_hardening_recommendation_
                            baseline=Baseline(path="/b.json", breaches={breach_key(breach, threat): 1}))
     assert (tally.breaches.known, tally.hardening_recommendations.new) == ((breach,), (hardening,))
     assert [(s.kind, s.id) for s in tally.known_problems] == [("breach", "BB-1")]
+
+
+def test_baseline_hardening_entry_never_suppresses_an_escalated_breach():
+    """基準裡的強化建議絕不能壓下這次惡化成資安突破的新問題（#285）：判定結果必須是 BLOCKED_CRITICAL_RISK。
+    A Hardening recommendation in the Baseline must never suppress a finding that escalated into a confirmed Breach
+    (#285): the Breach is new and the Verdict must be BLOCKED_CRITICAL_RISK."""
+    from vibeharness.core.baseline import _keys_from_report
+    from vibeharness.core.gate import GateEvidence, ReviewEvidence, evaluate
+    from vibeharness.core.models import ThreatModelReport
+    from vibeharness.core.verdict import Verdict
+
+    threat = _threat("THREAT-01")
+    hardening_prev = TestExecutionResult(test_id="BB-1", test_type="blackbox_security", status=TestStatus.FAILED,
+                                         is_hardening_recommendation=True, source_ref=threat.threat_id)
+    key = breach_key(hardening_prev, threat)
+    baseline = _keys_from_report({
+        "target_path": TARGET,
+        "threat_model": {"threats": [threat.model_dump()]},
+        "blackbox_test_results": [{**hardening_prev.model_dump(), "fingerprint": key}],
+    })
+    assert baseline.breaches == {} and baseline.hardening == {key: 1}
+
+    breach_now = _bb("BB-1", TestStatus.FAILED, breach=True, source_ref=threat.threat_id)
+    tally = tally_evidence(bb_results=[breach_now], threats=[threat], target_dir=TARGET, baseline=baseline)
+    assert (tally.breaches.new, tally.breaches.known) == ((breach_now,), ())
+    res = evaluate(GateEvidence(
+        threat_report=ThreatModelReport(system_description="s", threats=[threat]),
+        tally=tally,
+        review=ReviewEvidence(reviewers_configured=True, reviewer_models=("claude", "deepseek"),
+                              verifier_models=("claude", "deepseek"), arbitration_applied=True),
+    ))
+    assert res.verdict == Verdict.BLOCKED_CRITICAL_RISK
