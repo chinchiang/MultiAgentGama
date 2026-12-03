@@ -161,6 +161,24 @@ def test_a_mock_and_a_live_scenario_run_from_the_given_repo_and_twice_give_the_s
     assert compare(tmp_path / "one", tmp_path / "two").lines == 0
 
 
+def test_a_git_repository_above_the_work_directory_does_not_move_the_sarif_uris(tmp_path):
+    """work 的上層目錄有 .git 時（例如 Codex 的 sandbox 短暫建出的 /tmp/.git），SARIF 的 uri 仍相對於情境的工作目錄：
+    情境的子行程以 work 當家目錄，SARIF 往上找版本庫到家目錄就停，不會越過 work。少了它，比對的一邊碰上那個 .git，
+    golden 就多出 uri 與指紋的差異。
+    With a .git in a directory above work (such as the /tmp/.git that Codex's sandbox briefly creates), the SARIF
+    uris stay relative to the scenario's working directory: the scenario's child process has work as its home, and
+    the SARIF search for a repository stops at the home directory, so it never climbs past work. Without it, a side
+    that meets that .git gives the golden diff extra uri and fingerprint differences."""
+    outer = tmp_path / "outer"
+    (outer / ".git").mkdir(parents=True)
+    run_scenarios(REPO_ROOT, tmp_path / "out", outer / "work", names=["live_json"])
+    sarif = json.loads((tmp_path / "out" / "live_json" / "report.sarif").read_text(encoding="utf-8"))
+    uris = [location["physicalLocation"]["artifactLocation"]["uri"]
+            for result in sarif["runs"][0]["results"] for location in result.get("locations", [])]
+    assert uris, sarif["runs"][0]["results"]  # 前提：有帶位置的結果 ／ premise: some results carry a location
+    assert set(uris) == {"shop.py"}, uris
+
+
 def test_the_live_markdown_scenario_writes_a_real_audit_report(tmp_path):
     """live_md 用同一個目標與假 litellm 寫出 Markdown 報告：每一次呼叫都是真實模式、沒有模擬的段落，結論和 live_json 一樣。
     抓得到情境沒註冊、參數錯誤或 md 報告沒寫出來；決定性已由上面的冒煙測試涵蓋，這裡只跑一次。

@@ -42,7 +42,9 @@ def _attributed(message, details, test_type="whitebox_unit"):
 @linux_only
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can read any /proc/<pid>/environ")
 def test_generated_test_cannot_read_the_harness_environ_or_real_home(tmp_path):
-    real_home = os.path.expanduser("~")
+    # conftest 把 expanduser("~") 換成 basetemp（SARIF 根目錄的隔離），真正的家目錄從 HOME 讀
+    # conftest swaps expanduser("~") for the basetemp (SARIF root isolation), so the real home comes from HOME
+    real_home = os.environ["HOME"]
     code = (
         "import os\n"
         "def test_no_leak():\n"

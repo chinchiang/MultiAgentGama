@@ -32,6 +32,24 @@ from node_marks import pytest_configure, pytest_runtest_call, pytest_runtest_set
 _FAKE_KEY_VARS = ("ANTHROPIC_API_KEY", "ZAI_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY")
 
 
+@pytest.fixture(autouse=True)
+def _sarif_root_stops_at_the_basetemp(tmp_path_factory, monkeypatch):
+    """每支測試的家目錄（`os.path.expanduser("~")`）都是 pytest 的 basetemp：SARIF 的 `%SRCROOT%`
+    （`ReportGenerator._sarif_root`）從目標往上找 `.git`，到家目錄就停，所以不會越過 basetemp，找到機器上
+    `/tmp/.git` 這類測試管不到的版本庫；`tmp_path` 裡的 `.git` 照樣找得到。少了它，上層目錄一有 `.git`，斷言
+    `uri` 的測試就會紅。`os.path.expanduser` 只換掉 `"~"` 本身，`"~/..."` 照舊展開；pathlib 的 `~`（`Path.home()`、
+    `Path("~/...").expanduser()`）也會變成 basetemp。要真正的家目錄就讀 `os.environ["HOME"]`。
+    Every test's home directory (`os.path.expanduser("~")`) is pytest's basetemp: the SARIF `%SRCROOT%`
+    (`ReportGenerator._sarif_root`) walks up from the target looking for `.git` and stops at the home directory,
+    so it never climbs past the basetemp into a repository on the machine that no test controls, such as a
+    `/tmp/.git`; a `.git` inside `tmp_path` is still found. Without it, any `.git` above turns the tests that
+    assert a `uri` red. `os.path.expanduser` swaps only `"~"` itself, `"~/..."` expands as before; pathlib's `~`
+    (`Path.home()`, `Path("~/...").expanduser()`) becomes the basetemp too. Read `os.environ["HOME"]` for the real home."""
+    home = str(tmp_path_factory.getbasetemp())
+    real_expanduser = os.path.expanduser
+    monkeypatch.setattr(os.path, "expanduser", lambda p: home if p == "~" else real_expanduser(p))
+
+
 class _FakeLiteLLM:
     """litellm 的替身；`responder(system_prompt, user_prompt)` 回傳模型的原始文字。
     Stands in for litellm; `responder(system_prompt, user_prompt)` returns the raw model text."""
