@@ -179,6 +179,24 @@ def test_a_git_repository_above_the_work_directory_does_not_move_the_sarif_uris(
     assert set(uris) == {"shop.py"}, uris
 
 
+def test_a_real_git_repository_above_the_work_directory_does_not_reach_the_report(git_repo, tmp_path):
+    """work 的上層目錄是一個真正的 git 版本庫時，報告仍記錄目標不在版本庫內：git 往上找版本庫不看家目錄，
+    情境的子行程把 GIT_CEILING_DIRECTORIES 設成 work，git 就不會越過它。少了它，比對的一邊碰上那個版本庫，
+    golden 就多出 target_git_commit 與 target_git_dirty 的差異。
+    With a real git repository in a directory above work, the report still records the target as outside a
+    repository: git's search for a repository ignores the home directory, so the scenario's child process sets
+    GIT_CEILING_DIRECTORIES to work and git never climbs past it. Without it, a side that meets that repository
+    gives the golden diff extra target_git_commit and target_git_dirty differences."""
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    (outer / "seed.txt").write_text("seed\n", encoding="utf-8")
+    head = git_repo(outer)("rev-parse", "HEAD").stdout.strip()
+    assert head, "premise: the repository above work has a commit"
+    run_scenarios(REPO_ROOT, tmp_path / "out", outer / "work", names=["mock_json"])
+    run = json.loads((tmp_path / "out" / "mock_json" / "report.json").read_text(encoding="utf-8"))["summary"]["run"]
+    assert (run["target_git_commit"], run["target_git_dirty"]) == (None, None), (head, run)
+
+
 def test_the_live_markdown_scenario_writes_a_real_audit_report(tmp_path):
     """live_md 用同一個目標與假 litellm 寫出 Markdown 報告：每一次呼叫都是真實模式、沒有模擬的段落，結論和 live_json 一樣。
     抓得到情境沒註冊、參數錯誤或 md 報告沒寫出來；決定性已由上面的冒煙測試涵蓋，這裡只跑一次。

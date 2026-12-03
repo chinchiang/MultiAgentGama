@@ -164,10 +164,10 @@ def run_scenarios(repo, out, work, names: Optional[list[str]] = None) -> None:
 
 def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path, home: Path) -> None:
     """在全新的 work 裡寫出目標與設定、依序跑每一步，把輸出收進 out（第 N 步的主控台輸出是 stepN.*）；子行程以 home
-    （兩邊共用的 work 根目錄）當家目錄。
+    （兩邊共用的 work 根目錄）當家目錄，也當 git 往上找版本庫的上限。
     Writes the target and the config into a fresh work, runs each step in order and collects the output into out
     (step N's console output is stepN.*); the child process has home (the work root both sides share) as its home
-    directory."""
+    directory and as the ceiling of git's search for a repository."""
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     out.mkdir(parents=True, exist_ok=True)
@@ -187,6 +187,11 @@ def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path, home: 
     # directory, so a .git above it (such as the /tmp/.git Codex's sandbox briefly creates) cannot lengthen one
     # side's uris. POSIX reads HOME and Windows USERPROFILE, so both are set
     env["HOME"] = env["USERPROFILE"] = str(home)
+    # git 往上找版本庫不看家目錄：上限也設成 work 根目錄，上層真正的版本庫才不會讓報告的 target_git_commit 只在
+    # 其中一邊有值
+    # git's search for a repository ignores the home directory: its ceiling is the work root too, so a real
+    # repository above it cannot give target_git_commit a value on one side only
+    env["GIT_CEILING_DIRECTORIES"] = str(home)
     for var in scenario.unset_env:
         env.pop(var, None)
     for number, args in enumerate(scenario.steps, 1):
