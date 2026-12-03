@@ -85,7 +85,9 @@ def test_a_failing_global_post_checkout_hook_does_not_stop_the_comparison(make_r
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "bogus-git-dir"))
     monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'core.hooksPath={(tmp_path / 'empty').as_posix()}'")
     request.getfixturevalue("failing_post_checkout")
-    assert [k for k in os.environ if k.upper().startswith("GIT_")] == ["GIT_CONFIG_GLOBAL"]
+    # 外洩的兩個變數清掉了；git 的上限（conftest 的 autouse fixture 設的）留著
+    # The two leaked variables are gone; git's ceiling (set by conftest's autouse fixture) stays
+    assert sorted(k for k in os.environ if k.upper().startswith("GIT_")) == ["GIT_CEILING_DIRECTORIES", "GIT_CONFIG_GLOBAL"]
     (repo / "calc.py").write_text(FIXED, encoding="utf-8")
     (repo / "tests" / "test_calc.py").write_text(BASE_TESTS + '''
 
