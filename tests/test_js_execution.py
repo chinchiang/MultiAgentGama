@@ -570,9 +570,11 @@ def test_node_subprocess_sandbox_command_env_and_limits(tmp_path, monkeypatch):
     assert "OPENAI_API_KEY" not in env and "NODE_OPTIONS" not in env
     linked = run_dir / "node_modules"
     assert linked.is_symlink() or "NODE_PATH" in env  # 裸模組名稱兩種方式都能解析 ／ bare specifiers resolve either way
+    from vibeharness.core.sandbox import _user_process_count
+
     limits = sandbox._limits(20)
     assert limits["cpu_seconds"] == 30 and "memory_bytes" not in limits  # V8 不用 RLIMIT_AS ／ no RLIMIT_AS for V8
-    if os.name != "nt":
+    if _user_process_count() is not None:
         assert "processes" in limits  # 保留 RLIMIT_NPROC 防護（#290） ／ keeps RLIMIT_NPROC protection (#290)
     assert sandbox._extract_coverage_percent("anything") is None
 
@@ -964,7 +966,7 @@ def test_docker_sandbox_sets_memory_swap_and_node_subprocess_keeps_nproc(tmp_pat
     target.mkdir()
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    docker = sbx.DockerSandbox(memory="512m", docker_bin="docker")
+    docker = sbx.DockerSandbox(memory="512m", docker_bin="docker", verify=False)
     cmd, _, _ = docker._build_command(str(run_dir), ["test_vh_000.py"], str(target), False, None, {})
     idx = cmd.index("--memory-swap")
     assert cmd[idx + 1] == "512m"
