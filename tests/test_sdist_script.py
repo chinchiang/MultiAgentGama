@@ -96,6 +96,7 @@ def test_a_relative_temporary_directory_still_finds_the_built_sdist(tmp_path, mo
     assert made and not os.path.isabs(made[0]), made  # 前提：暫存目錄是相對路徑 ／ premise: the temporary directory is relative
     assert code == 0, outdirs
     assert outdirs == [os.path.join(str(tmp_path / "tmp"), os.path.basename(made[0]), "dist")], outdirs
+    assert list((tmp_path / "tmp").iterdir()) == []  # 暫存目錄已刪除 ／ The temporary directory is gone
 
 
 def test_a_failing_suite_returns_its_exit_code():

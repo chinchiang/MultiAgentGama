@@ -361,11 +361,12 @@ def test_a_relative_temporary_directory_still_puts_the_worktree_where_main_reads
                                                                                   monkeypatch, capsys):
     """mkdtemp 回傳相對路徑時（Python 3.11 加上 `TMPDIR=.` 就會這樣），worktree 照樣建在 main 讀它的地方：main 先把
     暫存目錄轉成絕對路徑。少了它，`git worktree add` 在 repo 裡執行，相對路徑以 repo 為基準，main 卻以呼叫時的目前
-    目錄為基準去讀，基準那一邊讀到一個不存在的目錄，worktree 也留在 repo 旁邊。
+    目錄為基準去讀，基準那一邊讀到一個不存在的目錄，移除 worktree 之後 repo 旁邊還留著一個空的暫存目錄。
     When mkdtemp returns a relative path (Python 3.11 with `TMPDIR=.` does), the worktree still lands where main reads
     it: main makes its temporary directory absolute first. Without it, `git worktree add` runs in the repo and
     resolves the relative path from there, while main reads it from the directory it was called from, so the base side
-    reads a directory that does not exist and the worktree is left next to the repo."""
+    reads a directory that does not exist and, once the worktree is removed, an empty scratch directory is left
+    next to the repo."""
     repo = tmp_path / "deep" / "repo"
     git = _readme_repo(git_repo, repo)
     caller = tmp_path / "caller"

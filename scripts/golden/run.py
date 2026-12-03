@@ -262,10 +262,10 @@ def main(argv: Optional[list[str]] = None, repo: str = _REPO) -> int:
     if unknown:
         parser.error("unknown scenario(s): " + ", ".join(unknown))
     names = args.scenarios or None
-    # Python 3.11 加上相對的 TMPDIR（例如 `TMPDIR=.`）時 mkdtemp 回傳相對路徑，而 git worktree add 在 repo 裡執行：
-    # 先轉成絕對路徑，兩邊才指到同一個地方
-    # With a relative TMPDIR (such as `TMPDIR=.`) Python 3.11's mkdtemp returns a relative path, and git worktree add
-    # runs in the repo: make it absolute first, so both point at the same place
+    # Python 3.11 在 `TMPDIR=.` 時 mkdtemp 回傳相對路徑（其他相對值它都轉成絕對路徑），而 git worktree add 在 repo 裡
+    # 執行：先轉成絕對路徑，兩邊才指到同一個地方
+    # With `TMPDIR=.` Python 3.11's mkdtemp returns a relative path (it makes every other relative value absolute), and
+    # git worktree add runs in the repo: make it absolute first, so both point at the same place
     scratch = Path(tempfile.mkdtemp(prefix="vh_golden_")).resolve()
     worktree = scratch / "base"
     # 情境步驟在另一個工作目錄執行：相對的 --keep 要先轉成絕對路徑，才會落在呼叫時的目前目錄底下（#147）
