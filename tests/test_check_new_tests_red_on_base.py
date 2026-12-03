@@ -114,6 +114,90 @@ def test_adding_zero_to_zero_gives_zero():
     out, err = capsys.readouterr()
     assert code == 1, out + err
     assert "green  tests/test_calc.py::test_adding_zero_to_zero_gives_zero" in out
+    # 分支沒動到 tests/ 底下的其他檔案：沒有標註，也沒有提示 ／ The branch changes no other file under tests/: no mark, no note
+    assert SHARED_MARK not in out and "note:" not in out
+
+
+SHARED_MARK = "[shared test files changed]"
+_HELPER = "def make_add():\n    def add(a, b):\n        return a - b\n    return add\n"
+
+
+@pytest.mark.parametrize("shared", ["untracked conftest.py and a data file", "changed helper module",
+                                    "deleted helper module", "helper renamed to a test file"])
+def test_a_green_test_that_may_be_green_by_construction_is_marked_and_explained(git_repo, tmp_path, capsys, shared):
+    """修正寫在 tests/ 底下的共用檔案裡（conftest.py 或 helper 模組）：基準那一邊跑的也是分支的這份檔案，用到它的
+    新測試在基準上必然是綠的。這支 script 仍列成綠的、結束碼仍是 1，但在綠燈那一行加上標註，最後印出一行提示，點名
+    改了的檔案（不只一個時加上「(+N more)」）；紅的那一行不加標註。新增、修改、刪除，以及改名成 `test_*.py` 的
+    helper 都算（改名時舊名字也要列出，git 預設的改名偵測只列新名字）。少了它，綠燈看起來像測試擋不住錯，要讀
+    docstring 才知道原因（#277）。
+    The fix lives in a shared file under tests/ (conftest.py or a helper module): the base run uses the branch's copy
+    of it too, so a new test relying on it is green on the base by construction. The script still lists it as green
+    and still exits 1, but marks the green line and ends with a note naming the changed file ("(+N more)" when there
+    are several); the red line gets no mark. An added, changed or deleted file counts, and so does a helper renamed to
+    a `test_*.py` (the old name must be listed too; git's default rename detection lists only the new one). Without
+    it, the green reads as a test that guards against nothing, and only the docstring says why (#277)."""
+    root = tmp_path / "repo"
+    if shared != "untracked conftest.py and a data file":
+        (root / "tests").mkdir(parents=True)
+        (root / "tests" / "calc_helpers.py").write_text(_HELPER, encoding="utf-8")
+    git = _base_repo(git_repo, root)
+    changed, more = "tests/calc_helpers.py", ""
+    uses = "def test_adding_zero_to_zero_gives_zero():\n    assert add(0, 0) == 0\n"
+    if shared == "untracked conftest.py and a data file":
+        changed, more = "tests/conftest.py", " (+1 more)"
+        (root / "tests" / "conftest.py").write_text(
+            "import pytest\n\n\n@pytest.fixture\ndef fixed_add():\n    return lambda a, b: a + b\n", encoding="utf-8")
+        (root / "tests" / "data.txt").write_text("1 2 3\n", encoding="utf-8")
+        uses = "def test_the_fixture_adds(fixed_add):\n    assert fixed_add(1, 2) == 3\n"
+    elif shared == "changed helper module":
+        (root / "tests" / "calc_helpers.py").write_text(_HELPER.replace("a - b", "a + b"), encoding="utf-8")
+        uses = "def test_the_helper_adds():\n    from calc_helpers import make_add\n    assert make_add()(1, 2) == 3\n"
+    elif shared == "deleted helper module":
+        git("rm", "-q", "tests/calc_helpers.py")
+    else:
+        git("mv", "tests/calc_helpers.py", "tests/test_calc_helpers.py")
+    (root / "calc.py").write_text(FIXED, encoding="utf-8")
+    (root / "tests" / "test_calc.py").write_text(BASE_TESTS + "\n\n" + uses + '''
+
+def test_adding_two_numbers_gives_their_sum():
+    assert add(1, 2) == 3
+''', encoding="utf-8")
+    code = tool.main(["--against", "HEAD"], repo=str(root))
+    out, err = capsys.readouterr()
+    assert code == 1, out + err
+    lines = out.splitlines()
+    green = [line for line in lines if line.startswith("green ")]
+    red = [line for line in lines if line.startswith("red ")]
+    assert len(green) == 1 and green[0].endswith(SHARED_MARK), out
+    assert len(red) == 1 and SHARED_MARK not in red[0], out
+    assert lines[-1].startswith(f"note: the branch changes {changed}{more} under tests/"), out
+
+
+def test_a_test_skipped_on_the_base_by_a_changed_conftest_is_marked_too(make_repo, tmp_path, capsys):
+    """分支新增的 conftest.py 讓新測試被 skip：基準用的也是這份 conftest，所以 skipped 的結果一樣加上標註並印出提示，
+    結束碼是 1。
+    A conftest.py the branch adds skips the new test: the base uses that conftest too, so the skipped result is marked
+    as well and the note is printed; the exit code is 1."""
+    repo = make_repo(tmp_path / "repo")
+    (repo / "tests" / "conftest.py").write_text('''import pytest
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if "skipped_by_conftest" in item.name:
+            item.add_marker(pytest.mark.skip(reason="skipped by the conftest"))
+''', encoding="utf-8")
+    (repo / "tests" / "test_calc.py").write_text(BASE_TESTS + '''
+
+def test_skipped_by_conftest():
+    assert add(1, 2) == 3
+''', encoding="utf-8")
+    code = tool.main(["--against", "HEAD"], repo=str(repo))
+    out, err = capsys.readouterr()
+    assert code == 1, out + err
+    lines = out.splitlines()
+    assert lines[0].startswith("skipped tests/test_calc.py::test_skipped_by_conftest") and lines[0].endswith(SHARED_MARK), out
+    assert lines[-1].startswith("note: the branch changes tests/conftest.py under tests/"), out
 
 
 def test_a_changed_test_is_selected_and_unchanged_or_deleted_tests_are_not(make_repo, tmp_path, capsys):
