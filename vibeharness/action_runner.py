@@ -34,10 +34,21 @@ NON_AUDIT_FLAGS = {
     "estimate": "--estimate", "help": "--help/-h", "version": "--version", "init_config": "--init-config",
     "force": "--force", "summary_json": "--summary-json",
 }
-# 有專屬 input 的旗標：放在 extra-args 會讓 report／sarif outputs 與 artifact 指向錯誤的檔案
-# Flags with a dedicated input: in extra-args they would point the report / sarif outputs and the artifact at the wrong file
-ACTION_OWNED_FLAGS = {"output": "--output/-o (input: output)", "format": "--format/-f (input: format)",
-                      "sarif": "--sarif (input: sarif)"}
+# 有專屬 input 的旗標：放在 extra-args 會靜默蓋掉 action 的 input，或讓 report／sarif outputs 與 artifact 指向錯誤的檔案（#292）
+# Flags with a dedicated input: in extra-args they would silently override the Action input or point the report / sarif
+# outputs and the artifact at the wrong file (#292)
+ACTION_OWNED_FLAGS = {
+    "target": "--target/-t (input: target)",
+    "mode": "--mode/-m (input: mode)",
+    "max_model_calls": "--max-model-calls (input: max-model-calls)",
+    "max_files": "--max-files (input: max-files)",
+    "changed_since": "--changed-since (input: changed-since)",
+    "baseline": "--baseline (input: baseline)",
+    "output": "--output/-o (input: output)",
+    "format": "--format/-f (input: format)",
+    "sarif": "--sarif (input: sarif)",
+    "mutation": "--mutation/--no-mutation (input: mutation)",
+}
 
 
 def fails_job(fail_on: str, rc: int) -> bool:

@@ -1,3 +1,4 @@
+import ast
 import functools
 import logging
 import re
@@ -138,6 +139,42 @@ class ThreatScenarioBuilder:
     # 迴環名稱都是同一台機器；目標本身在本機時允許瞄準它們
     # Loopback names are the same machine; targeting them is allowed when the target itself is local
     _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+    _PAYLOAD_KWARGS = frozenset({"json", "data", "params", "body", "headers", "cookies", "files"})
+    _PAYLOAD_CALLS = frozenset({"dumps", "urlencode", "quote", "quote_plus"})
+    _URL_LITERAL_RE = re.compile(r"https?://[^/'\"\s<>()\\]+", re.IGNORECASE)
+
+    @classmethod
+    def _non_payload_texts(cls, code: str) -> List[str]:
+        """從 Python AST 取出非 payload 位置的字串常數（請求本體／查詢參數／斷言內的 SSRF payload 不算請求目的地，#287）；
+        無法解析時退回原始程式碼字串，維持 fail-closed。
+        Extracts string constants outside payload positions from Python AST (SSRF payloads inside request bodies /
+        query params / assertions are not request destinations, #287); unparseable code falls back to the raw string,
+        staying fail-closed."""
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            return [code]
+        texts: List[str] = []
+
+        def _visit(node: ast.AST, in_payload: bool) -> None:
+            if isinstance(node, ast.Assert):
+                return
+            if isinstance(node, ast.keyword) and node.arg in cls._PAYLOAD_KWARGS:
+                return
+            if isinstance(node, ast.Call):
+                fn_name = node.func.attr if isinstance(node.func, ast.Attribute) else (
+                    node.func.id if isinstance(node.func, ast.Name) else ""
+                )
+                if fn_name in cls._PAYLOAD_CALLS:
+                    return
+            if not in_payload and isinstance(node, ast.Constant) and isinstance(node.value, str):
+                texts.append(node.value)
+                return
+            for child in ast.iter_child_nodes(node):
+                _visit(child, in_payload)
+
+        _visit(tree, False)
+        return texts
 
     @staticmethod
     def _hosts_outside_base_url(code: str, base_url: str) -> List[str]:
@@ -147,7 +184,8 @@ class ThreatScenarioBuilder:
         安全網（動態組出的 URL 抓不到）。主機以 urlsplit 擷取，所以 IPv6 字面值
         （'http://[::1]:8080'）會解析成 '::1'，而不是天真去括號的產物 '['；
         完全無法解析的字面值（例如被截斷的 IPv6 位址）無法被排除，所以會被
-        標記 —— 安全網是失效關閉的。
+        標記 —— 安全網是失效關閉的。請求 payload（`json=`、`data=`、`params=` 等）
+        與斷言內的 URL 視為 SSRF 測試資料，不當成請求目的地（#287）。
         URL literals in generated attack code whose host is not the declared target.
 
         The prompt tells the model to attack only the base URL; this static check is the
@@ -155,7 +193,9 @@ class ThreatScenarioBuilder:
         Hosts are extracted with urlsplit so IPv6 literals ('http://[::1]:8080') resolve
         to '::1' instead of the naive bracket-stripping artifact '['; a literal that
         cannot be parsed at all (e.g. a cut-off IPv6 address) cannot be cleared, so it is
-        flagged — the net fails closed.
+        flagged — the net fails closed. URLs inside request payloads (`json=`, `data=`,
+        `params=`, etc.) and assertions are treated as SSRF test data rather than request
+        destinations (#287).
         """
         base = urllib.parse.urlsplit(base_url)
         base_host = (base.hostname or "").lower()
@@ -164,25 +204,26 @@ class ThreatScenarioBuilder:
         except ValueError:
             base_port = None
         offenders: List[str] = []
-        for match in re.finditer(r"https?://[^/'\"\s<>())\\]+", code, re.IGNORECASE):
-            try:
-                parts = urllib.parse.urlsplit(match.group(0))
-                host = (parts.hostname or "").lower()
-                port = ThreatScenarioBuilder._effective_port(parts) if host else None
-            except ValueError:
+        for text in ThreatScenarioBuilder._non_payload_texts(code):
+            for match in ThreatScenarioBuilder._URL_LITERAL_RE.finditer(text):
+                try:
+                    parts = urllib.parse.urlsplit(match.group(0))
+                    host = (parts.hostname or "").lower()
+                    port = ThreatScenarioBuilder._effective_port(parts) if host else None
+                except ValueError:
+                    if match.group(0) not in offenders:
+                        offenders.append(match.group(0))
+                    continue
+                if not host:
+                    continue
+                same_machine = host == base_host or (
+                    base_host in ThreatScenarioBuilder._LOOPBACK_HOSTS and host in ThreatScenarioBuilder._LOOPBACK_HOSTS)
+                # 同一台機器上的其他連接埠是其他服務（redis 的 6379、ssh 的 22）：連接埠也必須相同
+                # Another port on the same machine is another service (redis on 6379, ssh on 22): the port must match too
+                if same_machine and port == base_port:
+                    continue
                 if match.group(0) not in offenders:
                     offenders.append(match.group(0))
-                continue
-            if not host:
-                continue
-            same_machine = host == base_host or (
-                base_host in ThreatScenarioBuilder._LOOPBACK_HOSTS and host in ThreatScenarioBuilder._LOOPBACK_HOSTS)
-            # 同一台機器上的其他連接埠是其他服務（redis 的 6379、ssh 的 22）：連接埠也必須相同
-            # Another port on the same machine is another service (redis on 6379, ssh on 22): the port must match too
-            if same_machine and port == base_port:
-                continue
-            if match.group(0) not in offenders:
-                offenders.append(match.group(0))
         return offenders
 
     @staticmethod

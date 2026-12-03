@@ -217,3 +217,28 @@ def test_threat_severity_is_stripped_and_uppercased(fake_live, raw, expected):
 def test_live_attack_urls_must_use_the_base_port(code, base, offenders):
     from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
     assert ThreatScenarioBuilder._hosts_outside_base_url(code, base) == offenders
+
+
+def test_ssrf_payload_urls_in_live_http_requests_are_allowed():
+    """Live HTTP 的 SSRF 測試把外部或中繼資料 URL 放進請求 payload（`json=`、`data=`、`params=`）送往目標主機時，
+    不應被 `_hosts_outside_base_url` 誤拒（#287）。
+    Live HTTP SSRF tests sending external or metadata URLs inside request payloads (`json=`, `data=`, `params=`) to
+    the target host must not be rejected by `_hosts_outside_base_url` (#287)."""
+    from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
+
+    check = ThreatScenarioBuilder._hosts_outside_base_url
+    base = "http://localhost:8000"
+    assert check(
+        'requests.post("http://localhost:8000/fetch", json={"url": "http://169.254.169.254/latest/meta-data/"})',
+        base,
+    ) == []
+    assert check(
+        'urllib.request.Request("http://localhost:8000/proxy", data=json.dumps({"target": "http://evil.example"}).encode())',
+        base,
+    ) == []
+    assert check(
+        'requests.get("http://localhost:8000/fetch", params={"callback": "http://evil.example/cb"})',
+        base,
+    ) == []
+    # 直接連向非目標主機的請求仍被拒絕 ／ Direct requests to a non-target host are still refused
+    assert check('requests.get("http://169.254.169.254/latest/meta-data/")', base) == ["http://169.254.169.254"]

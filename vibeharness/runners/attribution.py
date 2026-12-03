@@ -3,6 +3,7 @@
 Result attribution: turns the sandbox's JUnit report into each generated test's status and decides Breaches
 (GLOSSARY). No sandbox and no I/O beyond logging; running, grouping and rerunning the sandbox live in test_executor.py."""
 import logging
+import math
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -92,7 +93,7 @@ _FILE_TOO_LARGE_RE = re.compile(r"^OSError: \[Errno 27\]")
 # Load / resolution failures of the generated module itself, never a defect in the target
 _JS_HARNESS_MARKERS = ("ERR_MODULE_NOT_FOUND", "Cannot find module", "Cannot find package", "ERR_UNKNOWN_FILE_EXTENSION",
                        "ERR_UNSUPPORTED_DIR_IMPORT", "ERR_REQUIRE_ESM", "ERR_PACKAGE_PATH_NOT_EXPORTED",
-                       "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX", "SyntaxError")
+                       "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX")
 # 沙盒的單檔大小上限讓 Node 寫入失敗（'Error: EFBIG: file too large, write'）：與 Python 的 [Errno 27] 一樣是沙盒
 # 的限制。只有 libuv 的系統錯誤才算——它在內文帶有 `errno: -27` 與 `code: 'EFBIG'`；目標自己 new Error('EFBIG: ...')
 # 拋出的訊息不帶 errno，維持為目標的行為
@@ -200,6 +201,8 @@ def parse_junit(junit_xml: Optional[str], language: str = "python", module: Opti
             continue
         try:
             case_time = float(tc.get("time") or 0.0)
+            if not math.isfinite(case_time) or case_time < 0:
+                case_time = 0.0
         except (TypeError, ValueError):
             case_time = 0.0  # 這份 XML 來自執行不受信任程式碼的容器；絕不能因它崩潰 ／ the XML came from a container running untrusted code; never crash on it
         grouped.setdefault(group, []).append({
@@ -502,6 +505,12 @@ def _js_is_harness_failure(case: dict) -> bool:
     summary = _js_exception_summary(case)
     if any(marker in summary for marker in _JS_HARNESS_MARKERS):
         return True
+    # SyntaxError 來自測試檔或載入階段（沒有指向目標的堆疊框架）時是 harness 錯誤；
+    # 目標程式碼執行期拋出的 SyntaxError（例如未捕獲的 JSON.parse）是目標缺陷（#288）
+    # SyntaxError from the test file or load phase (no stack frame inside target code) is a harness error;
+    # a runtime SyntaxError thrown inside target code (e.g. uncaught JSON.parse) is a target defect (#288)
+    if "SyntaxError" in summary and not _js_raised_in_target_code(case):
+        return True
     details = case.get("details") or ""
     if _JS_FILE_TOO_LARGE_RE.match(summary) and _JS_EFBIG_ERRNO_RE.search(details) \
             and _JS_EFBIG_CODE_RE.search(details):
@@ -545,7 +554,7 @@ def _js_raw_exception_summary(case: dict) -> str:
     # The folded runner output may contain "Error: ..." lines the target printed itself: prefer the line carrying
     # a harness marker, then one followed by a stack frame (actually thrown), and only then the first one
     for text, _ in candidates:
-        if any(marker in text for marker in _JS_HARNESS_MARKERS):
+        if any(marker in text for marker in _JS_HARNESS_MARKERS) or "SyntaxError" in text:
             return text[:300]
     for text, end in candidates:
         if _V8_STACK_LINE_RE.match(details[end:].lstrip("\n")[:200]):

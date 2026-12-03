@@ -18,6 +18,7 @@ from pytest-cov: `--cov=<dir>` counts never-imported .py files in that directory
 the same situation."""
 import errno
 import logging
+import math
 import ntpath
 import os
 import posixpath
@@ -164,8 +165,11 @@ def parse_lcov(text: str) -> List[Tuple[str, Dict[int, int]]]:
             if len(fields) < 2:
                 continue
             try:
-                number, hits = int(fields[0]), int(float(fields[1]))
-            except ValueError:
+                raw_hits = float(fields[1])
+                if not math.isfinite(raw_hits):
+                    continue
+                number, hits = int(fields[0]), int(raw_hits)
+            except (ValueError, OverflowError):
                 continue
             if number >= 1:
                 lines[number] = max(lines.get(number, 0), max(hits, 0))

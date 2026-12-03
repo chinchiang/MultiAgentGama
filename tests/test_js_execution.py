@@ -570,7 +570,10 @@ def test_node_subprocess_sandbox_command_env_and_limits(tmp_path, monkeypatch):
     assert "OPENAI_API_KEY" not in env and "NODE_OPTIONS" not in env
     linked = run_dir / "node_modules"
     assert linked.is_symlink() or "NODE_PATH" in env  # 裸模組名稱兩種方式都能解析 ／ bare specifiers resolve either way
-    assert sandbox._limits(20) == {"cpu_seconds": 30}  # V8 不用 RLIMIT_AS ／ no RLIMIT_AS for V8
+    limits = sandbox._limits(20)
+    assert limits["cpu_seconds"] == 30 and "memory_bytes" not in limits  # V8 不用 RLIMIT_AS ／ no RLIMIT_AS for V8
+    if os.name != "nt":
+        assert "processes" in limits  # 保留 RLIMIT_NPROC 防護（#290） ／ keeps RLIMIT_NPROC protection (#290)
     assert sandbox._extract_coverage_percent("anything") is None
 
 
@@ -932,3 +935,59 @@ def test_js_cause_class_names_may_contain_digits():
     case = _case("bad frame", "Error [ERR_TEST_FAILURE]: bad frame\n  cause: HTTP2Error: bad frame\n      at handler (file:///app/svc.mjs:1:1)")
     result = attribute(_js_test("WB", "x"), "WB", [case])
     assert result.status == TestStatus.FAILED and result.failure_reason == "HTTP2Error: bad frame"
+
+
+def test_js_runtime_syntax_error_inside_target_code_is_failed_not_error():
+    """目標程式碼執行期拋出的 `SyntaxError`（例如未捕獲的 `JSON.parse`）必須歸因為 `FAILED`，而非 harness `ERROR`（#288）。
+    A runtime `SyntaxError` thrown inside target code (e.g. uncaught `JSON.parse`) must be attributed as `FAILED`,
+    not a harness `ERROR` (#288)."""
+    case = _case(
+        "Unexpected token",
+        "Error [ERR_TEST_FAILURE]: Unexpected token 'b', \"bad\" is not valid JSON\n"
+        "  cause: SyntaxError: Unexpected token 'b', \"bad\" is not valid JSON\n"
+        "      at JSON.parse (<anonymous>)\n"
+        "      at parsePayload (file:///app/parser.mjs:4:15)\n"
+        "      at TestContext.<anonymous> (file:///run/test_vh_000.mjs:5:3)",
+    )
+    result = attribute(_js_test("WB", "x"), "WB", [case])
+    assert result.status == TestStatus.FAILED
+    assert "SyntaxError" in (result.failure_reason or "")
+
+
+def test_docker_sandbox_sets_memory_swap_and_node_subprocess_keeps_nproc(tmp_path, monkeypatch):
+    """Docker 沙盒必須加上 `--memory-swap`（與 `--memory` 相同），`NodeSubprocessSandbox._limits` 保留 `processes`（#290）。
+    Docker sandboxes must set `--memory-swap` equal to `--memory`, and `NodeSubprocessSandbox._limits` keeps
+    `processes` (#290)."""
+    from vibeharness.core import sandbox as sbx
+
+    target = tmp_path / "app"
+    target.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    docker = sbx.DockerSandbox(memory="512m", docker_bin="docker")
+    cmd, _, _ = docker._build_command(str(run_dir), ["test_vh_000.py"], str(target), False, None, {})
+    idx = cmd.index("--memory-swap")
+    assert cmd[idx + 1] == "512m"
+
+    monkeypatch.setattr(sbx, "_user_process_count", lambda: 10)
+    node_sbx = NodeSubprocessSandbox(timeout_seconds=15, memory_mb=256, node_bin="node")
+    limits = node_sbx._limits(15)
+    assert limits == {"cpu_seconds": 25, "processes": 10 + sbx.SANDBOX_PROCESS_HEADROOM}
+
+
+def test_non_finite_floats_in_lcov_and_junit_do_not_crash_or_poison():
+    """不可信的 lcov（`inf`/`nan`）不可拋出未捕獲的 `OverflowError`，JUnit 的 `NaN`/`inf` 時間必須退回 `0.0`（#291）。
+    Untrusted lcov (`inf`/`nan`) must not raise an uncaught `OverflowError`, and non-finite JUnit `time` values must
+    fall back to `0.0` (#291)."""
+    from vibeharness.core.jscoverage import parse_lcov
+    from vibeharness.runners.attribution import parse_junit
+
+    parsed = parse_lcov("SF:a.js\nDA:1,inf\nDA:2,nan\nDA:3,1\nend_of_record\n")
+    assert parsed == [("a.js", {3: 1})]
+
+    xml = (
+        '<testsuite><testcase classname="test_vh_000" name="t1" time="NaN"/>'
+        '<testcase classname="test_vh_000" name="t2" time="inf"/></testsuite>'
+    )
+    grouped = parse_junit(xml)
+    assert [c["time"] for c in grouped["test_vh_000"]] == [0.0, 0.0]
