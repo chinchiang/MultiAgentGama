@@ -179,7 +179,7 @@ def test_a_git_repository_above_the_work_directory_does_not_move_the_sarif_uris(
     assert set(uris) == {"shop.py"}, uris
 
 
-def test_a_real_git_repository_above_the_work_directory_does_not_reach_the_report(git_repo, tmp_path):
+def test_a_real_git_repository_above_the_work_directory_does_not_reach_the_report(git_repo, tmp_path, monkeypatch):
     """work 的上層目錄是一個真正的 git 版本庫時，報告仍記錄目標不在版本庫內：git 往上找版本庫不看家目錄，
     情境的子行程把 GIT_CEILING_DIRECTORIES 設成 work，git 就不會越過它。少了它，比對的一邊碰上那個版本庫，
     golden 就多出 target_git_commit 與 target_git_dirty 的差異。
@@ -187,6 +187,11 @@ def test_a_real_git_repository_above_the_work_directory_does_not_reach_the_repor
     repository: git's search for a repository ignores the home directory, so the scenario's child process sets
     GIT_CEILING_DIRECTORIES to work and git never climbs past it. Without it, a side that meets that repository
     gives the golden diff extra target_git_commit and target_git_dirty differences."""
+    # 子行程繼承 os.environ：外洩的 `GIT_DIR`（例如在 hook 裡跑測試）會讓 git 不必往上找就直接用那個版本庫，先清掉
+    # The child process inherits os.environ: a leaked `GIT_DIR` (such as when tests run inside a hook) makes git use
+    # that repository without searching upward, so clear it first
+    for key in [k for k in os.environ if k.upper().startswith("GIT_")]:
+        monkeypatch.delenv(key, raising=False)
     outer = tmp_path / "outer"
     outer.mkdir()
     (outer / "seed.txt").write_text("seed\n", encoding="utf-8")

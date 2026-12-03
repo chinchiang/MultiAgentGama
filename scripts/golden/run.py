@@ -187,10 +187,10 @@ def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path, home: 
     # directory, so a .git above it (such as the /tmp/.git Codex's sandbox briefly creates) cannot lengthen one
     # side's uris. POSIX reads HOME and Windows USERPROFILE, so both are set
     env["HOME"] = env["USERPROFILE"] = str(home)
-    # git 往上找版本庫不看家目錄：上限也設成 work 根目錄，上層真正的版本庫才不會讓報告的 target_git_commit 只在
-    # 其中一邊有值
+    # git 往上找版本庫不看家目錄：上限也設成 work 根目錄，上層真正的版本庫才不會讓報告的 target_git_commit 與
+    # target_git_dirty 只在其中一邊有值
     # git's search for a repository ignores the home directory: its ceiling is the work root too, so a real
-    # repository above it cannot give target_git_commit a value on one side only
+    # repository above it cannot give target_git_commit and target_git_dirty a value on one side only
     env["GIT_CEILING_DIRECTORIES"] = str(home)
     for var in scenario.unset_env:
         env.pop(var, None)
