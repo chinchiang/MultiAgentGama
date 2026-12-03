@@ -944,7 +944,7 @@ def test_node_docker_sandbox_mounts_node_modules_read_only(tmp_path):
     (target / "node_modules" / "pkg").mkdir(parents=True)
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    sandbox = NodeDockerSandbox(image="node:22-slim")
+    sandbox = NodeDockerSandbox(image="node:22-slim", verify=False)
     cmd, _, _ = sandbox._build_command(
         str(run_dir), ["test_vh_000.mjs"], str(target), False, None, None, 30
     )
