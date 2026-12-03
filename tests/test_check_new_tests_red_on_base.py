@@ -114,6 +114,50 @@ def test_adding_zero_to_zero_gives_zero():
     out, err = capsys.readouterr()
     assert code == 1, out + err
     assert "green  tests/test_calc.py::test_adding_zero_to_zero_gives_zero" in out
+    # 分支沒動到 tests/ 底下的其他檔案：沒有標註，也沒有提示 ／ The branch changes no other file under tests/: no mark, no note
+    assert "shared" not in out
+
+
+@pytest.mark.parametrize("shared", ["untracked conftest.py", "changed helper module"])
+def test_a_green_test_that_may_be_green_by_construction_is_marked_and_explained(git_repo, tmp_path, capsys, shared):
+    """修正寫在 tests/ 底下的共用檔案裡（conftest.py 或 helper 模組）：基準那一邊跑的也是分支的這份檔案，用到它的
+    新測試在基準上必然是綠的。這支 script 仍列成綠的、結束碼仍是 1，但在綠燈那一行加上標註，最後印出一行提示，點名
+    改了的檔案；紅的那一行不加標註。少了它，綠燈看起來像測試擋不住錯，要讀 docstring 才知道原因（#277）。
+    The fix lives in a shared file under tests/ (conftest.py or a helper module): the base run uses the branch's copy
+    of it too, so a new test relying on it is green on the base by construction. The script still lists it as green
+    and still exits 1, but marks the green line and ends with a note naming the changed file; the red line gets no
+    mark. Without it, the green reads as a test that guards against nothing, and only the docstring says why
+    (#277)."""
+    root = tmp_path / "repo"
+    helper = "def make_add():\n    def add(a, b):\n        return a - b\n    return add\n"
+    if shared == "changed helper module":
+        (root / "tests").mkdir(parents=True)
+        (root / "tests" / "calc_helpers.py").write_text(helper, encoding="utf-8")
+    _base_repo(git_repo, root)
+    if shared == "untracked conftest.py":
+        changed = "tests/conftest.py"
+        (root / "tests" / "conftest.py").write_text(
+            "import pytest\n\n\n@pytest.fixture\ndef fixed_add():\n    return lambda a, b: a + b\n", encoding="utf-8")
+        uses = "def test_the_fixture_adds(fixed_add):\n    assert fixed_add(1, 2) == 3\n"
+    else:
+        changed = "tests/calc_helpers.py"
+        (root / "tests" / "calc_helpers.py").write_text(helper.replace("a - b", "a + b"), encoding="utf-8")
+        uses = "def test_the_helper_adds():\n    from calc_helpers import make_add\n    assert make_add()(1, 2) == 3\n"
+    (root / "calc.py").write_text(FIXED, encoding="utf-8")
+    (root / "tests" / "test_calc.py").write_text(BASE_TESTS + "\n\n" + uses + '''
+
+def test_adding_two_numbers_gives_their_sum():
+    assert add(1, 2) == 3
+''', encoding="utf-8")
+    code = tool.main(["--against", "HEAD"], repo=str(root))
+    out, err = capsys.readouterr()
+    assert code == 1, out + err
+    lines = out.splitlines()
+    green = [line for line in lines if line.startswith("green ")]
+    red = [line for line in lines if line.startswith("red ")]
+    assert len(green) == 1 and green[0].endswith("[shared test files changed]"), out
+    assert len(red) == 1 and "shared" not in red[0], out
+    assert lines[-1].startswith("note: ") and changed in lines[-1], out
 
 
 def test_a_changed_test_is_selected_and_unchanged_or_deleted_tests_are_not(make_repo, tmp_path, capsys):

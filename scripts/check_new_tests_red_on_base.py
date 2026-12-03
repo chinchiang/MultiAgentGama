@@ -11,6 +11,8 @@ skipped。紅的附上失敗原因，看得出是不是因為錯的理由紅（�
 
 挑選的範圍：只看 `tests/` 底下的 `test_*.py`，其中最上層的 `test*` 函式，以及最上層 `Test*` 類別裡的 `test*`
 方法；「改了」是指函式本身的 AST 不同。只改 fixture、helper 或 `conftest.py` 時，用到它們的測試不會被選到。
+分支改了 `tests/` 底下 `test_*.py` 以外的檔案時，基準那一邊用的也是分支的那份檔案：綠的與 skipped 的結果後面加上
+`[shared test files changed]`，最後一行 `note:` 點名改了的檔案，提醒修正前會紅要用別的方式證明（#277）。
 
 一個檔案在基準上收集失敗時，其他檔案照樣跑完（`--continue-on-collection-errors`），那個檔案裡選到的測試列成紅的、帶
 著收集錯誤；有測試收集不到時，無法比對的訊息也點名每個收集失敗的檔案與錯誤的第一行。基準上的那一次 pytest 最多跑
@@ -41,7 +43,10 @@ keeps its tests green on both sides on purpose.
 
 What it selects: only `test_*.py` under `tests/`, and in them the top-level `test*` functions and the `test*` methods
 of top-level `Test*` classes; "changed" means the function's own AST differs. A change only to a fixture, a helper or
-`conftest.py` does not select the tests that use it.
+`conftest.py` does not select the tests that use it. When the branch changes a file under `tests/` other than
+`test_*.py`, the base run uses the branch's copy of it too: green and skipped results get
+`[shared test files changed]`, and a last `note:` line names the changed file, as a reminder to prove the fix
+red another way (#277).
 
 When a file fails to collect on the base, the other files still run (`--continue-on-collection-errors`) and the file's
 selected tests are red with the collection error; when a test is not collected, the could-not-compare message also
@@ -66,6 +71,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import os
 import shutil
 import signal
@@ -73,7 +79,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -184,6 +190,18 @@ def new_and_changed(repo: str, base: str) -> list[str]:
             if old.get(name) != dump:
                 selected.append(f"{rel}::{name}")
     return selected
+
+
+def shared_test_files(repo: str, base: str) -> list[str]:
+    """`tests/` 底下不是 `test_*.py`、和 base 不同的檔案（已提交、已暫存、未暫存、未追蹤與刪除的），例如
+    `conftest.py` 或 helper 模組。基準那一邊跑的是分支的整個 `tests/`，所以修正寫在這些檔案裡時，用到它們的新測試在
+    基準上必然是綠的。
+    The files under `tests/` other than `test_*.py` that differ from base (committed, staged, unstaged, untracked and
+    deleted ones), such as `conftest.py` or a helper module. The base run uses the branch's whole `tests/`, so when a
+    fix lives in these files, a new test relying on them is green on the base by construction."""
+    changed = _git(repo, "diff", "--name-only", "-z", base, "--", "tests").split("\0")
+    untracked = _git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--", "tests").split("\0")
+    return sorted({path for path in changed + untracked if path and not fnmatch.fnmatch(PurePosixPath(path).name, "test_*.py")})
 
 
 def _file_of(node_id: str) -> str:
@@ -442,6 +460,7 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
         if not node_ids:
             print("no new or changed tests under tests/")
             return 0
+        shared = shared_test_files(repo, base)
         # worktree add 會跑 post-checkout：hook 指到一個空目錄，開發者的 hook 失敗也不會讓比對失敗（#158）
         # worktree add runs post-checkout: hooks point at an empty directory, so a failing hook of the developer's
         # cannot fail the comparison (#158)
@@ -476,10 +495,21 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
         subprocess.run(["git", "worktree", "prune"], cwd=repo, capture_output=True)
         shutil.rmtree(scratch, ignore_errors=True)
     missing = [node_id for node_id in node_ids if results[node_id][0] == "not collected"]
+    # 分支改了 tests/ 底下的共用檔案時，綠的與 skipped 的可能是基準也用了分支那份檔案的結果，不是測試擋不住錯（#277）
+    # When the branch changes a shared file under tests/, a green or skipped result may come from the base using the
+    # branch's copy of it, not from a test that guards against nothing (#277)
+    marked = False
     for node_id in node_ids:
         status, detail = results[node_id]
         if status != "not collected":
-            print(f"{status:<6} {node_id}  {detail}".rstrip())
+            mark = shared and status in ("green", "skipped")
+            marked = marked or bool(mark)
+            print(f"{status:<6} {node_id}  {detail}".rstrip() + ("  [shared test files changed]" if mark else ""))
+    if marked:
+        more = f" (+{len(shared) - 1} more)" if len(shared) > 1 else ""
+        print(f"note: the branch changes {shared[0]}{more} under tests/, and the base run uses the branch's copy, so a "
+              "test marked [shared test files changed] may be green there by construction; prove it red another way, "
+              "such as a reversion with scripts/check_reversions.py")
     if hang_tail is not None:
         # 逾時：卡住的測試沒有結果，紅綠都不能算；附上 pytest 最後的輸出（faulthandler 點名卡住的測試）
         # Timed out: a stuck test has no result, neither red nor green; pytest's last output follows (faulthandler
