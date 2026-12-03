@@ -291,3 +291,16 @@ def test_a_symbol_truncated_in_the_review_prompt_is_an_evidence_gap(clean_live_r
     summary = clean_live_run({"app.py": f"def huge(value):\n{body}    return value\n\ndef small(a):\n    return a\n"})
     reason = assert_only_gap(summary, "truncated in the review prompt")
     assert reason.endswith(": app.py:huge"), reason
+
+
+@pytest.mark.parametrize("first, second", [
+    ("SQLi in search query", "SQL injection in search query"),
+    ("Missing null check on profile", "Missing None check on profile"),
+    ("IDOR on user profile endpoint", "BOLA on user profile endpoint"),
+])
+def test_synonym_defect_class_anchors_merge_without_false_split(first, second):
+    """不同模型以同義缺陷詞描述同一缺陷時應合併並記錄佐證（#295）。
+    Models phrasing the same defect with synonym defect-class anchors must merge with corroboration (#295)."""
+    merged = deduplicate_findings([_finding("A", "Claude", first), _finding("B", "DeepSeek", second)])
+    assert len(merged) == 1
+    assert merged[0].corroborating_models == ["deepseek"]
