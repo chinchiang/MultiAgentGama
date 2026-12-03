@@ -8,6 +8,9 @@
 
 針對當前 **Vibe Coding（自然語言提示驅動編程）** 容易產生「表面看似可行（Happy Path 通過），內部缺乏防禦邊界、存在 BOLA/IDOR 與未捕獲異常」的特點設計。
 
+> **30 秒快速上手**：`pip install vibeharness-mas && vibeharness --target ./src --mode mock`（完全離線試跑；實戰請設定供應商金鑰並改用 `--mode hybrid` 或 `--mode live`）。
+> **目錄**：[系統架構](#️-系統架構與流程-architecture-overview) · [核心特性](#-核心特性) · [安全設計依據](#-安全設計依據owasp-llm-top-10-2026mitre-atlas) · [目錄結構](#-目錄結構) · [快速開始](#️-快速開始)
+
 ---
 
 ## 🏛️ 系統架構與流程 (Architecture Overview)

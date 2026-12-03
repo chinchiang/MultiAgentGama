@@ -364,10 +364,15 @@ class ThreatScenarioBuilder:
         if server_is_live and self._reject_offending_hosts(threat.threat_id, cleaned_code, base_url or ""):
             return None
         if problem is not None:
+            heal_ctx = (
+                f"Threat {threat.threat_id}: {field(threat.title)}\n"
+                f"Target: {base_url if server_is_live else 'in-process'}"
+            )
             cleaned_code, problem = heal_invalid_test(
                 self.gateway, HEAL_SPEC, cleaned_code, problem,
                 subject=(f"威脅 [{threat.threat_id}]", f"threat [{threat.threat_id}]"),
                 language=language,
+                context=heal_ctx,
             )
             if server_is_live and self._reject_offending_hosts(threat.threat_id, cleaned_code, base_url or ""):
                 return None

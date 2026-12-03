@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `AISecurityStaticScanner` 支援 JS/TS 的確定性 AI 安全規則偵測（`VH-AI-005` 無上限 LLM 呼叫、`VH-AI-006` 模型輸出流入 `eval`/`Function`/`exec`/`execSync`/`spawnSync`/`.query`），並以詞法遮罩忽略註解內的 AI 套件匯入；`NodeDockerSandbox` 會在目標專案含有 `node_modules` 時唯讀掛載至 `/sandbox/node_modules`，讓 Docker 容器內 ESM 測試能解析裸套件名稱（#300）。
+- 新增 CLI 旗標 `--sandbox {local_subprocess,docker}`（覆蓋沙盒提供者）與 `--lang {bi,en,zh}`（透過 `i18n.set_output_language` 控制 `bi()` 輸出語言），並讓 `heal_invalid_test` 接收經 `Content.TARGET_CODE` 不可信通道包裹的目標上下文與匯入指引（#301）。
+- 新增三個貼近實戰的範例（`examples/ai_assistant_sample.py`、`examples/js_order_service.mjs`、`examples/http_api_sample.py`），並在 `README.md`／`README.en.md` 頂部補上 30 秒快速上手指令與目錄導覽（#302）。
+
 ### 變更
 
 - 新增「強化建議」（GLOSSARY：Hardening recommendation；`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`；#229、#230）：黑箱測試以自己的斷言失敗、本來會算資安突破時，改由白箱驗證者（排除寫出那支測試的模型）投 `defect`、`hardening` 或 `unsure`；過半數投 `hardening` 才記為強化建議，不算資安突破，但判定結果至少是 `NEEDS_FIXES`，絕不會因此成為 `READY_TO_SHIP`。威脅的 STRIDE 分類是權限提升或資訊外洩，或 `owasp_mapping` 含 `injection`、`access control`、`authorization`、`BOLA`、`BFLA`、`BOPLA`（不分大小寫）時，不送去分類，直接維持資安突破（底線，#231）。有 `--baseline` 時，強化建議和資安突破一樣分成新的與已知問題，兩者共用同一個發現身分（`breach_key`）：基準裡的資安突破這次被降級成強化建議，或反過來，都是已知問題，不計入判定（#232）。Markdown 報告有自己的「強化建議（不是資安突破）」段落，列出每一個強化建議的測試、威脅、失敗訊息與每一票的理由；黑箱結果表把它標成「強化建議」，摘要表多一列（`--baseline` 時分出新的與已知的）；SARIF 以新規則 `vibeharness/blackbox-hardening`、`level: warning` 回報它，指紋與資安突破相同，衍生自模擬威脅的計入 `simulated_hardening_recommendations_omitted`；console 第 5 階段印出它的數量（#233）。`--estimate` 為每位分類的驗證者列一列情境呼叫，依兩個新假設 `failed_share`（0.3）與 `off_floor_share`（0.5）推出底線以外的失敗數，每次呼叫 15 支（#234）。**結束碼會變**：新的資安突破全都被分類為強化建議的執行，原本是 `BLOCKED_CRITICAL_RISK`（exit 2），現在是 `NEEDS_FIXES`（exit 1）；分類呼叫計入 `max_model_calls`。summary 新增 `blackbox_hardening_recommendations`，`--summary-json` 新增 `hardening_recommendations` 與 `new_hardening_recommendations`（summary 對應 `new_blackbox_hardening_recommendations`，#233），每個黑箱結果多了 `is_hardening_recommendation` 與 `hardening_votes`。

@@ -219,19 +219,25 @@ class WhiteboxTestGenerator:
         reply = ask(self.gateway, TESTS_CALL, AGENT_ID, system=(system_prompt, ""), prompt=prompt,
                     context=(idx, finding, target_file, language))
 
+        heal_ctx = (
+            f"Finding {finding.finding_id}: {prompt_text(finding.title, finding.is_simulated)}\n"
+            f"Symbol: {finding.symbol_name or 'N/A'}\n"
+            f"{import_instructions(target_file, root, finding.symbol_name)}"
+        )
         tests: List[GeneratedTest] = []
         has_valid_test = False
         for draft in reply.items:
             # 自我修復驗證迴圈；仍然無效的程式碼會保留，以便回報為 ERROR ／ Self-healing loop; invalid code is kept as ERROR
             validated_code, problem = self._validate_and_heal(
-                draft.code, (f"發現 {finding.finding_id}", f"finding {finding.finding_id}"), language
+                draft.code, (f"發現 {finding.finding_id}", f"finding {finding.finding_id}"), language, context=heal_ctx
             )
             has_valid_test = has_valid_test or problem is None
             tests.append(draft.model_copy(update={"code": validated_code}))
         return tests, has_valid_test
 
     def _validate_and_heal(
-        self, code: str, subject: Union[str, Tuple[str, str]], language: str = "python"
+        self, code: str, subject: Union[str, Tuple[str, str]], language: str = "python",
+        context: Optional[str] = None,
     ) -> Tuple[str, Optional[str]]:
         """剝除圍欄並依語言驗證測試程式碼；失敗時請模型修復。
         回傳 `(cleaned_code, problem)`（有效時 `problem` 為 `None`）；無法修復的程式碼原樣保留，
@@ -243,7 +249,8 @@ class WhiteboxTestGenerator:
         if problem is None:
             return code_to_check, None
         pair = (subject, subject) if isinstance(subject, str) else subject
-        return heal_invalid_test(self.gateway, HEAL_SPEC, code_to_check, problem, subject=pair, language=language)
+        return heal_invalid_test(self.gateway, HEAL_SPEC, code_to_check, problem, subject=pair, language=language,
+                                 context=context)
 
     @staticmethod
     def _code_context(finding: ReviewFinding, symbols: List[CodeSymbol], root: str, default_file: str) -> List[Part]:

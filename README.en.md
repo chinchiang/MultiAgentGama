@@ -8,6 +8,9 @@
 
 Designed for the failure modes of today's **Vibe Coding (natural-language-prompt-driven programming)**: code that looks fine on the surface (the happy path passes) but lacks defensive boundaries and ships BOLA/IDOR holes and uncaught exceptions.
 
+> **30-second Quick Start**: `pip install vibeharness-mas && vibeharness --target ./src --mode mock` (completely offline dry run; set provider API keys and switch to `--mode hybrid` or `--mode live` for real runs).
+> **Contents**: [Architecture](#️-architecture--pipeline-overview) · [Core Features](#-core-features) · [Security Design](#-security-design-basis-owasp-llm-top-10-2026--mitre-atlas) · [Directory Structure](#-directory-structure) · [Quick Start](#️-quick-start)
+
 ---
 
 ## 🏛️ Architecture & Pipeline Overview

@@ -381,6 +381,20 @@ def _build_parser(inspection: bool = False) -> argparse.ArgumentParser:
              "Override global.mutation_max_mutants: the most mutants mutation testing creates (one sandbox batch each)"
     )
     parser.add_argument(
+        "--sandbox",
+        choices=["local_subprocess", "docker"],
+        default=None,
+        help="覆蓋 global.sandbox_provider：選擇測試執行的沙盒（local_subprocess 或 docker）／ "
+             "Override global.sandbox_provider: select the test execution sandbox (local_subprocess or docker)"
+    )
+    parser.add_argument(
+        "--lang",
+        choices=["bi", "en", "zh"],
+        default="bi",
+        help="固定輸出文字的語言：bi（中／英雙語，預設）、en（純英文）或 zh（純中文）／ "
+             "Language for fixed output strings: bi (bilingual, default), en (English only), or zh (Chinese only)"
+    )
+    parser.add_argument(
         "--include",
         action="append",
         metavar="GLOB",
@@ -523,6 +537,8 @@ def _summary_json(summary: Any, execution_mode: str, sandbox_provider: Optional[
 
 
 def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    from vibeharness.core.i18n import set_output_language
+    set_output_language(args.lang)
     setup_logging(args.verbose)
     # 設定檔路徑、來源說明與 Origin 政策由 resolve_config 一次決定
     # Path, source description, and Origin policy come from resolve_config
@@ -567,6 +583,7 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             include=None if args.include is None else tuple(args.include),
             exclude=None if args.exclude is None else tuple(args.exclude),
             changed_since=args.changed_since or None, cache_dir=args.cache_dir or None, cache_only=bool(args.cache_only),
+            sandbox_provider=args.sandbox,
         ))
     except ConfigError as e:
         print(f"{bi('錯誤', 'Error')}: {bi('harness 設定問題', 'harness configuration problem')}: {e}", file=sys.stderr)

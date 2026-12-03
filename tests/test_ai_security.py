@@ -844,3 +844,38 @@ def test_trust_remote_code_false_is_not_a_hit(tmp_path):
     _, hits = _scan(tmp_path, "from transformers import AutoModel\n\ndef load():\n"
                               "    return AutoModel.from_pretrained('acme/m', revision='abc', **{'trust_remote_code': False})\n")
     assert hits == []
+
+
+def test_js_ai_rules_detect_uncapped_call_and_unsafe_sink(tmp_path):
+    """JS/TS 確定性掃描器偵測無上限 LLM 呼叫（VH-AI-005）與模型輸出直入執行匯流排（VH-AI-006）（#300）。
+    The JS/TS deterministic scanner detects uncapped LLM calls (VH-AI-005) and model output passed to execution sinks
+    (VH-AI-006) (#300)."""
+    js = tmp_path / "ai.mjs"
+    js.write_text(
+        'import OpenAI from "openai";\n'
+        "export async function run(client, prompt) {\n"
+        '  const resp = await client.chat.completions.create({ model: "gpt-4o", messages: [{ role: "user", content: prompt }] });\n'
+        "  return eval(resp.choices[0].message.content);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    result = AISecurityStaticScanner().scan([str(js)], [])
+    rule_ids = {f.rule_id for f in result.findings}
+    assert "VH-AI-005" in rule_ids
+    assert "VH-AI-006" in rule_ids
+    assert result.ai_components == ("openai",)
+
+
+def test_js_ai_import_in_comment_is_ignored(tmp_path):
+    """註解中的 JS AI 套件匯入不應觸發 ai_components 偵測（#300）。
+    Commented-out JS AI package imports must not trigger ai_components detection (#300)."""
+    js = tmp_path / "plain.mjs"
+    js.write_text(
+        '// import OpenAI from "openai";\n'
+        '/* require("@anthropic-ai/sdk") */\n'
+        "export const add = (a, b) => a + b;\n",
+        encoding="utf-8",
+    )
+    result = AISecurityStaticScanner().scan([str(js)], [])
+    assert result.ai_components == ()
+    assert result.findings == ()

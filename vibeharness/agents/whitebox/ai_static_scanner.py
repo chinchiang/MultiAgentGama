@@ -667,7 +667,9 @@ class AISecurityStaticScanner:
                 findings.extend(found)
                 components |= file_components
             else:
-                components |= set(_AI_JS_PACKAGE_RE.findall(text))
+                found, file_components = self._scan_js(path, text)
+                findings.extend(found)
+                components |= file_components
         self.ai_components = sorted(components)
         self.capped_hits = []
         return self._dedupe(findings, self.capped_hits)
@@ -761,6 +763,85 @@ class AISecurityStaticScanner:
         out += [self._finding("VH-AI-008", path, line, desc, severity=sev) for line, sev, desc in find_invisible(text)]
         out += [self._finding("VH-AI-009", path, line, phrase) for line, phrase in find_injection_markers(text)]
         return out
+
+    @staticmethod
+    def _js_without_comments(text: str) -> str:
+        """移除 JS/TS 單行與多行註解（保留字串字面值與換行，行號不變；#300）。
+        Strips JS/TS line and block comments while keeping string literals and line numbers intact (#300)."""
+        from vibeharness.core.js_lex import mask_js_source
+
+        masked = mask_js_source(text)
+        out: List[str] = []
+        i, n = 0, len(text)
+        while i < n:
+            ch = masked[i]
+            if ch in ("'", '"', "`"):
+                # 保留原始字串內容，避免遮蔽掉 import 套件名稱 ／ Keep original string contents for import matching
+                quote = ch
+                out.append(text[i])
+                i += 1
+                while i < n:
+                    c = text[i]
+                    out.append(c)
+                    if c == "\\" and i + 1 < n:
+                        i += 1
+                        out.append(text[i])
+                    elif c == quote:
+                        i += 1
+                        break
+                    i += 1
+                continue
+            out.append("\n" if text[i] == "\n" else (" " if masked[i] == " " and text[i] != " " else text[i]))
+            i += 1
+        return "".join(out)
+
+    def _scan_js(self, path: str, text: str) -> Tuple[List[StaticFinding], Set[str]]:
+        """對 JS/TS 檔案偵測 AI 套件（忽略註解）並執行 VH-AI-005（未設輸出上限）與 VH-AI-006（輸出流入執行／SQL 匯點）（#300）。
+        Detects AI SDK imports in JS/TS files (ignoring comments) and runs VH-AI-005 (uncapped LLM calls) and
+        VH-AI-006 (model output reaching eval / exec / SQL sinks) (#300)."""
+        from vibeharness.core.js_lex import mask_js_source, match_delim
+
+        clean = self._js_without_comments(text)
+        components = set(_AI_JS_PACKAGE_RE.findall(clean))
+        if not components:
+            return [], set()
+
+        findings: List[StaticFinding] = []
+        masked = mask_js_source(text)
+        call_re = re.compile(
+            r"\b(?:completions\.create|messages\.create|generateContent|generateText|streamText|responses\.create)\s*\("
+        )
+        cap_re = re.compile(
+            r"\b(?:max_tokens|maxTokens|max_output_tokens|maxOutputTokens|max_completion_tokens|maxCompletionTokens)"
+            r"\s*:\s*(?!null\b|undefined\b)"
+        )
+        for m in call_re.finditer(masked):
+            open_idx = m.end() - 1
+            close_idx = match_delim(masked, open_idx, "(", ")")
+            if close_idx is None:
+                continue
+            args_text = clean[open_idx + 1:close_idx]
+            if "..." in args_text or cap_re.search(args_text):
+                continue
+            line_no = text.count("\n", 0, m.start()) + 1
+            evidence = clean[m.start():min(close_idx + 1, m.start() + 120)].replace("\n", " ")
+            findings.append(self._finding("VH-AI-005", path, line_no, evidence))
+
+        taint_assign_re = re.compile(
+            r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?[^\n;]*"
+            r"(?:completions\.create|messages\.create|generateContent|generateText|responses\.create)\b"
+        )
+        tainted = {m.group(1) for m in taint_assign_re.finditer(masked)}
+        if tainted:
+            names = "|".join(re.escape(t) for t in sorted(tainted))
+            sink_re = re.compile(
+                rf"\b(?:eval|Function|exec|execSync|spawnSync)\s*\([^)]*\b(?:{names})\b"
+                rf"|\.query\s*\([^)]*\b(?:{names})\b"
+            )
+            for m in sink_re.finditer(clean):
+                line_no = text.count("\n", 0, m.start()) + 1
+                findings.append(self._finding("VH-AI-006", path, line_no, m.group(0)[:120].replace("\n", " ")))
+        return findings, components
 
     def _scan_python(self, path: str, text: str):
         try:

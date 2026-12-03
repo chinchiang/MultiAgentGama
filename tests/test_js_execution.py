@@ -932,3 +932,21 @@ def test_js_cause_class_names_may_contain_digits():
     case = _case("bad frame", "Error [ERR_TEST_FAILURE]: bad frame\n  cause: HTTP2Error: bad frame\n      at handler (file:///app/svc.mjs:1:1)")
     result = attribute(_js_test("WB", "x"), "WB", [case])
     assert result.status == TestStatus.FAILED and result.failure_reason == "HTTP2Error: bad frame"
+
+
+def test_node_docker_sandbox_mounts_node_modules_read_only(tmp_path):
+    """目標專案存在 `node_modules` 時，`NodeDockerSandbox` 應唯讀掛載至 `/sandbox/node_modules`（#300）。
+    When the target project has `node_modules`, `NodeDockerSandbox` mounts it read-only at `/sandbox/node_modules`
+    (#300)."""
+    from vibeharness.core.sandbox import NodeDockerSandbox
+
+    target = tmp_path / "proj"
+    (target / "node_modules" / "pkg").mkdir(parents=True)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    sandbox = NodeDockerSandbox(image="node:22-slim")
+    cmd, _, _ = sandbox._build_command(
+        str(run_dir), ["test_vh_000.mjs"], str(target), False, None, None, 30
+    )
+    mounts = [cmd[i + 1] for i, token in enumerate(cmd) if token == "--mount"]
+    assert any("target=/sandbox/node_modules,readonly" in m for m in mounts)
