@@ -158,8 +158,12 @@ def run_scenarios(repo, out, work, names: Optional[list[str]] = None) -> None:
     the working directory both sides share. Raises ScenarioCrashed when a step crashes or a declared output is not
     written (the output written so far stays in out)."""
     repo = os.path.abspath(repo)
+    # work 根目錄會成為 git 的 GIT_CEILING_DIRECTORIES，而 git 默默忽略相對路徑的上限：先轉成絕對路徑
+    # The work root becomes git's GIT_CEILING_DIRECTORIES, and git silently ignores a relative ceiling: make it
+    # absolute first
+    work = Path(os.path.abspath(work))
     for name in names or list(SCENARIOS):
-        _run(repo, name, SCENARIOS[name], Path(out) / name, Path(work) / name, Path(work))
+        _run(repo, name, SCENARIOS[name], Path(out) / name, work / name, work)
 
 
 def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path, home: Path) -> None:

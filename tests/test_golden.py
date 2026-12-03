@@ -197,6 +197,29 @@ def test_a_real_git_repository_above_the_work_directory_does_not_reach_the_repor
     assert (run["target_git_commit"], run["target_git_dirty"]) == (None, None), (head, run)
 
 
+def test_a_relative_work_directory_still_stops_git_at_the_work_root(git_repo, tmp_path, monkeypatch):
+    """work 以相對路徑傳進 run_scenarios 時，git 的上限照樣有效：git 會默默忽略相對路徑的
+    GIT_CEILING_DIRECTORIES，所以 run_scenarios 先把 work 轉成絕對路徑。少了它，上層真正的版本庫又會進到報告的
+    target_git_commit 與 target_git_dirty。
+    A work directory passed to run_scenarios as a relative path still gets git's ceiling: git silently ignores a
+    relative GIT_CEILING_DIRECTORIES entry, so run_scenarios makes work absolute first. Without it, a real
+    repository above work reaches the report's target_git_commit and target_git_dirty again."""
+    # 子行程繼承 os.environ：外洩的 `GIT_DIR` 會讓 git 不必往上找就用那個版本庫，先清掉
+    # The child process inherits os.environ: a leaked `GIT_DIR` makes git use that repository without searching,
+    # so clear it first
+    for key in [k for k in os.environ if k.upper().startswith("GIT_")]:
+        monkeypatch.delenv(key, raising=False)
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    (outer / "seed.txt").write_text("seed\n", encoding="utf-8")
+    head = git_repo(outer)("rev-parse", "HEAD").stdout.strip()
+    assert head, "premise: the repository above work has a commit"
+    monkeypatch.chdir(outer)
+    run_scenarios(REPO_ROOT, tmp_path / "out", "work", names=["mock_json"])
+    run = json.loads((tmp_path / "out" / "mock_json" / "report.json").read_text(encoding="utf-8"))["summary"]["run"]
+    assert (run["target_git_commit"], run["target_git_dirty"]) == (None, None), (head, run)
+
+
 def test_the_live_markdown_scenario_writes_a_real_audit_report(tmp_path):
     """live_md 用同一個目標與假 litellm 寫出 Markdown 報告：每一次呼叫都是真實模式、沒有模擬的段落，結論和 live_json 一樣。
     抓得到情境沒註冊、參數錯誤或 md 報告沒寫出來；決定性已由上面的冒煙測試涵蓋，這裡只跑一次。
