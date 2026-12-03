@@ -193,15 +193,20 @@ def new_and_changed(repo: str, base: str) -> list[str]:
 
 
 def shared_test_files(repo: str, base: str) -> list[str]:
-    """`tests/` 底下不是 `test_*.py`、和 base 不同的檔案（已提交、已暫存、未暫存、未追蹤與刪除的），例如
-    `conftest.py` 或 helper 模組。基準那一邊跑的是分支的整個 `tests/`，所以修正寫在這些檔案裡時，用到它們的新測試在
-    基準上必然是綠的。
+    """`tests/` 底下不是 `test_*.py`、和 base 不同的檔案（已提交、已暫存、未暫存、未追蹤與刪除的；改名的兩個名字都算），
+    例如 `conftest.py` 或 helper 模組。基準那一邊跑的是分支的整個 `tests/`，所以修正寫在這些檔案裡時，用到它們的新測試
+    在基準上必然是綠的。已知限制：git 忽略的檔案也會被複製到基準，但不在這份清單裡。
     The files under `tests/` other than `test_*.py` that differ from base (committed, staged, unstaged, untracked and
-    deleted ones), such as `conftest.py` or a helper module. The base run uses the branch's whole `tests/`, so when a
-    fix lives in these files, a new test relying on them is green on the base by construction."""
-    changed = _git(repo, "diff", "--name-only", "-z", base, "--", "tests").split("\0")
+    deleted ones; both names of a rename), such as `conftest.py` or a helper module. The base run uses the branch's
+    whole `tests/`, so when a fix lives in these files, a new test relying on them is green on the base by
+    construction. Known limit: files git ignores are copied to the base too but are not in this list."""
+    # --no-renames：git 預設的改名偵測只列新名字，helper 改名成 test_*.py 時舊名字就不見了
+    # --no-renames: git's default rename detection lists only the new name, so a helper renamed to a test_*.py would
+    # lose its old one
+    changed = _git(repo, "diff", "--name-only", "--no-renames", "-z", base, "--", "tests").split("\0")
     untracked = _git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--", "tests").split("\0")
-    return sorted({path for path in changed + untracked if path and not fnmatch.fnmatch(PurePosixPath(path).name, "test_*.py")})
+    return sorted({path for path in changed + untracked
+                   if path and not fnmatch.fnmatchcase(PurePosixPath(path).name, "test_*.py")})
 
 
 def _file_of(node_id: str) -> str:
@@ -502,8 +507,8 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
     for node_id in node_ids:
         status, detail = results[node_id]
         if status != "not collected":
-            mark = shared and status in ("green", "skipped")
-            marked = marked or bool(mark)
+            mark = bool(shared) and status in ("green", "skipped")
+            marked = marked or mark
             print(f"{status:<6} {node_id}  {detail}".rstrip() + ("  [shared test files changed]" if mark else ""))
     if marked:
         more = f" (+{len(shared) - 1} more)" if len(shared) > 1 else ""
