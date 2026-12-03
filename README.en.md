@@ -229,6 +229,7 @@ MultiAgentGama/
 │   │   ├── tally.py                 # Evidence tally: what decides a run's Verdict, counted once by kind, each split into all, new and Known problems; the only caller of the baseline comparison
 │   │   ├── threat_symbols.py        # Which symbols a threat's text names: the one matching rule for the attack script's code and a Breach's SARIF location
 │   │   ├── transport.py             # The ModelTransport model-call seam; the default LiteLLMTransport is the only place that imports litellm
+│   │   ├── untrusted_io.py          # Safe read primitives for untrusted files (read_untrusted_bytes / read_untrusted_file / MAX_REPORT_BYTES)
 │   │   ├── verdict.py               # The four verdicts and their exit codes (no third-party imports)
 │   │   └── votes.py                 # The voting machinery the white-box verifier and the Hardening classifier share: index parsing, usable votes, the answer's shape, vote mapping and the call declaration
 │   ├── agents/

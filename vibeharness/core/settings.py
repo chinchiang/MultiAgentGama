@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, List, Literal, Mapping, NoReturn, Optional, Sequence, Tuple
 
 from vibeharness.core.i18n import bi
-from vibeharness.core.jscoverage import read_untrusted_bytes
+from vibeharness.core.untrusted_io import read_untrusted_bytes
 
 DEFAULT_CONFIG_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "agents_config.yaml"
