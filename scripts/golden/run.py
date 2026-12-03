@@ -159,13 +159,15 @@ def run_scenarios(repo, out, work, names: Optional[list[str]] = None) -> None:
     written (the output written so far stays in out)."""
     repo = os.path.abspath(repo)
     for name in names or list(SCENARIOS):
-        _run(repo, name, SCENARIOS[name], Path(out) / name, Path(work) / name)
+        _run(repo, name, SCENARIOS[name], Path(out) / name, Path(work) / name, Path(work))
 
 
-def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path) -> None:
-    """在全新的 work 裡寫出目標與設定、依序跑每一步，把輸出收進 out（第 N 步的主控台輸出是 stepN.*）。
+def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path, home: Path) -> None:
+    """在全新的 work 裡寫出目標與設定、依序跑每一步，把輸出收進 out（第 N 步的主控台輸出是 stepN.*）；子行程以 home
+    （兩邊共用的 work 根目錄）當家目錄。
     Writes the target and the config into a fresh work, runs each step in order and collects the output into out
-    (step N's console output is stepN.*)."""
+    (step N's console output is stepN.*); the child process has home (the work root both sides share) as its home
+    directory."""
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     out.mkdir(parents=True, exist_ok=True)
@@ -179,6 +181,12 @@ def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path) -> Non
         _override(work / "vibeharness.yaml", scenario.config)
     target = next(iter(scenario.target)) if len(scenario.target) == 1 else "."
     env = {**os.environ, **_ENV, **(_FAKE_KEYS if scenario.fake else {})}
+    # 子行程的家目錄是兩邊共用的 work 根目錄：SARIF 往上找版本庫到家目錄就停，所以上層目錄的 .git（例如 Codex 的
+    # sandbox 短暫建出的 /tmp/.git）不會只讓其中一邊的 uri 變長。POSIX 讀 HOME、Windows 讀 USERPROFILE，兩個都設
+    # The child's home is the work root both sides share: the SARIF search for a repository stops at the home
+    # directory, so a .git above it (such as the /tmp/.git Codex's sandbox briefly creates) cannot lengthen one
+    # side's uris. POSIX reads HOME and Windows USERPROFILE, so both are set
+    env["HOME"] = env["USERPROFILE"] = str(home)
     for var in scenario.unset_env:
         env.pop(var, None)
     for number, args in enumerate(scenario.steps, 1):
