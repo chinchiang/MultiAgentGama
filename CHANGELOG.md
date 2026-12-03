@@ -25,6 +25,12 @@
 
 ### 修正
 
+- Live HTTP 模式的非目標主機靜態檢查（`ThreatScenarioBuilder._hosts_outside_base_url`）改從 Python AST 排除請求 payload（`json=`、`data=`、`params=`、`body=`、`headers=`、`cookies=`、`files=`）、序列化呼叫與斷言內的 URL，讓合法的 SSRF 攻擊測試不再被誤拒（無法解析時仍退回原始字串比對，維持 fail-closed），並修正 URL 正則多餘的 `)`（#287）。
+- JS/TS 結果歸因（`vibeharness/runners/attribution.py`）不再將目標程式碼執行期拋出的 `SyntaxError`（例如未捕獲的 `JSON.parse` 例外）無條件誤判為 harness `ERROR`：僅在沒有指向目標程式碼的 V8 堆疊框架（測試檔或載入階段語法錯誤）時才歸為 `ERROR`（#288）。
+- 確定性 AI 安全掃描（`vibeharness/agents/whitebox/ai_static_scanner.py`）：`VH-AI-006` 納入 `lambda` 運算式與 `class` 主體的污點分析；`VH-AI-005` 不再把 `max_tokens=None`（或 `config`/`generation_config` 中的 `None` 上限）視為有效輸出上限（#289）。
+- 沙盒資源上限（`vibeharness/core/sandbox.py`）：`DockerSandbox` 與 `NodeDockerSandbox` 補上 `--memory-swap`（與 `--memory` 相同，避免啟用 swap 的主機容許 2 倍記憶體）；`NodeSubprocessSandbox._limits` 改繼承 `LocalSubprocessSandbox._limits` 並僅移除 `memory_bytes`（`RLIMIT_AS`），恢復 `RLIMIT_NPROC` 防護（#290）。
+- 不可信沙盒報告解析（`vibeharness/core/jscoverage.py`、`vibeharness/runners/attribution.py`）：`parse_lcov` 過濾非有限浮點數（`inf`/`nan`）避免未捕獲的 `OverflowError`，`parse_junit` 將 `NaN`/`inf`/負數的測試耗時退回 `0.0`（#291）。
+- GitHub Action 啟動器（`vibeharness/action_runner.py`、`action.yml`）：`ACTION_OWNED_FLAGS` 補齊所有在 `action.yml` 有專屬 input 的 CLI 旗標（`--target`、`--mode`、`--max-model-calls`、`--max-files`、`--changed-since`、`--baseline`、`--output`、`--format`、`--sarif`、`--mutation`/`--no-mutation`），防止 `extra-args` 靜默蓋掉 Action inputs（#292）。
 - CommonJS 匯入指引（`vibeharness/core/codecontext.py`）與黑箱攻擊提示詞（`vibeharness/agents/blackbox/scenario_builder.py`）不再推薦會被 `codecheck.py` 拒絕的 `createRequire`／`node:module`，改只指引可通過靜態閘門的預設匯入寫法（`import target from "<url>"`）（#281）。
 - 設定驗證 `positive_int`（`vibeharness/core/settings.py`）改先拒絕布林值與非整數，再將整數 `0` 視為未設定：避免 Python 的 `False == 0` 與 `0.0 == 0` 讓 `sandbox_memory_mb: false` 或 `max_model_calls: false` 靜默解除上限（#282）。
 - 重新詢問無法使用的模型輸出時若耗盡 `max_model_calls`（`vibeharness/core/llm_gateway.py`），現在會明確登記 `BUDGET_EXHAUSTED_REASON`（讓品質閘門產生 `GapCode.BUDGET_EXHAUSTED`），且在 `live` 模式下與首次呼叫耗盡預算一致地拋出 `LLMGatewayError`（#283）。
