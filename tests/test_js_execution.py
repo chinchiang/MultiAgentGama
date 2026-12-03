@@ -207,7 +207,8 @@ def test_import_instructions_for_esm_cjs_and_typescript(tmp_path):
     cjs = tmp_path / "svc.js"
     cjs.write_text("const x = require('x');\nmodule.exports = { handler };\n", encoding="utf-8")
     text = import_instructions(str(cjs), str(tmp_path), "handler.run")
-    assert "Module system: CommonJS" in text and "createRequire" in text and "const { handler } = target" in text
+    assert "Module system: CommonJS" in text and "const { handler } = target" in text
+    assert "createRequire" not in text and "node:module" not in text
 
     unknown = tmp_path / "plain.js"
     unknown.write_text("function f() {}\n", encoding="utf-8")
@@ -932,3 +933,35 @@ def test_js_cause_class_names_may_contain_digits():
     case = _case("bad frame", "Error [ERR_TEST_FAILURE]: bad frame\n  cause: HTTP2Error: bad frame\n      at handler (file:///app/svc.mjs:1:1)")
     result = attribute(_js_test("WB", "x"), "WB", [case])
     assert result.status == TestStatus.FAILED and result.failure_reason == "HTTP2Error: bad frame"
+
+
+def test_cjs_import_instructions_and_scenario_prompt_pass_codecheck(tmp_path, scripted):
+    """CommonJS 的匯入指引與黑箱攻擊提示詞不能推薦 `codecheck` 會拒絕的 `createRequire`／`node:module`（#281）。
+    The CommonJS import instructions and black-box scenario prompt must not recommend `createRequire` / `node:module`,
+    which `codecheck` refuses (#281)."""
+    import re as _re
+    from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
+    from vibeharness.core.llm_gateway import LLMGateway
+    from vibeharness.core.models import CodeSymbol, STRIDECategory, ThreatItem
+
+    cjs = tmp_path / "svc.js"
+    cjs.write_text("const x = require('x');\nmodule.exports = { handler };\n", encoding="utf-8")
+    text = import_instructions(str(cjs), str(tmp_path), "handler")
+    snippets = _re.findall(r"`([^`]+)`", text)
+    assert snippets, text
+    for snippet in snippets:
+        sample = f'import {{ test }} from "node:test";\nimport assert from "node:assert/strict";\n{snippet}\ntest("ok", () => {{ assert.ok(handler); }});\n'
+        assert check_js_test_code(sample) == (True, None), f"snippet rejected by codecheck: {snippet}"
+
+    transport = scripted({"blackbox_test_synthesizer": {"code": ""}})
+    gw = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    threat = ThreatItem(threat_id="T1", title="Bypass", stride_category=STRIDECategory.SPOOFING,
+                        description="d", asset_at_risk="a", trust_boundary_crossed="b",
+                        attack_vector="handler", attack_scenario="call handler",
+                        test_verification_goal="g", severity="HIGH")
+    sym = CodeSymbol(name="handler", symbol_type="function", file_path=str(cjs), line_start=1, line_end=2,
+                     signature="function handler()", source_code="function handler() {}", language="javascript")
+    ThreatScenarioBuilder(gw).build_test_cases_from_threats([threat], symbols=[sym], root_dir=str(tmp_path))
+    assert transport.requests
+    sys_prompt = transport.requests[0].messages[0]["content"]
+    assert "createRequire" not in sys_prompt and "node:module" not in sys_prompt

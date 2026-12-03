@@ -293,7 +293,7 @@ class ThreatScenarioBuilder:
             if not server_is_live:
                 mode_rules = (
                     "No server is running: import the target module in-process through the file:// URL given below "
-                    "(ESM `import`, or the default-import / createRequire form for CommonJS) and call its "
+                    "(ESM `import`, or the default-import form for CommonJS) and call its "
                     "functions/handlers directly with attacker-controlled arguments. Do not start servers or use the network.\n"
                 )
 
