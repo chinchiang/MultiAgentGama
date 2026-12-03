@@ -51,8 +51,9 @@ class Baseline(BaseModel):
     static: Dict[str, int] = Field(default_factory=dict)
     findings: Dict[str, int] = Field(default_factory=dict)
     breaches: Dict[str, int] = Field(default_factory=dict)
+    hardening: Dict[str, int] = Field(default_factory=dict)
 
-    @field_validator("static", "findings", "breaches", mode="before")
+    @field_validator("static", "findings", "breaches", "hardening", mode="before")
     @classmethod
     def _counts(cls, value: Any) -> Any:
         if isinstance(value, (set, frozenset, list, tuple)):
@@ -61,7 +62,8 @@ class Baseline(BaseModel):
 
     @property
     def size(self) -> int:
-        return sum(self.static.values()) + sum(self.findings.values()) + sum(self.breaches.values())
+        return (sum(self.static.values()) + sum(self.findings.values())
+                + sum(self.breaches.values()) + sum(self.hardening.values()))
 
     @staticmethod
     def add(counts: Dict[str, int], key: str) -> None:
@@ -139,12 +141,15 @@ def _keys_from_report(payload: Dict[str, Any]) -> Baseline:
         if model_simulated and "is_simulated" not in item:
             threat.is_simulated = True
         threats[threat.threat_id] = threat
-    # 強化建議與資安突破共用同一個發現身分（#232），所以兩種都記進 breaches：基準裡的資安突破這次被降級，或反過來，
-    # 都是已知問題
-    # Hardening recommendations share the Breach's Finding identity (#232), so both are recorded in breaches: a
-    # baseline Breach that comes back demoted, or the reverse, is a Known problem
+    # 資安突破與強化建議分開計數（#285）：基準裡的資安突破可抵扣未來的資安突破或降級後的強化建議，
+    # 但基準裡的強化建議只能抵扣強化建議，絕不能壓下惡化成資安突破的新問題
+    # Breaches and Hardening recommendations are counted separately (#285): a Baseline Breach may offset a future
+    # Breach or downgraded Hardening recommendation, but a Baseline Hardening entry only offsets Hardening and never
+    # suppresses an escalated Breach
     for item in _dicts(payload.get("blackbox_test_results")):
-        if not (item.get("is_security_exploit_confirmed") or item.get("is_hardening_recommendation")):
+        is_breach = bool(item.get("is_security_exploit_confirmed"))
+        is_hardening = bool(item.get("is_hardening_recommendation"))
+        if not (is_breach or is_hardening):
             continue
         key = item.get("fingerprint")
         if not isinstance(key, str):
@@ -153,7 +158,7 @@ def _keys_from_report(payload: Dict[str, Any]) -> Baseline:
             except Exception:
                 continue
             key = breach_key(result, threats.get(result.source_ref or ""))
-        Baseline.add(baseline.breaches, key)
+        Baseline.add(baseline.breaches if is_breach else baseline.hardening, key)
     return baseline
 
 

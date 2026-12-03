@@ -77,13 +77,13 @@ def test_a_majority_of_defect_votes_keeps_the_breach(clean_live_run):
 
 
 def test_hardening_short_of_a_strict_majority_keeps_the_breach(clean_live_run):
-    """三位被問到的驗證者投 hardening、defect、unsure（一票 hardening 不過半），以及多數投 unsure：都維持資安突破。
-    Three verifiers asked vote hardening, defect and unsure (one hardening vote is no strict majority), and a
+    """兩位被問到的驗證者投 hardening、defect（一票 hardening 不過半），以及多數投 unsure：都維持資安突破。
+    Two verifiers asked vote hardening and defect (one hardening vote is no strict majority), and a
     majority of unsure: both keep the Breach."""
-    split = {"claude": "hardening", "glm": "defect", "gemini": "unsure"}
+    split = {"glm": "hardening", "gemini": "defect"}
     for votes in (lambda alias, test_id: split[alias], lambda alias, test_id: "unsure"):
         summary = clean_live_run(responder=_responder(votes))
-        assert _classified(summary) == ["claude", "gemini", "glm"]
+        assert _classified(summary) == ["gemini", "glm"]
         assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
         assert summary.blackbox_hardening_recommendations == 0
 
@@ -100,11 +100,12 @@ def test_a_hardening_recommendation_beside_a_new_breach_still_blocks(clean_live_
 
 
 def test_the_attack_synthesizers_model_never_votes_on_its_own_tests(clean_live_run):
-    """內建設定裡攻擊合成用 deepseek：分類只問其他三位驗證者（照呼叫紀錄），deepseek 不判斷自己寫的測試。
-    The bundled config has attack synthesis on deepseek: classification asks only the other three verifiers (from the
-    call log), so deepseek never judges its own tests."""
+    """內建設定裡攻擊合成用 deepseek、威脅建模用 claude：分類只問其他兩位驗證者（照呼叫紀錄），兩者都不判斷自己
+    建出的威脅或寫出的測試（#284）。
+    The bundled config has attack synthesis on deepseek and threat modeling on claude: classification asks only the
+    other two verifiers (from the call log), so neither judges its own threats or tests (#284)."""
     summary = clean_live_run(responder=_responder(lambda alias, test_id: "hardening"))
-    assert _classified(summary) == ["claude", "gemini", "glm"]
+    assert _classified(summary) == ["gemini", "glm"]
 
 
 def test_the_summary_json_carries_the_hardening_recommendation_count(clean_live_run):
@@ -116,16 +117,13 @@ def test_the_summary_json_carries_the_hardening_recommendation_count(clean_live_
 
 
 def test_a_tie_of_hardening_and_defect_votes_keeps_the_breach(clean_live_run):
-    """拿掉 Gemini 驗證者：排除攻擊合成的 deepseek 之後只剩 claude 與 glm 被問到，一票 hardening、一票 defect 是平手，
+    """排除攻擊合成（deepseek）與威脅建模（claude）之後剩 gemini 與 glm 被問到，一票 hardening、一票 defect 是平手，
     平手不過半，維持資安突破。
-    Without the Gemini verifier, only claude and glm are asked once the attack synthesizer's deepseek is left out;
+    Once the attack synthesizer (deepseek) and threat modeler (claude) are left out, gemini and glm are asked;
     one hardening and one defect vote is a tie, a tie is no strict majority, and the Breach stays."""
-    def two_verifiers(config):
-        del config["agents"]["whitebox_reviewer_gemini"], config["agents"]["whitebox_verifier_gemini"]
-
-    votes = {"claude": "hardening", "glm": "defect"}
-    summary = clean_live_run(config=two_verifiers, responder=_responder(lambda alias, test_id: votes[alias]))
-    assert _classified(summary) == ["claude", "glm"]
+    votes = {"gemini": "hardening", "glm": "defect"}
+    summary = clean_live_run(responder=_responder(lambda alias, test_id: votes[alias]))
+    assert _classified(summary) == ["gemini", "glm"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
     assert summary.blackbox_hardening_recommendations == 0
 
@@ -133,15 +131,19 @@ def test_a_tie_of_hardening_and_defect_votes_keeps_the_breach(clean_live_run):
 @pytest.mark.parametrize("threat", [
     {"stride_category": "Elevation of Privilege"},
     {"stride_category": "Information Disclosure"},
+    {"stride_category": "Spoofing"},
     {"owasp_mapping": "A03:2021 - Injection"},
     {"owasp_mapping": "API1:2023 - BOLA"},
     {"owasp_mapping": "LLM01:2025 Prompt Injection"},
     {"owasp_mapping": "A01:2021 - Broken Access Control"},
     {"owasp_mapping": "Broken Function Level Authorization"},
+    {"owasp_mapping": "API2:2023 - Broken Authentication"},
     {"owasp_mapping": "API5:2023 - BFLA"},
     {"owasp_mapping": "API3:2023 - BOPLA"},
-], ids=["elevation-of-privilege", "information-disclosure", "injection", "bola", "prompt-injection",
-        "broken-access-control", "authorization", "bfla", "bopla"])
+    {"owasp_mapping": "API7:2023 - SSRF"},
+    {"owasp_mapping": "IDOR on user records"},
+], ids=["elevation-of-privilege", "information-disclosure", "spoofing", "injection", "bola", "prompt-injection",
+        "broken-access-control", "authorization", "authentication", "bfla", "bopla", "ssrf", "idor"])
 def test_a_threat_on_the_floor_stays_a_breach_whatever_the_votes(clean_live_run, threat):
     """確定性的底線（#231）：STRIDE 分類是權限提升或資訊外洩，或 owasp_mapping 指向注入或存取控制失效（關鍵字、
     不分大小寫）的威脅不送去分類；每位驗證者都會投 hardening 也一樣，維持資安突破。
@@ -161,7 +163,7 @@ def test_a_threat_off_the_floor_is_still_classified(clean_live_run):
     summary = clean_live_run(responder=_responder(lambda alias, test_id: "hardening", threat={
         "stride_category": "Denial of Service", "owasp_mapping": "API4:2023 - Unrestricted Resource Consumption"}))
     assert summary.overall_status == "NEEDS_FIXES", summary.overall_status
-    assert _classified(summary) == ["claude", "gemini", "glm"]
+    assert _classified(summary) == ["gemini", "glm"]
 
 
 def _hardening_modes(summary):
@@ -180,7 +182,7 @@ def test_unusable_classification_answers_keep_the_breach(clean_live_run):
         return _responder(lambda alias, test_id: "hardening")(system, user)
 
     summary = clean_live_run(responder=answer)
-    assert _hardening_modes(summary) == ["invalid", "invalid", "invalid"]
+    assert _hardening_modes(summary) == ["invalid", "invalid"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
     assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
 
@@ -225,7 +227,7 @@ def test_a_crashing_classification_call_keeps_the_breach(clean_live_run):
         return _responder(lambda alias, test_id: "hardening")(system, user)
 
     summary = clean_live_run(responder=answer, mode="hybrid")
-    assert _hardening_modes(summary) == ["simulated", "simulated", "simulated"]
+    assert _hardening_modes(summary) == ["simulated", "simulated"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
     assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
 
@@ -239,13 +241,13 @@ def test_an_exhausted_budget_keeps_the_breach(clean_live_run):
     votes = _responder(lambda alias, test_id: "hardening")
     uncapped = clean_live_run(responder=votes, mode="hybrid")
     before = sum(1 for c in uncapped.agent_calls if c.mode != "retried") - len(_hardening_calls(uncapped))
-    assert _hardening_modes(uncapped) == ["live", "live", "live"], "the uncapped run must classify live"
+    assert _hardening_modes(uncapped) == ["live", "live"], "the uncapped run must classify live"
 
     def cap(config):
         config["global"]["max_model_calls"] = before
 
     summary = clean_live_run(config=cap, responder=votes, mode="hybrid")
-    assert _hardening_modes(summary) == ["simulated", "simulated", "simulated"]
+    assert _hardening_modes(summary) == ["simulated", "simulated"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
     assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
 
@@ -282,20 +284,20 @@ def test_a_failure_whose_threat_is_unknown_is_on_the_floor():
 
 
 def test_one_hardening_vote_beside_two_unusable_answers_keeps_the_breach(clean_live_run):
-    """fail closed（#231）：三位被問到的驗證者裡，claude 投 hardening，glm 與 gemini 的回答形狀不對、記成無效；缺票仍算
-    在分母裡，一票 hardening 對三位不過半，維持資安突破。
-    Fail closed (#231): of the three verifiers asked, claude votes hardening and glm's and gemini's answers have the
-    wrong shape and are booked invalid; missing votes still count in the denominator, so one hardening vote out of
-    three is no strict majority and the Breach stays."""
+    """fail closed（#231、#284）：兩位被問到的驗證者裡，gemini 投 hardening，glm 的回答形狀不對、記成無效；缺票仍算
+    在分母裡，一票 hardening 對兩位不過半，維持資安突破。
+    Fail closed (#231, #284): of the two verifiers asked, gemini votes hardening and glm's answer has the
+    wrong shape and is booked invalid; missing votes still count in the denominator, so one hardening vote out of
+    two is no strict majority and the Breach stays."""
     votes = _responder(lambda alias, test_id: "hardening")
 
     def answer(system, user):
-        if "independent black-box failure classifier" in system and "(model: claude)" not in system:
+        if "independent black-box failure classifier" in system and "(model: gemini)" not in system:
             return '{"unrelated": true}'
         return votes(system, user)
 
     summary = clean_live_run(responder=answer)
-    assert _hardening_modes(summary) == ["invalid", "invalid", "live"]
+    assert _hardening_modes(summary) == ["invalid", "live"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
     assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
 
@@ -328,19 +330,28 @@ def _kind(vote):
 @pytest.mark.parametrize("first_vote, second_vote", [
     pytest.param("hardening", "hardening", id="hardening-again"),
     pytest.param("defect", "hardening", id="breach-then-hardening"),
-    pytest.param("hardening", "defect", id="hardening-then-breach"),
 ])
 def test_a_problem_in_the_baseline_is_known_across_a_move_between_breach_and_hardening(
         clean_live_run, tmp_path, first_vote, second_vote):
-    """基準（#232）：強化建議和資安突破共用同一個發現身分（`breach_key`）。基準報告裡的強化建議或資安突破，這次不論
-    回來的是哪一種，都是已知問題：不算進判定，乾淨目標的判定回到 READY_TO_SHIP。
-    Baseline (#232): Hardening recommendations and Breaches share one Finding identity (`breach_key`). A Hardening
-    recommendation or Breach in the baseline report is a Known problem whichever of the two it comes back as: it
-    does not count toward the Verdict, so the clean target's Verdict is READY_TO_SHIP again."""
+    """基準（#232、#285）：基準報告裡的強化建議再次出現為強化建議，或基準報告裡的資安突破這次降級為強化建議，都是
+    已知問題：不算進判定，乾淨目標的判定回到 READY_TO_SHIP。
+    Baseline (#232, #285): a Hardening recommendation in the baseline coming back as Hardening, or a Baseline Breach
+    coming back demoted to Hardening, is a Known problem: it does not count toward the Verdict, so the clean target's
+    Verdict is READY_TO_SHIP again."""
     first, second = _rerun_against(clean_live_run, tmp_path, first_vote, second_vote)
     # 前提：第一次真的留下了那一種 ／ Premise: the first run really left that kind behind
     assert first.overall_status == ("NEEDS_FIXES" if first_vote == "hardening" else "BLOCKED_CRITICAL_RISK")
     assert (second.overall_status, _known(second)) == ("READY_TO_SHIP", [(_kind(second_vote), "BB-TEST-THREAT-01")])
+
+
+def test_a_baseline_hardening_recommendation_escalating_to_breach_blocks(clean_live_run, tmp_path):
+    """基準（#285）：基準報告裡只是強化建議（NEEDS_FIXES），這次惡化成資安突破時絕不能被壓下，判定必須為
+    BLOCKED_CRITICAL_RISK。
+    Baseline (#285): when a Baseline Hardening recommendation (NEEDS_FIXES) escalates into a Breach, it must never be
+    suppressed as known, and the Verdict must be BLOCKED_CRITICAL_RISK."""
+    first, second = _rerun_against(clean_live_run, tmp_path, "hardening", "defect")
+    assert first.overall_status == "NEEDS_FIXES"
+    assert (second.overall_status, _known(second)) == ("BLOCKED_CRITICAL_RISK", [])
 
 
 def _blackbox_fingerprint(clean_live_run, tmp_path, vote, report):
@@ -390,8 +401,7 @@ def test_the_reports_show_a_hardening_recommendation_its_votes_and_a_sarif_warni
     section = _section((tmp_path / "r.md").read_text(encoding="utf-8"), _HARDENING_HEADING)
     assert section, f"the Markdown report has no {_HARDENING_HEADING!r} section"
     for expected in ("BB-TEST-THREAT-01", "THREAT-01", "no audit trail",
-                     "claude: nothing promised an audit trail", "gemini: nothing promised an audit trail",
-                     "glm: nothing promised an audit trail"):
+                     "gemini: nothing promised an audit trail", "glm: nothing promised an audit trail"):
         assert expected in section, f"{expected!r} is missing from the section:\n{section}"
 
     sarif = json.loads((tmp_path / "r.sarif").read_text(encoding="utf-8"))
@@ -403,7 +413,7 @@ def test_the_reports_show_a_hardening_recommendation_its_votes_and_a_sarif_warni
     item = next(i for i in payload["blackbox_test_results"] if i["test_id"] == "BB-TEST-THREAT-01")
     assert item["is_hardening_recommendation"] is True
     assert sorted((v["model_alias"], v["verdict"], v["reason"]) for v in item["hardening_votes"]) == [
-        (alias, "hardening", f"{alias}: nothing promised an audit trail") for alias in ("claude", "gemini", "glm")]
+        (alias, "hardening", f"{alias}: nothing promised an audit trail") for alias in ("gemini", "glm")]
 
 
 def test_the_breach_and_the_hardening_recommendation_share_a_sarif_fingerprint(clean_live_run, tmp_path):
