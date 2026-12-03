@@ -69,12 +69,17 @@ class ResponseCache:
         # The endpoint identity (api_base, AWS region / profile, key env var) is part of the key: the same
         # model string pointed at another endpoint or account must not be served the previous endpoint's answer
         endpoint = json.dumps({k: model_info.get(k) for k in _ENDPOINT_IDENTITY_KEYS}, sort_keys=True, default=str)
-        parts = "\x00".join([
+        items = [
             model_alias, str(model_info.get("model")), str(model_info.get("fallback_model")),
-            repr(float(temperature)), str(max_output_tokens), str(bool(json_output)),
+            repr(float(temperature)), str(max_output_tokens),
             json.dumps(model_info.get("extra_params") or {}, sort_keys=True, default=str), endpoint,
             system_prompt, user_prompt,
-        ])
+        ]
+        # 預設 json_output=True 維持既有快取鍵不變；純文字呼叫（json_output=False）另加區隔避免碰撞（#297）
+        # Default json_output=True keeps existing cache keys intact; plain-text calls add a tag to avoid collisions (#297)
+        if not json_output:
+            items.append("json_output=False")
+        parts = "\x00".join(items)
         return hashlib.sha256(parts.encode("utf-8")).hexdigest()
 
     def lookup(self, cache_key: str) -> Optional[Dict[str, Any]]:
