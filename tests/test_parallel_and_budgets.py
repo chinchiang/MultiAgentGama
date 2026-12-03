@@ -771,3 +771,36 @@ def test_a_failing_git_ls_files_is_an_error_not_zero_untracked_files(git_repo, t
     with pytest.raises(ValueError, match="git ls-files failed"):
         commander.changed_files(str(root / "src"), "HEAD")
     assert injected, "the fault was never injected"
+
+
+def test_reask_budget_exhaustion_records_budget_reason_and_aborts_in_live(tmp_path, scripted):
+    """重新詢問時 `max_model_calls` 用盡：hybrid 模式必須登記 `BUDGET_EXHAUSTED_REASON`，live 模式必須拋出
+    `LLMGatewayError`（#283）。
+    When `max_model_calls` runs out before a re-ask: hybrid mode must book `BUDGET_EXHAUSTED_REASON`, and live mode
+    must raise `LLMGatewayError` (#283)."""
+    from vibeharness.core.gate import GapCode, GateEvidence, ReviewEvidence, evaluate
+    from vibeharness.core.llm_gateway import budget_exhausted_calls
+    from vibeharness.core.model_output import ANY, OutputSchema
+    from vibeharness.core.models import ThreatModelReport
+    from vibeharness.core.tally import tally_evidence
+
+    cfg = _config(tmp_path, max_model_calls=1, retry_invalid_output=1)
+    schema = OutputSchema(required={"findings": ANY})
+
+    hybrid_gw = LLMGateway(cfg, execution_mode="hybrid", transport=scripted({"*": "not valid json"}))
+    ans = hybrid_gw.generate("whitebox_reviewer_claude", "sys", "usr", schema=schema)
+    assert ans.mode == "invalid" and ans.reason == BUDGET_EXHAUSTED_REASON
+    assert len(budget_exhausted_calls(hybrid_gw.call_log)) == 1
+    gate_res = evaluate(GateEvidence(
+        threat_report=ThreatModelReport(system_description="s"),
+        tally=tally_evidence(target_dir=str(tmp_path)),
+        review=ReviewEvidence(reviewers_configured=True, reviewer_models=("claude", "deepseek"),
+                              verifier_models=("claude", "deepseek"), arbitration_applied=True),
+        call_log=list(hybrid_gw.call_log),
+    ))
+    assert GapCode.BUDGET_EXHAUSTED in {g.code for g in gate_res.gaps}
+
+    live_gw = LLMGateway(cfg, execution_mode="live", transport=scripted({"*": "not valid json"}))
+    with pytest.raises(LLMGatewayError, match="max_model_calls budget exhausted"):
+        live_gw.generate("whitebox_reviewer_claude", "sys", "usr", schema=schema)
+    assert len(budget_exhausted_calls(live_gw.call_log)) == 1

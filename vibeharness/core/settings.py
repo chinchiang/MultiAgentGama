@@ -627,12 +627,12 @@ def freeze(value: Any) -> Any:
 def positive_int(value: Any, key: str) -> Optional[int]:
     """選用的正整數設定；None/0 表示「未設定」。
     An optional positive integer setting; None/0 mean "not set"."""
-    if value is None or value == 0:
+    if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ConfigError(bi(f"global.{key} 必須是非負整數，目前為 {value!r}",
                              f"global.{key} must be a non-negative integer, got {value!r}"))
-    return value
+    return None if value == 0 else value
 
 
 def number(value: Any, key: str, minimum: float, maximum: Optional[float] = None, integer: bool = False) -> None:

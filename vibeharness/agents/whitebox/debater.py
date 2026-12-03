@@ -167,12 +167,21 @@ class MultiModelDebater:
                 for idx, vote in reply.items:
                     votes[idx].append(vote)
 
-        # 只有驗證者真實、可用的裁決才算驗證。單靠佐證不算：
-        # 若每個驗證者批次都失敗，就沒有人裁決過，即使有重複被合併。
-        # Only real, usable rulings by a verifier count as verification. Corroborations alone are not:
-        # if every verifier batch failed, nobody ruled, even when duplicates were merged.
+        # 只有驗證者真實、可用的裁決才算驗證；仍有驗證批次被分派卻全數失敗時，單靠佐證不算驗證。
+        # 但若沒有任何待驗證批次是因為每個非模擬發現都已被全部其他模型獨立佐證（例如雙模型 100% 同意），
+        # 仍視為完成跨模型驗證（#286）。
+        # Only real, usable rulings by a verifier count as verification; corroborations alone do not when verifier
+        # batches were dispatched and all failed. When no verifier batch was needed solely because every non-simulated
+        # finding was already corroborated by the other eligible models (e.g. 2-model 100% agreement), cross-model
+        # verification is applied (#286).
         real_votes = sum(1 for vs in votes.values() for v in vs if v.verdict in ("confirm", "reject"))
-        if real_votes == 0:
+        all_corroborated = (
+            not jobs
+            and any(not f.is_simulated for f in findings)
+            and all(f.is_simulated or any(v.verdict == "corroborated" for v in votes[i])
+                    for i, f in enumerate(findings))
+        )
+        if real_votes == 0 and not all_corroborated:
             reason = "simulated" if any_simulated or all(f.is_simulated for f in findings) else "no usable verifier output"
             logger.warning(bi(f"未套用驗證（{reason}）；全部 {len(findings)} 個發現未經篩選保留。",
                               f"Verification not applied ({reason}); all {len(findings)} findings kept unfiltered."))
@@ -205,13 +214,14 @@ class MultiModelDebater:
             if 2 * no > eligible:
                 disputed.append(ruled)
                 agreeing += no
+                decisive += yes + no
             else:
                 confirmed.append(ruled)
                 if yes > no:
                     agreeing += yes
+                    decisive += yes + no
                 else:
                     undecided += 1
-            decisive += yes + no
 
         # 一致率只計入實際被決定的發現；平手與任何一方都不一致
         # Agreement counts only findings that were actually decided; ties agree with nothing
