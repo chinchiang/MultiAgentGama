@@ -179,6 +179,25 @@ def test_a_git_repository_above_the_work_directory_does_not_move_the_sarif_uris(
     assert set(uris) == {"shop.py"}, uris
 
 
+def _outer_repository(git_repo, tmp_path):
+    """在 tmp_path/outer 建一個有一個 commit 的版本庫，回傳 (outer, 它的 HEAD)；情境的 work 放在它底下。
+    Makes tmp_path/outer a repository with one commit and returns (outer, its HEAD); a scenario's work goes under it."""
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    (outer / "seed.txt").write_text("seed\n", encoding="utf-8")
+    head = git_repo(outer)("rev-parse", "HEAD").stdout.strip()
+    assert head, "premise: the repository above work has a commit"
+    return outer, head
+
+
+def _recorded_revision(out):
+    """mock_json 的報告記下的 (target_git_commit, target_git_dirty)，以及整個 summary.run（失敗訊息用）。
+    The (target_git_commit, target_git_dirty) that mock_json's report records, and the whole summary.run (for the
+    failure message)."""
+    run = json.loads((out / "mock_json" / "report.json").read_text(encoding="utf-8"))["summary"]["run"]
+    return (run["target_git_commit"], run["target_git_dirty"]), run
+
+
 def test_a_real_git_repository_above_the_work_directory_does_not_reach_the_report(git_repo, tmp_path):
     """work 的上層目錄是一個真正的 git 版本庫時，報告仍記錄目標不在版本庫內：git 往上找版本庫不看家目錄，
     情境的子行程把 GIT_CEILING_DIRECTORIES 設成 work，git 就不會越過它。少了它，比對的一邊碰上那個版本庫，
@@ -187,14 +206,10 @@ def test_a_real_git_repository_above_the_work_directory_does_not_reach_the_repor
     repository: git's search for a repository ignores the home directory, so the scenario's child process sets
     GIT_CEILING_DIRECTORIES to work and git never climbs past it. Without it, a side that meets that repository
     gives the golden diff extra target_git_commit and target_git_dirty differences."""
-    outer = tmp_path / "outer"
-    outer.mkdir()
-    (outer / "seed.txt").write_text("seed\n", encoding="utf-8")
-    head = git_repo(outer)("rev-parse", "HEAD").stdout.strip()
-    assert head, "premise: the repository above work has a commit"
+    outer, head = _outer_repository(git_repo, tmp_path)
     run_scenarios(REPO_ROOT, tmp_path / "out", outer / "work", names=["mock_json"])
-    run = json.loads((tmp_path / "out" / "mock_json" / "report.json").read_text(encoding="utf-8"))["summary"]["run"]
-    assert (run["target_git_commit"], run["target_git_dirty"]) == (None, None), (head, run)
+    revision, run = _recorded_revision(tmp_path / "out")
+    assert revision == (None, None), (head, run)
 
 
 def test_a_relative_work_directory_still_stops_git_at_the_work_root(git_repo, tmp_path, monkeypatch):
@@ -204,20 +219,11 @@ def test_a_relative_work_directory_still_stops_git_at_the_work_root(git_repo, tm
     A work directory passed to run_scenarios as a relative path still gets git's ceiling: git silently ignores a
     relative GIT_CEILING_DIRECTORIES entry, so run_scenarios makes work absolute first. Without it, a real
     repository above work reaches the report's target_git_commit and target_git_dirty again."""
-    # 子行程繼承 os.environ：外洩的 `GIT_DIR` 會讓 git 不必往上找就用那個版本庫，先清掉
-    # The child process inherits os.environ: a leaked `GIT_DIR` makes git use that repository without searching,
-    # so clear it first
-    for key in [k for k in os.environ if k.upper().startswith("GIT_")]:
-        monkeypatch.delenv(key, raising=False)
-    outer = tmp_path / "outer"
-    outer.mkdir()
-    (outer / "seed.txt").write_text("seed\n", encoding="utf-8")
-    head = git_repo(outer)("rev-parse", "HEAD").stdout.strip()
-    assert head, "premise: the repository above work has a commit"
+    outer, head = _outer_repository(git_repo, tmp_path)
     monkeypatch.chdir(outer)
     run_scenarios(REPO_ROOT, tmp_path / "out", "work", names=["mock_json"])
-    run = json.loads((tmp_path / "out" / "mock_json" / "report.json").read_text(encoding="utf-8"))["summary"]["run"]
-    assert (run["target_git_commit"], run["target_git_dirty"]) == (None, None), (head, run)
+    revision, run = _recorded_revision(tmp_path / "out")
+    assert revision == (None, None), (head, run)
 
 
 def test_the_live_markdown_scenario_writes_a_real_audit_report(tmp_path):
