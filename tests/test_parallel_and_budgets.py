@@ -517,7 +517,11 @@ def test_no_repository_outside_tmp_path_reaches_a_test(git_repo, tmp_path, leak)
     node = "tests/test_parallel_and_budgets.py::test_a_target_outside_any_repository_records_no_revision"
     done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={basetemp}",
                            node], cwd=REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
-    assert done.returncode == 0, f"outer HEAD {head}\n{done.stdout[-4000:]}\n{done.stderr[-2000:]}"
+    # 只看結束碼的話，子行程為了別的原因失敗（收集錯誤、外洩的 PYTEST_ADDOPTS）也算數：要它真的跑了那一支而且通過
+    # The exit code alone would count a child failing for another reason (a collection error, a leaked
+    # PYTEST_ADDOPTS): require that it really ran that one test and it passed
+    assert done.returncode == 0 and "1 passed" in done.stdout, \
+        f"outer HEAD {head}\n{done.stdout[-4000:]}\n{done.stderr[-2000:]}"
 
 
 # --- 每條失敗路徑的 CLI 結束代碼（行程內執行，讓覆蓋率看得到 vibeharness/cli.py）----

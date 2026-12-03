@@ -61,6 +61,14 @@ def _git_stays_inside_the_basetemp(tmp_path_factory, monkeypatch):
     inside a git hook) are cleared first and the basetemp becomes git's `GIT_CEILING_DIRECTORIES`. A repository
     inside `tmp_path` is still found, and child processes a test starts inherit both. Without it, a real repository
     above the basetemp or a leaked `GIT_DIR` gives whatever records the target's commit a value no test controls."""
+    _isolate_git(monkeypatch, tmp_path_factory)
+
+
+def _isolate_git(monkeypatch, tmp_path_factory):
+    """從 os.environ 清掉每一個 `GIT_*`，再把 basetemp 設成 git 的 `GIT_CEILING_DIRECTORIES`。清掉 `GIT_*` 的
+    fixture 都經過這裡，git 的上限就不會跟著外洩的變數一起被清掉。
+    Deletes every `GIT_*` variable from os.environ, then makes the basetemp git's `GIT_CEILING_DIRECTORIES`. Every
+    fixture that clears `GIT_*` goes through here, so git's ceiling is never cleared along with the leaked ones."""
     for key in [k for k in os.environ if k.upper().startswith("GIT_")]:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path_factory.getbasetemp()))
@@ -261,11 +269,11 @@ def failing_post_checkout(git_repo, tmp_path_factory, monkeypatch):
     config = home / "gitconfig"
     config.write_text(f"[core]\n\thooksPath = {hooks.as_posix()}\n", encoding="utf-8")
     # 先從 os.environ 清掉外洩的 `GIT_*`（例如在 hook 裡跑測試時的 `GIT_DIR` 或蓋過全域設定的 `GIT_CONFIG_PARAMETERS`），
-    # 讓底下的 Guard 與繼承 os.environ 的受測腳本跑在完全相同的環境裡
+    # 讓底下的 Guard 與繼承 os.environ 的受測腳本跑在完全相同的環境裡；git 的上限照樣留著
     # Clear leaked `GIT_*` variables from os.environ first (e.g. `GIT_DIR` inside a hook or `GIT_CONFIG_PARAMETERS`
-    # overriding global config), so the Guard below and the script under test see the exact same environment
-    for key in [k for k in os.environ if k.upper().startswith("GIT_")]:
-        monkeypatch.delenv(key, raising=False)
+    # overriding global config), so the Guard below and the script under test see the exact same environment; git's
+    # ceiling stays
+    _isolate_git(monkeypatch, tmp_path_factory)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     # Guard：照開發者的環境執行 worktree add，這個 hook 真的跑了而且擋下來，否則用到它的測試什麼也沒證明
     # Guard: worktree add run the developer's way really runs this hook and is blocked, else a test using it proves
