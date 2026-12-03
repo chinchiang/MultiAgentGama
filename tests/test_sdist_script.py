@@ -61,6 +61,43 @@ def test_the_suite_runs_inside_the_extracted_sdist_with_vibeharness_sdist_set():
     assert not os.path.exists(cwd)
 
 
+def test_a_relative_temporary_directory_still_finds_the_built_sdist(tmp_path, monkeypatch):
+    """暫存目錄是相對路徑時（Python 3.11 加上 `TMPDIR=.` 就會這樣），照樣找得到建好的 sdist：建置在 REPO_ROOT 執行，
+    所以先把暫存目錄轉成絕對路徑。少了它，`--outdir` 以 REPO_ROOT 為基準，glob 卻以呼叫時的目前目錄為基準，
+    什麼都找不到而回傳 2。這裡的建置照它的 cwd 解讀 `--outdir`，只在 tmp_path 裡才寫出 sdist。
+    A relative temporary directory (Python 3.11 with `TMPDIR=.` gives one) still finds the built sdist: the build runs
+    in REPO_ROOT, so the temporary directory is made absolute first. Without it, `--outdir` is resolved from REPO_ROOT
+    while the glob looks from the directory the script was called from, finds nothing and returns 2. The build here
+    resolves `--outdir` from its cwd and writes the sdist only inside tmp_path."""
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    monkeypatch.setattr(tool.tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    real_mkdtemp = tool.tempfile.mkdtemp
+    made = []
+
+    def relative_mkdtemp(*args, **kwargs):
+        made.append(os.path.relpath(real_mkdtemp(*args, **kwargs)))
+        return made[-1]
+
+    monkeypatch.setattr(tool.tempfile, "mkdtemp", relative_mkdtemp)
+    outdirs = []
+
+    def run(cmd, cwd, env=None):
+        if "build" in cmd:
+            outdir = os.path.normpath(os.path.join(cwd, cmd[cmd.index("--outdir") + 1]))
+            outdirs.append(outdir)
+            if os.path.commonpath([outdir, str(tmp_path)]) == str(tmp_path):
+                _write_sdist(outdir)
+        return 0
+
+    code = tool.run_sdist_tests([], run=run, python="py")
+    assert made and not os.path.isabs(made[0]), made  # 前提：暫存目錄是相對路徑 ／ premise: the temporary directory is relative
+    assert code == 0, outdirs
+    assert outdirs == [os.path.join(str(tmp_path / "tmp"), os.path.basename(made[0]), "dist")], outdirs
+
+
 def test_a_failing_suite_returns_its_exit_code():
     """測試失敗時回傳 pytest 的 exit code。
     A failing suite returns pytest's exit code."""

@@ -64,6 +64,11 @@ def run_sdist_tests(pytest_args: Sequence[str], isolation: bool = True, run: Run
     Build the sdist, extract it and run pytest inside; return the exit code (the build's when the build fails). The
     temporary directory is removed afterwards."""
     with tempfile.TemporaryDirectory(prefix="vh-sdist-") as tmp:
+        # Python 3.11 加上相對的 TMPDIR（例如 `TMPDIR=.`）時暫存目錄是相對路徑，而建置在 REPO_ROOT 執行：
+        # 先轉成絕對路徑，glob 才找得到建置寫出的 sdist
+        # With a relative TMPDIR (such as `TMPDIR=.`) Python 3.11 gives a relative temporary directory, and the build
+        # runs in REPO_ROOT: make it absolute first, so the glob finds the sdist the build writes
+        tmp = os.path.abspath(tmp)
         dist = os.path.join(tmp, "dist")
         build = [python, "-m", "build", "--sdist", "--outdir", dist] + ([] if isolation else ["--no-isolation"])
         code = run(build, cwd=REPO_ROOT)

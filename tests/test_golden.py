@@ -357,6 +357,45 @@ def test_a_failing_global_post_checkout_hook_does_not_stop_the_comparison(git_re
     assert _worktrees(git) == 1
 
 
+def test_a_relative_temporary_directory_still_puts_the_worktree_where_main_reads_it(git_repo, tmp_path, scratch,
+                                                                                  monkeypatch, capsys):
+    """mkdtemp 回傳相對路徑時（Python 3.11 加上 `TMPDIR=.` 就會這樣），worktree 照樣建在 main 讀它的地方：main 先把
+    暫存目錄轉成絕對路徑。少了它，`git worktree add` 在 repo 裡執行，相對路徑以 repo 為基準，main 卻以呼叫時的目前
+    目錄為基準去讀，基準那一邊讀到一個不存在的目錄，worktree 也留在 repo 旁邊。
+    When mkdtemp returns a relative path (Python 3.11 with `TMPDIR=.` does), the worktree still lands where main reads
+    it: main makes its temporary directory absolute first. Without it, `git worktree add` runs in the repo and
+    resolves the relative path from there, while main reads it from the directory it was called from, so the base side
+    reads a directory that does not exist and the worktree is left next to the repo."""
+    repo = tmp_path / "deep" / "repo"
+    git = _readme_repo(git_repo, repo)
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    real_mkdtemp = tempfile.mkdtemp
+    made = []
+
+    def relative_mkdtemp(*args, **kwargs):
+        made.append(os.path.relpath(real_mkdtemp(*args, **kwargs)))
+        return made[-1]
+
+    monkeypatch.setattr(tempfile, "mkdtemp", relative_mkdtemp)
+    ran = []
+
+    def record(root, out, work, names):
+        ran.append((os.path.basename(root), os.path.isfile(os.path.join(root, "README"))))
+        out.mkdir(parents=True)
+
+    monkeypatch.setattr(golden_run, "run_scenarios", record)
+    code = main(["--against", "HEAD"], repo=str(repo))
+    assert made and not os.path.isabs(made[0]), made  # 前提：暫存目錄是相對路徑 ／ premise: the temporary directory is relative
+    out, err = capsys.readouterr()
+    assert code == 0, out + err
+    assert ran == [("base", True), ("repo", True)], ran
+    assert _worktrees(git) == 1
+    assert not (tmp_path / "deep" / "scratch").exists()
+    assert list(scratch.iterdir()) == []
+
+
 def test_a_relative_keep_path_keeps_the_outputs_under_the_current_directory(needs_git, tmp_path, scratch, monkeypatch,
                                                                            capsys):
     """--keep 給相對路徑：照樣比對得出結果，兩邊的輸出留在呼叫 main 時的目前目錄底下。情境步驟在另一個工作目錄執行，
