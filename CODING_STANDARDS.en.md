@@ -6,8 +6,8 @@ Apply every rule below to a diff under review. Only rules that need judgement li
 
 ## 1. Every fix has a regression test that is red before the fix
 
-- The new test reaches the changed branch: take the fix out and it fails. A test that only checks "does not crash" or that a structure exists does not count.
-- This holds for the test that proves the fix. A further test may pin existing behaviour the fix relies on or describes and pass on `master` too: the PR says why, and a reversion (`scripts/check_reversions.py`) shows it notices the change it guards. `scripts/check_new_tests_red_on_base.py` lists which new tests are red on the merge-base.
+- The test that proves the fix reaches the changed branch: take the fix out and it fails. A test that only checks "does not crash" or that a structure exists does not count.
+- A further test may pin existing behaviour the fix relies on or describes and pass on `master` too: the PR says why, and a sensitivity check (`scripts/check_reversions.py`) shows it notices the change it guards. `scripts/check_new_tests_red_on_base.py` lists which new tests are red on the merge-base.
 - The suite runs offline and independent of the machine: mock Execution mode plus the fake litellm in `tests/conftest.py`, with no API key and no network; a result depends only on tmp_path and the repo, never on a directory above them or the real home (`tests/conftest.py` makes the home directory pytest's basetemp, and the golden diff gives its child processes the work root as home).
 - Agent calls run concurrently on threads through `fan_out` in `vibeharness/core/agent_call.py`, so a fake responder in a test that keeps shared state needs a lock.
 - A fake that injects a fault records whether the injection triggered, and the test fails when it never did.

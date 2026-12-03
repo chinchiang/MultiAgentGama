@@ -1,7 +1,7 @@
-"""`scripts/check_new_tests_red_on_base.py`：分支新增或改動的測試，在基準 revision 的程式碼上要是紅的
-（CODING_STANDARDS 第 1 條「a new test that also passes on `master`」；#150）。
-`scripts/check_new_tests_red_on_base.py`: the tests a branch adds or changes must be red on the base revision's code
-(CODING_STANDARDS rule 1, "a new test that also passes on `master`"; #150)."""
+"""`scripts/check_new_tests_red_on_base.py`：證明修正的測試，在基準 revision 的程式碼上要是紅的
+（CODING_STANDARDS 第 1 條「a fix's test that also passes on `master`」；#150）。
+`scripts/check_new_tests_red_on_base.py`: the test that proves a fix must be red on the base revision's code
+(CODING_STANDARDS rule 1, "a fix's test that also passes on `master`"; #150)."""
 
 import importlib.util
 import os

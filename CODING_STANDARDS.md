@@ -6,8 +6,8 @@
 
 ## 1. 每個修正都有一個修正前會紅的回歸測試
 
-- 新測試要走到這次改動的分支：把修正拿掉，它就會失敗。只驗證「不會當掉」或結構存在的測試不算。
-- 這一條管的是證明這個修正的那支測試。另外固定修正所依賴或所描述的既有行為的測試，可以在 `master` 上也通過：PR 要說明原因，並用改壞檢查（`scripts/check_reversions.py`）證明它察覺得到它守的那個改動。`scripts/check_new_tests_red_on_base.py` 會列出哪些新測試在 merge-base 上是紅的。
+- 證明這個修正的那支測試要走到這次改動的分支：把修正拿掉，它就會失敗。只驗證「不會當掉」或結構存在的測試不算。
+- 另外固定修正所依賴或所描述的既有行為的測試，可以在 `master` 上也通過：PR 要說明原因，並用敏感度檢查（`scripts/check_reversions.py`）證明它察覺得到它守的那個改動。`scripts/check_new_tests_red_on_base.py` 會列出哪些新測試在 merge-base 上是紅的。
 - 測試套件離線執行，也不受機器環境影響：mock 執行模式加上 `tests/conftest.py` 的假 litellm，不需要 API 金鑰或網路；結果只取決於 tmp_path 與 repo 本身，上層目錄與真正的家目錄都不能左右它（`tests/conftest.py` 把家目錄指到 pytest 的 basetemp，golden diff 讓子行程以 work 根目錄當家目錄）。
 - 代理呼叫經 `vibeharness/core/agent_call.py` 的 `fan_out` 以執行緒並行，測試裡的假回應器若有共用狀態，要加鎖。
 - 會注入錯誤的假物件要記錄注入有沒有觸發；從沒觸發時，測試要失敗。
