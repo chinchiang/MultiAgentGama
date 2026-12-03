@@ -3,6 +3,7 @@ Concurrency of test synthesis, the live model-call budget, and the configurable 
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -475,6 +476,48 @@ def test_changed_since_selects_git_changes_and_rejects_bad_refs(git_repo, tmp_pa
         no_repo = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
         no_repo._git = lambda args, cwd: None  # type: ignore[method-assign]
         no_repo.changed_files(str(root / "src"), "HEAD")
+
+
+def test_a_target_outside_any_repository_records_no_revision(needs_git, tmp_path):
+    """tmp_path 裡、沒有 `git_repo` 建版本庫的目標不在任何版本庫內：真正的 git 找不到 commit，`--changed-since`
+    也說目標要在版本庫內。下一支測試在上層放一個版本庫、或外洩 `GIT_DIR` 時再跑它一次。
+    A target in tmp_path where no `git_repo` made a repository is in no repository: real git finds no commit, and
+    `--changed-since` says the target must be inside one. The next test runs it again with a repository above or a
+    leaked `GIT_DIR`."""
+    from vibeharness.core.harness import VibeHarnessCommander
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "app.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+    commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
+    assert commander._target_revision(str(target)) == (None, None)
+    with pytest.raises(ValueError, match="inside a git repository"):
+        commander.changed_files(str(target), "HEAD")
+
+
+@pytest.mark.parametrize("leak", ["repository above the basetemp", "leaked GIT_DIR"])
+def test_no_repository_outside_tmp_path_reaches_a_test(git_repo, tmp_path, leak):
+    """上一支測試在子行程的 pytest 裡照樣通過：basetemp 的上層是一個真正的版本庫時，conftest 把 basetemp 設成
+    git 的 `GIT_CEILING_DIRECTORIES`，git 不會往上越過它；環境外洩指向那個版本庫的 `GIT_DIR`（在 git hook 裡跑測試）
+    時，conftest 先清掉 `GIT_*`。少了任一項，那支測試拿到上層版本庫的 commit 而變紅。
+    The previous test still passes in a child pytest: with a real repository above the basetemp, conftest makes the
+    basetemp git's `GIT_CEILING_DIRECTORIES`, so git never climbs past it; with a leaked `GIT_DIR` pointing at that
+    repository (tests run inside a git hook), conftest clears `GIT_*` first. Without either, that test gets the
+    outer repository's commit and goes red."""
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    (outer / "seed.txt").write_text("seed\n", encoding="utf-8")
+    head = git_repo(outer)("rev-parse", "HEAD").stdout.strip()
+    assert head, "premise: the outer repository has a commit"
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    if leak == "leaked GIT_DIR":
+        env["GIT_DIR"] = str(outer / ".git")
+        basetemp = tmp_path / "base"
+    else:
+        basetemp = outer / "base"
+    node = "tests/test_parallel_and_budgets.py::test_a_target_outside_any_repository_records_no_revision"
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--basetemp={basetemp}",
+                           node], cwd=REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, f"outer HEAD {head}\n{done.stdout[-4000:]}\n{done.stderr[-2000:]}"
 
 
 # --- 每條失敗路徑的 CLI 結束代碼（行程內執行，讓覆蓋率看得到 vibeharness/cli.py）----
