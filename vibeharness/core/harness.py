@@ -339,412 +339,522 @@ class VibeHarnessCommander:
         # written as a partial JSON report next to the requested output before the error propagates
         progress: Dict[str, Any] = {"phase": 0}
         try:
-            # -------------------------------------------------------------
-            # 第 1 階段：AST 擷取
-            # Phase 1: AST Extraction
-            # -------------------------------------------------------------
-            self.console.print(f"\n[bold blue]=== {bi('第 1 階段：AST 擷取與語意抽取', 'Phase 1: AST Ingestion & Semantic Extraction')} ===[/bold blue]")
-            # 單一檔案的目標會從其所在目錄執行測試
-            # A single-file target runs its tests from the containing directory
-            work_dir = self.work_dir_for(target_dir)
-            symbols, scope = self.select_symbols(target_dir)
-            self.scope = scope
-            if scope.filters:
-                n_out = scope.filtered_out
-                self.console.print(f"[+] {bi('檔案篩選', 'File selection')}: {escape('; '.join(scope.filters))} "
-                                   f"({bi(f'{n_out} 個原始碼檔案依要求排除', f'{n_out} source file(s) left out by request')})")
-            routes = [s.name for s in symbols if s.symbol_type == "route"]
-            # 已排序，使列出的技術堆疊不受集合迭代順序影響而保持確定性
-            # Sorted so the reported stack is deterministic regardless of set iteration order
-            detected_langs = list(scope.detected_languages) or ["Python"]
-            lang_str = ", ".join(detected_langs)
-            self.console.print(f"[+] {bi('偵測到的目標技術堆疊', 'Detected Target Stack')}: [bold green]{lang_str}[/bold green]")
-            self.console.print(f"[+] {bi(f'已從目標檔案擷取 [bold]{len(symbols)}[/bold] 個程式碼符號。', f'Extracted [bold]{len(symbols)}[/bold] code symbols across target files.')}")
-            if routes:
-                self.console.print(f"[+] {bi(f'偵測到 [bold]{len(routes)}[/bold] 個 API 路由處理器', f'Detected [bold]{len(routes)}[/bold] API route handlers')}: {escape(', '.join(routes[:5]))}")
-
-            # 確定性規則在任何模型看到程式碼之前先執行：它們不會受到提示注入
-            # Deterministic rules run before any model sees the code: they cannot be prompt-injected
-            # 設定類檔案（.env、YAML、Dockerfile …）只在本機做密鑰掃描，絕不送給模型
-            # Configuration-like files (.env, YAML, Dockerfile ...) only get the local secret scan, never a model
-            scan = self.static_scanner.scan(scope.analyzed_files, scope.config_files)
-            static_findings = list(scan.findings)
-            progress.update(phase=1, static_findings=static_findings, symbols=len(symbols))
-            ai_components = list(scan.ai_components)
-            if ai_components:
-                self.console.print(
-                    f"[+] {bi('偵測到的 AI/LLM 元件', 'AI/LLM components detected')}: [bold]{escape(', '.join(ai_components))}[/bold] "
-                    f"({bi('已啟用 OWASP LLM Top 10 2026 威脅建模', 'OWASP LLM Top 10 2026 threat modeling enabled')})"
-                )
-            self.console.print(f"[+] {bi('確定性 AI 資安規則', 'Deterministic AI-security rules')}: [bold]{len(static_findings)}[/bold] {bi('次命中', 'hit(s)')}")
-            for sf in static_findings:
-                self.console.print(
-                    f"   - [{sf.severity.value}] {sf.rule_id} {escape(sf.title)} "
-                    f"({escape(os.path.basename(sf.file_path))}:{sf.line_number})"
-                )
-
-            # -------------------------------------------------------------
-            # 第 2 階段：異質白箱審查與多模型辯論
-            # Phase 2: Heterogeneous White-Box Review & Multi-Model Debate
-            # -------------------------------------------------------------
-            self.console.print(f"\n[bold blue]=== {bi('第 2 階段：異質多模型白箱審查', 'Phase 2: Heterogeneous Multi-Model White-Box Review')} ===[/bold blue]")
-            raw_findings = self.multi_reviewer.review_symbols(symbols, root_dir=work_dir)
-            self.console.print(f"[+] {bi(f'已從 {escape(ensemble_label)} 收到 [bold]{len(raw_findings)}[/bold] 筆原始審查發現。', f'Received [bold]{len(raw_findings)}[/bold] raw review findings from {escape(ensemble_label)}.')}")
-            if len(distinct_reviewer_models) < 2:
-                # 同一模型的多個副本意見一致只是一致性，而非交叉佐證（OWASP LLM07:2026）
-                # Agreement among copies of one model is consistency, not corroboration (OWASP LLM07:2026)
-                self.console.print(f"[yellow][!] {bi('不同的審查模型少於兩個：跨模型驗證無法執行。', 'Fewer than two distinct reviewer models: cross-model verification cannot run.')}[/yellow]")
-            findings = deduplicate_findings(raw_findings)
-            progress.update(phase=2, findings=findings)
-            corroborated = sum(1 for f in findings if f.corroborated_by)
-            if len(findings) < len(raw_findings):
-                self.console.print(f"[+] {bi(f'重複項已合併為 [bold]{len(findings)}[/bold] 筆不同的發現（{corroborated} 筆由多個模型回報）。', f'Merged duplicates into [bold]{len(findings)}[/bold] distinct findings ({corroborated} reported by more than one model).')}")
-
-            self.console.print(f"[yellow]{bi('正在交叉驗證發現：每筆由未回報它的模型裁決……', 'Cross-verifying findings: each is ruled on by the models that did not report it...')}[/yellow]")
-            debate_result: MultiModelDebateResult = self.debater.arbitrate(findings, symbols=symbols, root_dir=work_dir)
-            progress.update(debate=debate_result)
-            if debate_result.arbitration_applied:
-                ratio_display = agreement_display(debate_result)
-                n_disputed = len(debate_result.disputed_findings)
-                self.console.print(f"[+] {bi('跨模型一致度', 'Cross-Model Agreement')}: [bold green]{ratio_display}[/bold green] | {bi(f'{n_disputed} 筆有爭議', f'{n_disputed} disputed')}")
-            else:
-                self.console.print(f"[yellow][!] {bi('未套用跨模型驗證；發現是未經過濾的審查者假設。', 'Cross-model verification not applied; findings are unfiltered reviewer hypotheses.')}[/yellow]")
-            # 沒有套用驗證就沒有任何發現被確認：它們仍是未經過濾的假設，已確認數為 None（JSON 為 null、報告顯示 N/A），
-            # 不是 0 —— 0 會被讀成「審查過、沒有缺陷」
-            # Without verification nothing was confirmed: the findings stay unfiltered hypotheses, so the
-            # confirmed count is None (null in JSON, N/A in the report), not 0, which would read as "reviewed, no flaws"
-            confirmed_majority: Optional[int] = (
-                len(debate_result.confirmed_findings) - debate_result.undecided_count
-                if debate_result.arbitration_applied else None
+            work_dir, symbols, scope, routes, detected_langs, lang_str, scan, static_findings, ai_components = (
+                self._phase1_extract(target_dir, progress)
             )
-            if debate_result.arbitration_applied:
-                n_tie = debate_result.undecided_count
-                tie_note = f" (+{bi(f'{n_tie} 個未決的平手已保留供測試', f'{n_tie} undecided tie(s) kept for testing')})" if n_tie else ""
-                self.console.print(f"[+] {bi('已確認的缺陷假設', 'Confirmed Defect Hypotheses')}: [bold red]{confirmed_majority}[/bold red]{tie_note}")
-            else:
-                n_unverified = len(debate_result.confirmed_findings)
-                self.console.print(
-                    f"[+] {bi('已確認的缺陷假設', 'Confirmed Defect Hypotheses')}: [bold]N/A[/bold] "
-                    f"({bi(f'{n_unverified} 個未經驗證的假設交付測試', f'{n_unverified} unverified hypotheses passed to testing')})"
-                )
-
-            # -------------------------------------------------------------
-            # 第 3 階段：白箱測試產生與沙盒執行
-            # Phase 3: White-Box Test Generation & Sandbox Execution
-            # -------------------------------------------------------------
-            self.console.print(f"\n[bold blue]=== {bi('第 3 階段：白箱測試產生與沙盒執行', 'Phase 3: White-Box Test Generation & Sandbox Execution')} ===[/bold blue]")
-            wb_generated = self.whitebox_test_gen.generate_tests_for_findings(
-                debate_result.confirmed_findings, symbols, root_dir=work_dir
+            raw_findings, findings, debate_result, confirmed_majority = self._phase2_review(
+                symbols, work_dir, ensemble_label, distinct_reviewer_models, progress
             )
-            wb_tests = wb_generated.tests
-            progress.update(phase=3, whitebox_tests=wb_tests)
-            self.console.print(f"[+] {bi(f'已產生 [bold]{len(wb_tests)}[/bold] 個針對性的 Pytest 單元／邊界測試（含自我修復驗證）。', f'Generated [bold]{len(wb_tests)}[/bold] targeted Pytest unit/boundary tests (with self-healing validation).')}")
-
-            wb_suite = self.executor.execute_test_suite(
-                wb_tests,
-                working_dir=work_dir,
-                collect_coverage=True
+            wb_generated, wb_tests, wb_suite, wb_results, cov_pct, js_cov_pct, wb_passed, mutation_report = (
+                self._phase3_whitebox(debate_result, symbols, work_dir, progress)
             )
-            wb_results, cov_pct = wb_suite.results, wb_suite.python_coverage_pct
-            # JS/TS 的行涵蓋率另外存放（cov_pct 維持只代表 Python）；收集不到時執行器已記錄原因，不算證據缺口（與 Python 一致）
-            # JS/TS line coverage is kept separately (cov_pct keeps meaning Python); when it could not be collected the
-            # executor has logged why, and it is not an evidence gap (same as Python)
-            js_cov_pct = wb_suite.js_coverage_pct
-            wb_passed = sum(1 for r in wb_results if r.status == TestStatus.PASSED)
-            progress.update(whitebox_results=wb_results)
-            # 到這一步為止的證據計數：console 只讀「全部」 ／ The Evidence tally so far: the console reads only "all"
-            wb_tally = tally_evidence(wb_results=wb_results)
-            wb_failed, wb_not_run = len(wb_tally.whitebox_failures.all), len(wb_tally.whitebox_not_run.all)
-            cov_display = f"{cov_pct:.1f}%" if cov_pct is not None else "N/A"
-            js_cov_display = ""
-            if any(t.language != "python" for t in wb_tests):
-                js_cov_display = (f" | {bi('行涵蓋率（JS/TS）', 'Line Coverage (JS/TS)')}: [bold cyan]"
-                                  f"{f'{js_cov_pct:.1f}%' if js_cov_pct is not None else 'N/A'}[/bold cyan]")
-            self.console.print(
-                f"[+] {bi('白箱執行結果', 'White-Box Execution Outcome')}: [green]{wb_passed} {bi('通過', 'Passed')}[/green] | "
-                f"[red]{wb_failed} {bi('失敗／已暴露', 'Failed/Exposed')}[/red] | [yellow]{wb_not_run} {bi('錯誤／未執行', 'Error/Not Run')}[/yellow] | "
-                f"{bi('行涵蓋率（Python）', 'Line Coverage (Python)')}: [bold cyan]{cov_display}[/bold cyan]{js_cov_display}"
+            threat_report = self._phase4_threat_model(
+                target_dir, system_description, routes, symbols, work_dir, ai_components, progress
             )
-
-            # -------------------------------------------------------------
-            # 第 3.5 階段：突變測試（選用，--mutation）
-            # Phase 3.5: Mutation Testing (optional, --mutation)
-            # -------------------------------------------------------------
-            mutation_report: Optional[MutationReport] = None
-            if self.mutation_testing:
-                self.console.print(f"\n[bold blue]=== {bi('第 3.5 階段：突變測試', 'Phase 3.5: Mutation Testing')} ===[/bold blue]")
-                try:
-                    mutation_report = run_mutation_testing(
-                        self.executor.run_mutant_batch, wb_tests, wb_results, debate_result.confirmed_findings, symbols,
-                        work_dir, self.settings.mutation.max_mutants, self.settings.mutation.timeout,
-                        self.settings.mutation.max_copy_mb,
-                    )
-                except Exception as e:  # 突變測試出錯不能拖垮整個稽核：揭露為證據缺口 ／ a mutation failure must not sink the audit: disclosed as an evidence gap
-                    logger.error(bi(f"突變測試失敗：{type(e).__name__}", f"Mutation testing failed: {type(e).__name__}") + f": {self.gateway._safe_reason(str(e))}")
-                    mutation_report = MutationReport(enabled=True, skipped_reason=bi(
-                        f"突變測試執行失敗（{type(e).__name__}）", f"mutation testing failed ({type(e).__name__})"))
-                progress.update(mutation=mutation_report)
-                if mutation_report.skipped_reason and mutation_report.score is None:
-                    self.console.print(f"[!] {bi('突變測試沒有結論', 'Mutation testing has no conclusion')}: {escape(mutation_report.skipped_reason)}")
-                else:
-                    score_text = f"{mutation_report.score:.1f}%" if mutation_report.score is not None else "N/A"
-                    self.console.print(
-                        f"[+] {bi('突變測試結果', 'Mutation Testing Outcome')}: [green]{mutation_report.killed} {bi('殺死', 'Killed')}[/green] | "
-                        f"[red]{mutation_report.survived} {bi('存活', 'Survived')}[/red] | [yellow]{mutation_report.invalid} {bi('無效', 'Invalid')}[/yellow] | "
-                        f"{bi('分數', 'Score')}: [bold cyan]{score_text}[/bold cyan]"
-                    )
-
-            # -------------------------------------------------------------
-            # 第 4 階段：強制黑箱威脅建模（STRIDE 與 OWASP）
-            # Phase 4: Mandatory Black-Box Threat Modeling (STRIDE & OWASP)
-            # -------------------------------------------------------------
-            self.console.print(f"\n[bold blue]=== {bi('第 4 階段：強制黑箱威脅建模', 'Phase 4: Mandatory Black-Box Threat Modeling')} ===[/bold blue]")
-            sys_desc = system_description or f"Vibe-coded application in {os.path.basename(target_dir)}"
-            threat_report: ThreatModelReport = self.threat_modeler.model_system(
-                system_description=sys_desc,
-                # 目標擷取出的路由走 detected_routes 進入不可信通道，不在 Entrypoints 重複印出原始路由名
-                # Target-extracted routes enter the untrusted channel via detected_routes, never raw in Entrypoints
-                entrypoints=["Detected API route handlers"] if routes else ["HTTP/REST Endpoints"],
-                detected_routes=routes,
+            bb_tests, bb_suite, bb_results, bb_passed = self._phase5_blackbox(
+                threat_report, base_url, symbols, work_dir, progress
+            )
+            return self._phase6_report(
+                target_dir=target_dir,
+                work_dir=work_dir,
+                output_report_path=output_report_path,
+                output_format=output_format,
+                output_sarif_path=output_sarif_path,
                 symbols=symbols,
-                root_dir=work_dir,
-                ai_components=ai_components
-            )
-            n_threats = len(threat_report.threats)
-            self.console.print(f"[+] {bi('STRIDE 矩陣已建構', 'STRIDE Matrix Constructed')}: [bold yellow]{n_threats}[/bold yellow] {bi('個攻擊情境已識別。', 'attack scenarios identified.')}")
-            progress.update(phase=4, threat_model=threat_report)
-            for t in threat_report.threats:
-                self.console.print(f"   - [[bold magenta]{t.stride_category.value}[/bold magenta]] ({t.severity.value}) {escape(t.title)}")
-
-            # -------------------------------------------------------------
-            # 第 5 階段：威脅衍生的黑箱動態測試執行
-            # Phase 5: Threat-Derived Black-Box Dynamic Test Execution
-            # -------------------------------------------------------------
-            self.console.print(f"\n[bold blue]=== {bi('第 5 階段：威脅衍生的黑箱測試執行', 'Phase 5: Threat-Derived Black-Box Test Execution')} ===[/bold blue]")
-            bb_tests = self.scenario_builder.build_test_cases_from_threats(
-                threat_report.threats, base_url=base_url, symbols=symbols, root_dir=work_dir
-            )
-            progress.update(phase=5, blackbox_tests=bb_tests)
-            self.console.print(f"[+] {bi(f'已合成 [bold]{len(bb_tests)}[/bold] 個針對已識別威脅的黑箱攻擊腳本。', f'Synthesized [bold]{len(bb_tests)}[/bold] black-box attack scripts targeting identified threats.')}")
-
-            bb_suite = self.executor.execute_test_suite(
-                bb_tests,
-                working_dir=work_dir,
-                collect_coverage=False
-            )
-            progress.update(blackbox_results=bb_suite.results)
-            # 本來會算資安突破的失敗交給驗證者分類；過半數投 hardening 的改記為強化建議（docs/adr/0001）
-            # The failures that would be Breaches go to the verifiers; those a strict majority votes hardening become
-            # Hardening recommendations (docs/adr/0001)
-            bb_results = self.hardening_classifier().classify(
-                bb_suite.results, bb_tests, threat_report.threats, symbols, work_dir
-            )
-            bb_passed = sum(1 for r in bb_results if r.status == TestStatus.PASSED)
-            progress.update(blackbox_results=bb_results)
-            bb_tally = tally_evidence(bb_tests=bb_tests, bb_results=bb_results, threats=threat_report.threats)
-            bb_breaches = len(bb_tally.breaches.all)
-            # 強化建議另外計數，降級的失敗不會悄悄從資安突破數裡消失（#233）
-            # Hardening recommendations get their own count, so a demoted failure does not silently drop out of the
-            # Breach count (#233)
-            bb_hardening = len(bb_tally.hardening_recommendations.all)
-            # 未分類失敗不可悄悄地從閘門中消失（過去曾如此，導致攻擊腳本實際上
-            # 正對目標失敗時，整次執行的判定結果仍為 READY_TO_SHIP）
-            # An Unclassified failure must not silently disappear from the gate (it used to, letting the run
-            # pass as READY_TO_SHIP while an attack script was actually failing against the target)
-            bb_failed_unclassified = bb_tally.unclassified_failures.all
-            bb_not_run = len(bb_tally.blackbox_not_run.all)
-            untested_threats = list(bb_tally.untested_threats.all)
-            self.console.print(
-                f"[+] {bi('動態黑箱結果', 'Dynamic Black-Box Outcome')}: [green]{bb_passed} {bi('已防禦', 'Defended')}[/green] | "
-                f"[red]{bb_breaches} {bi('已確認突破', 'Confirmed Breaches')}[/red] | "
-                f"[yellow]{bb_hardening} {bi('強化建議', 'Hardening recommendations')}[/yellow] | "
-                f"[yellow]{len(bb_failed_unclassified)} {bi('失敗（未分類）', 'Failed (unclassified)')}[/yellow] | "
-                f"[yellow]{bb_not_run} {bi('錯誤／未執行', 'Error/Not Run')}[/yellow] | {len(untested_threats)} {bi('個威脅未測試', 'Threats Not Tested')}"
-            )
-
-            # -------------------------------------------------------------
-            # 第 6 階段：品質閘門綜合判定與報告
-            # Phase 6: Quality Gate Synthesis & Reporting
-            # -------------------------------------------------------------
-            self.console.print(f"\n[bold blue]=== {bi('第 6 階段：Commander 品質閘門綜合判定', 'Phase 6: Commander Quality Gate Synthesis')} ===[/bold blue]")
-            critical_threats = sum(1 for t in threat_report.threats if t.severity == FindingSeverity.CRITICAL)
-
-            js_reason = wb_suite.js_runner_problem or bb_suite.js_runner_problem
-            node_runtime = wb_suite.node_runtime or bb_suite.node_runtime
-            # 這次執行的完整證據計數：基準比對只在這裡做 ／ This run's full Evidence tally: the only baseline comparison
-            tally = tally_evidence(
-                wb_results=wb_results, bb_tests=bb_tests, bb_results=bb_results, static_findings=static_findings,
-                threats=threat_report.threats, confirmed_findings=debate_result.confirmed_findings,
-                target_dir=target_dir, baseline=self.baseline,
-            )
-            gate = evaluate(GateEvidence(
-                threat_report=threat_report,
-                tally=tally,
-                limits=GateLimits(
-                    max_model_calls=self.gateway.max_model_calls, max_files=self.max_files,
-                    max_file_bytes=self.max_file_bytes, mutation_min_score=self.settings.mutation.min_score,
-                ),
-                call_log=self.gateway.snapshot_call_log(),
-                review=ReviewEvidence(
-                    reviewers_configured=bool(self.multi_reviewer.reviewer_agents),
-                    reviewer_models=distinct_reviewer_models,
-                    verifier_models=self.settings.gateway.distinct_model_labels(
-                        sorted(set(self.debater.verifiers.values()))),
-                    arbitration_applied=debate_result.arbitration_applied,
-                    confirmed_findings=debate_result.confirmed_findings,
-                    findings_without_model_tests=wb_generated.findings_without_model_tests,
-                    truncated_symbols=self.multi_reviewer.truncated_symbols(symbols, root_dir=work_dir),
-                ),
-                scope=ScopeDisclosure(
-                    symbols_found=bool(symbols),
-                    detected_langs=detected_langs,
-                    parse_failures=scope.parse_failures,
-                    oversized_files=scope.oversized_files,
-                    unsafe_files=scope.unsafe_files,
-                    skipped_files=scope.skipped_files,
-                    unsupported_count=scope.unsupported_count,
-                    unsupported_languages=dict(scope.unsupported_languages),
-                    unsupported_files=scope.unsupported_files,
-                    incomplete_files=scan.incomplete_files,
-                    capped_hits=scan.capped_hits,
-                    config_files_not_fully_scanned=[
-                        *scope.skipped_config_files, *scope.oversized_config_files,
-                        *scan.incomplete_config_files],
-                    discovered_filtered_count=scope.discovered_filtered,
-                ),
-                static_findings=static_findings,
-                execution=ExecutionEvidence(
-                    wb_tests=wb_tests, bb_tests=bb_tests, wb_results=wb_results, bb_results=bb_results,
-                    js_runner_problem=js_reason,
-                    ts_problem=node_runtime.ts_problem if node_runtime else None,
-                    mutation_report=mutation_report,
-                    # docker 沙盒的 PYTHONPATH 只有目標；本機沙盒還有目標的父目錄
-                    # The docker sandbox's PYTHONPATH holds the target only; the local one also its parent
-                    runner_shadows=shadowed_runner_modules(
-                        work_dir, include_parent=not isinstance(self.sandbox, DockerSandbox)),
-                ),
-            ))
-            overall_status, inconclusive_reasons, recommendations = gate.verdict, gate.reasons, gate.recommendations
-            known_problems = list(tally.known_problems)
-            if known_problems and self.baseline is not None:
-                self.console.print(
-                    f"[yellow][!] {bi('基準', 'Baseline')}: "
-                    + bi(f"來自 {escape(self.baseline.path)} 的 {len(known_problems)} 個已知問題已列出但不計入",
-                         f"{len(known_problems)} known problem(s) from {escape(self.baseline.path)} are reported but not counted")
-                    + f" ({escape(', '.join(s.id for s in known_problems))})[/yellow]"
-                )
-            for reason in inconclusive_reasons:
-                # 原因裡有檔名與模型提到的名稱：escape 掉 rich 標記，`[red]` 才會原樣印出
-                # Reasons carry file names and names a model wrote: escape rich markup so `[red]` prints as is
-                self.console.print(f"[yellow][!] {bi('證據缺口', 'Evidence gap')}: {escape(reason)}[/yellow]")
-
-            commit, dirty = self._target_revision(target_dir)
-            run_meta = RunMetadata(
-                generated_at=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-                harness_version=__version__,
-                execution_mode=self.gateway.execution_mode,
-                config_path=self.config_path,
-                sandbox_provider=self.sandbox_provider,
-                target_path=os.path.abspath(target_dir),
-                target_git_commit=commit,
-                target_git_dirty=dirty,
-                file_filters=list(scope.filters),
-                node_runtime=node_runtime.label if node_runtime else None,
-                mutation_enabled=self.mutation_testing,
-                mutation_source=self.mutation_source,
-            )
-            calls_snapshot = self.gateway.snapshot_call_log()
-            live_usage_calls = [c for c in calls_snapshot if not c.cached]
-            actual_prompt_tokens = sum(c.prompt_tokens or 0 for c in live_usage_calls)
-            actual_completion_tokens = sum(c.completion_tokens or 0 for c in live_usage_calls)
-            actual_reasoning_tokens = sum(c.reasoning_tokens or 0 for c in live_usage_calls)
-            priced_costs = [c.cost_usd for c in live_usage_calls if c.cost_usd is not None]
-            actual_cost_usd = round(sum(priced_costs), 6) if priced_costs else None
-            summary = VibeHarnessSummary(
-                overall_status=overall_status,
-                run=run_meta,
-                total_whitebox_findings=len(raw_findings),
-                distinct_whitebox_findings=len(findings),
-                confirmed_whitebox_bugs=confirmed_majority,
-                whitebox_tests_passed=wb_passed,
-                whitebox_tests_failed=len(tally.whitebox_failures.all),
-                new_whitebox_tests_failed=len(tally.whitebox_failures.new),
-                whitebox_tests_not_run=len(tally.whitebox_not_run.all),
-                total_threats_modeled=len(threat_report.threats),
-                critical_threats_count=critical_threats,
-                blackbox_tests_passed=bb_passed,
-                blackbox_security_breaches=len(tally.breaches.all),
-                new_blackbox_security_breaches=len(tally.breaches.new),
-                blackbox_hardening_recommendations=len(tally.hardening_recommendations.all),
-                new_blackbox_hardening_recommendations=len(tally.hardening_recommendations.new),
-                blackbox_tests_failed=len(tally.unclassified_failures.all),
-                blackbox_tests_not_run=len(tally.blackbox_not_run.all),
-                untested_threat_ids=list(tally.untested_threats.all),
-                agent_calls=sorted_call_log(self.gateway.snapshot_call_log()),
-                inconclusive_reasons=inconclusive_reasons,
-                line_coverage_pct=cov_pct,
-                js_line_coverage_pct=js_cov_pct,
-                mutation=mutation_report,
-                detected_language=lang_str,
-                key_recommendations=recommendations,
+                scope=scope,
+                detected_langs=detected_langs,
+                lang_str=lang_str,
+                scan=scan,
                 static_findings=static_findings,
                 ai_components=ai_components,
                 reviewer_models=reviewer_models,
-                blocking_rule_hits=len(tally.blocking_rule_hits.all),
-                new_blocking_rule_hits=len(tally.blocking_rule_hits.new),
-                baseline_path=self.baseline.path if self.baseline else None,
-                baseline_suppressed=known_problems,
-                actual_prompt_tokens=actual_prompt_tokens,
-                actual_completion_tokens=actual_completion_tokens,
-                actual_reasoning_tokens=actual_reasoning_tokens,
-                actual_cost_usd=actual_cost_usd,
-            )
-
-            # 輸出報告
-            # Output report
-            report_args: Dict[str, Any] = dict(
-                summary=summary,
+                distinct_reviewer_models=distinct_reviewer_models,
+                raw_findings=raw_findings,
+                findings=findings,
                 debate_result=debate_result,
-                threat_model=threat_report,
-                whitebox_results=wb_results,
-                blackbox_results=bb_results,
-                target_path=target_dir
+                confirmed_majority=confirmed_majority,
+                wb_generated=wb_generated,
+                wb_tests=wb_tests,
+                wb_suite=wb_suite,
+                wb_results=wb_results,
+                cov_pct=cov_pct,
+                js_cov_pct=js_cov_pct,
+                wb_passed=wb_passed,
+                mutation_report=mutation_report,
+                threat_report=threat_report,
+                bb_tests=bb_tests,
+                bb_suite=bb_suite,
+                bb_results=bb_results,
+                bb_passed=bb_passed,
             )
-            # 測試程式碼是稽核軌跡的一部分（md / json）；SARIF 只承載發現
-            # The tests' code is part of the audit trail (md / json); SARIF carries findings only
-            test_args: Dict[str, Any] = dict(whitebox_tests=wb_tests, blackbox_tests=bb_tests)
-            if output_format == "json":
-                # generate_json_report 會在序列化前直接為靜態命中、確認發現、白箱失敗與黑箱突破印上 fingerprint，
-                # 不再需要先 json.loads 讀回再重新 json.dumps。
-                # generate_json_report stamps fingerprints directly onto static hits, confirmed findings, white-box failures,
-                # and black-box breaches before serializing, without a json.loads / json.dumps round-trip.
-                md_content = self.reporter.generate_json_report(**report_args, **test_args)
-            else:
-                md_content = self.reporter.generate_markdown_report(**report_args, **test_args)
-
-            with open(output_report_path, "w", encoding="utf-8") as f:
-                f.write(md_content)
-
-            self.console.print(f"[+] {bi('最終稽核報告已寫入', 'Final audit report written to')}: [bold green]{escape(output_report_path)}[/bold green]")
-
-            if output_sarif_path:
-                sarif_content = self.reporter.generate_sarif_report(symbols=symbols, **report_args)
-                with open(output_sarif_path, "w", encoding="utf-8") as f:
-                    f.write(sarif_content)
-                self.console.print(f"[+] {bi('SARIF 報告已寫入', 'SARIF report written to')}: [bold green]{escape(output_sarif_path)}[/bold green] ({bi('供 GitHub Code Scanning 使用', 'for GitHub Code Scanning')})")
-            verdict_color = {Verdict.READY_TO_SHIP: "green", Verdict.INCONCLUSIVE: "yellow"}.get(overall_status, "red")
-            self.console.print(Panel.fit(
-                f"[bold]{bi('品質閘門判定結果', 'Quality Gate Verdict')}:[/bold] [{verdict_color} bold]{overall_status}[/{verdict_color} bold]\n"
-                f"{bi('白箱通過', 'White-Box Passed')}: {wb_passed} | {bi('黑箱突破', 'Black-Box Breaches')}: {summary.blackbox_security_breaches}\n"
-                f"{bi('報告', 'Report')}: {escape(output_report_path)}",
-                title=bi("驗證摘要", "Verification Summary"),
-                border_style=verdict_color
-            ))
-
-            return summary
         except (Exception, KeyboardInterrupt) as exc:
             self._write_partial_report(output_report_path, target_dir, progress, exc)
             raise
+
+    def _phase1_extract(
+        self, target_dir: str, progress: Dict[str, Any]
+    ) -> Tuple[str, List[Any], Any, List[str], List[str], str, Any, List[Any], List[str]]:
+        """第 1 階段：AST 符號擷取、範圍收集與確定性 AI 資安規則掃描。
+        Phase 1: AST symbol extraction, scope collection, and deterministic AI-security rule scan."""
+        self.console.print(f"\n[bold blue]=== {bi('第 1 階段：AST 擷取與語意抽取', 'Phase 1: AST Ingestion & Semantic Extraction')} ===[/bold blue]")
+        # 單一檔案的目標會從其所在目錄執行測試
+        # A single-file target runs its tests from the containing directory
+        work_dir = self.work_dir_for(target_dir)
+        symbols, scope = self.select_symbols(target_dir)
+        self.scope = scope
+        if scope.filters:
+            n_out = scope.filtered_out
+            self.console.print(f"[+] {bi('檔案篩選', 'File selection')}: {escape('; '.join(scope.filters))} "
+                               f"({bi(f'{n_out} 個原始碼檔案依要求排除', f'{n_out} source file(s) left out by request')})")
+        routes = [s.name for s in symbols if s.symbol_type == "route"]
+        # 已排序，使列出的技術堆疊不受集合迭代順序影響而保持確定性
+        # Sorted so the reported stack is deterministic regardless of set iteration order
+        detected_langs = list(scope.detected_languages) or ["Python"]
+        lang_str = ", ".join(detected_langs)
+        self.console.print(f"[+] {bi('偵測到的目標技術堆疊', 'Detected Target Stack')}: [bold green]{lang_str}[/bold green]")
+        self.console.print(f"[+] {bi(f'已從目標檔案擷取 [bold]{len(symbols)}[/bold] 個程式碼符號。', f'Extracted [bold]{len(symbols)}[/bold] code symbols across target files.')}")
+        if routes:
+            self.console.print(f"[+] {bi(f'偵測到 [bold]{len(routes)}[/bold] 個 API 路由處理器', f'Detected [bold]{len(routes)}[/bold] API route handlers')}: {escape(', '.join(routes[:5]))}")
+
+        # 確定性規則在任何模型看到程式碼之前先執行：它們不會受到提示注入
+        # Deterministic rules run before any model sees the code: they cannot be prompt-injected
+        # 設定類檔案（.env、YAML、Dockerfile …）只在本機做密鑰掃描，絕不送給模型
+        # Configuration-like files (.env, YAML, Dockerfile ...) only get the local secret scan, never a model
+        scan = self.static_scanner.scan(scope.analyzed_files, scope.config_files)
+        static_findings = list(scan.findings)
+        progress.update(phase=1, static_findings=static_findings, symbols=len(symbols))
+        ai_components = list(scan.ai_components)
+        if ai_components:
+            self.console.print(
+                f"[+] {bi('偵測到的 AI/LLM 元件', 'AI/LLM components detected')}: [bold]{escape(', '.join(ai_components))}[/bold] "
+                f"({bi('已啟用 OWASP LLM Top 10 2026 威脅建模', 'OWASP LLM Top 10 2026 threat modeling enabled')})"
+            )
+        self.console.print(f"[+] {bi('確定性 AI 資安規則', 'Deterministic AI-security rules')}: [bold]{len(static_findings)}[/bold] {bi('次命中', 'hit(s)')}")
+        for sf in static_findings:
+            self.console.print(
+                f"   - [{sf.severity.value}] {sf.rule_id} {escape(sf.title)} "
+                f"({escape(os.path.basename(sf.file_path))}:{sf.line_number})"
+            )
+        return work_dir, symbols, scope, routes, detected_langs, lang_str, scan, static_findings, ai_components
+
+    def _phase2_review(
+        self,
+        symbols: List[Any],
+        work_dir: str,
+        ensemble_label: str,
+        distinct_reviewer_models: List[str],
+        progress: Dict[str, Any],
+    ) -> Tuple[List[Any], List[Any], MultiModelDebateResult, Optional[int]]:
+        """第 2 階段：異質多模型白箱審查、去重與跨模型辯論。
+        Phase 2: Heterogeneous multi-model white-box review, deduplication, and cross-model debate."""
+        self.console.print(f"\n[bold blue]=== {bi('第 2 階段：異質多模型白箱審查', 'Phase 2: Heterogeneous Multi-Model White-Box Review')} ===[/bold blue]")
+        raw_findings = self.multi_reviewer.review_symbols(symbols, root_dir=work_dir)
+        self.console.print(f"[+] {bi(f'已從 {escape(ensemble_label)} 收到 [bold]{len(raw_findings)}[/bold] 筆原始審查發現。', f'Received [bold]{len(raw_findings)}[/bold] raw review findings from {escape(ensemble_label)}.')}")
+        if len(distinct_reviewer_models) < 2:
+            # 同一模型的多個副本意見一致只是一致性，而非交叉佐證（OWASP LLM07:2026）
+            # Agreement among copies of one model is consistency, not corroboration (OWASP LLM07:2026)
+            self.console.print(f"[yellow][!] {bi('不同的審查模型少於兩個：跨模型驗證無法執行。', 'Fewer than two distinct reviewer models: cross-model verification cannot run.')}[/yellow]")
+        findings = deduplicate_findings(raw_findings)
+        progress.update(phase=2, findings=findings)
+        corroborated = sum(1 for f in findings if f.corroborated_by)
+        if len(findings) < len(raw_findings):
+            self.console.print(f"[+] {bi(f'重複項已合併為 [bold]{len(findings)}[/bold] 筆不同的發現（{corroborated} 筆由多個模型回報）。', f'Merged duplicates into [bold]{len(findings)}[/bold] distinct findings ({corroborated} reported by more than one model).')}")
+
+        self.console.print(f"[yellow]{bi('正在交叉驗證發現：每筆由未回報它的模型裁決……', 'Cross-verifying findings: each is ruled on by the models that did not report it...')}[/yellow]")
+        debate_result: MultiModelDebateResult = self.debater.arbitrate(findings, symbols=symbols, root_dir=work_dir)
+        progress.update(debate=debate_result)
+        if debate_result.arbitration_applied:
+            ratio_display = agreement_display(debate_result)
+            n_disputed = len(debate_result.disputed_findings)
+            self.console.print(f"[+] {bi('跨模型一致度', 'Cross-Model Agreement')}: [bold green]{ratio_display}[/bold green] | {bi(f'{n_disputed} 筆有爭議', f'{n_disputed} disputed')}")
+        else:
+            self.console.print(f"[yellow][!] {bi('未套用跨模型驗證；發現是未經過濾的審查者假設。', 'Cross-model verification not applied; findings are unfiltered reviewer hypotheses.')}[/yellow]")
+        # 沒有套用驗證就沒有任何發現被確認：它們仍是未經過濾的假設，已確認數為 None（JSON 為 null、報告顯示 N/A），
+        # 不是 0 —— 0 會被讀成「審查過、沒有缺陷」
+        # Without verification nothing was confirmed: the findings stay unfiltered hypotheses, so the
+        # confirmed count is None (null in JSON, N/A in the report), not 0, which would read as "reviewed, no flaws"
+        confirmed_majority: Optional[int] = (
+            len(debate_result.confirmed_findings) - debate_result.undecided_count
+            if debate_result.arbitration_applied else None
+        )
+        if debate_result.arbitration_applied:
+            n_tie = debate_result.undecided_count
+            tie_note = f" (+{bi(f'{n_tie} 個未決的平手已保留供測試', f'{n_tie} undecided tie(s) kept for testing')})" if n_tie else ""
+            self.console.print(f"[+] {bi('已確認的缺陷假設', 'Confirmed Defect Hypotheses')}: [bold red]{confirmed_majority}[/bold red]{tie_note}")
+        else:
+            n_unverified = len(debate_result.confirmed_findings)
+            self.console.print(
+                f"[+] {bi('已確認的缺陷假設', 'Confirmed Defect Hypotheses')}: [bold]N/A[/bold] "
+                f"({bi(f'{n_unverified} 個未經驗證的假設交付測試', f'{n_unverified} unverified hypotheses passed to testing')})"
+            )
+        return raw_findings, findings, debate_result, confirmed_majority
+
+    def _phase3_whitebox(
+        self,
+        debate_result: MultiModelDebateResult,
+        symbols: List[Any],
+        work_dir: str,
+        progress: Dict[str, Any],
+    ) -> Tuple[Any, List[Any], Any, List[Any], Optional[float], Optional[float], int, Optional[MutationReport]]:
+        """第 3 階段與第 3.5 階段：白箱測試產生、沙盒執行與選用的突變測試。
+        Phase 3 and Phase 3.5: white-box test generation, sandbox execution, and optional mutation testing."""
+        self.console.print(f"\n[bold blue]=== {bi('第 3 階段：白箱測試產生與沙盒執行', 'Phase 3: White-Box Test Generation & Sandbox Execution')} ===[/bold blue]")
+        wb_generated = self.whitebox_test_gen.generate_tests_for_findings(
+            debate_result.confirmed_findings, symbols, root_dir=work_dir
+        )
+        wb_tests = wb_generated.tests
+        progress.update(phase=3, whitebox_tests=wb_tests)
+        self.console.print(f"[+] {bi(f'已產生 [bold]{len(wb_tests)}[/bold] 個針對性的 Pytest 單元／邊界測試（含自我修復驗證）。', f'Generated [bold]{len(wb_tests)}[/bold] targeted Pytest unit/boundary tests (with self-healing validation).')}")
+
+        wb_suite = self.executor.execute_test_suite(
+            wb_tests,
+            working_dir=work_dir,
+            collect_coverage=True
+        )
+        wb_results, cov_pct = wb_suite.results, wb_suite.python_coverage_pct
+        # JS/TS 的行涵蓋率另外存放（cov_pct 維持只代表 Python）；收集不到時執行器已記錄原因，不算證據缺口（與 Python 一致）
+        # JS/TS line coverage is kept separately (cov_pct keeps meaning Python); when it could not be collected the
+        # executor has logged why, and it is not an evidence gap (same as Python)
+        js_cov_pct = wb_suite.js_coverage_pct
+        wb_passed = sum(1 for r in wb_results if r.status == TestStatus.PASSED)
+        progress.update(whitebox_results=wb_results)
+        # 到這一步為止的證據計數：console 只讀「全部」 ／ The Evidence tally so far: the console reads only "all"
+        wb_tally = tally_evidence(wb_results=wb_results)
+        wb_failed, wb_not_run = len(wb_tally.whitebox_failures.all), len(wb_tally.whitebox_not_run.all)
+        cov_display = f"{cov_pct:.1f}%" if cov_pct is not None else "N/A"
+        js_cov_display = ""
+        if any(t.language != "python" for t in wb_tests):
+            js_cov_display = (f" | {bi('行涵蓋率（JS/TS）', 'Line Coverage (JS/TS)')}: [bold cyan]"
+                              f"{f'{js_cov_pct:.1f}%' if js_cov_pct is not None else 'N/A'}[/bold cyan]")
+        self.console.print(
+            f"[+] {bi('白箱執行結果', 'White-Box Execution Outcome')}: [green]{wb_passed} {bi('通過', 'Passed')}[/green] | "
+            f"[red]{wb_failed} {bi('失敗／已暴露', 'Failed/Exposed')}[/red] | [yellow]{wb_not_run} {bi('錯誤／未執行', 'Error/Not Run')}[/yellow] | "
+            f"{bi('行涵蓋率（Python）', 'Line Coverage (Python)')}: [bold cyan]{cov_display}[/bold cyan]{js_cov_display}"
+        )
+
+        # 第 3.5 階段：突變測試（選用，--mutation） ／ Phase 3.5: Mutation Testing (optional, --mutation)
+        mutation_report: Optional[MutationReport] = None
+        if self.mutation_testing:
+            self.console.print(f"\n[bold blue]=== {bi('第 3.5 階段：突變測試', 'Phase 3.5: Mutation Testing')} ===[/bold blue]")
+            try:
+                mutation_report = run_mutation_testing(
+                    self.executor.run_mutant_batch, wb_tests, wb_results, debate_result.confirmed_findings, symbols,
+                    work_dir, self.settings.mutation.max_mutants, self.settings.mutation.timeout,
+                    self.settings.mutation.max_copy_mb,
+                )
+            except Exception as e:  # 突變測試出錯不能拖垮整個稽核：揭露為證據缺口 ／ a mutation failure must not sink the audit: disclosed as an evidence gap
+                logger.error(bi(f"突變測試失敗：{type(e).__name__}", f"Mutation testing failed: {type(e).__name__}") + f": {self.gateway._safe_reason(str(e))}")
+                mutation_report = MutationReport(enabled=True, skipped_reason=bi(
+                    f"突變測試執行失敗（{type(e).__name__}）", f"mutation testing failed ({type(e).__name__})"))
+            progress.update(mutation=mutation_report)
+            if mutation_report.skipped_reason and mutation_report.score is None:
+                self.console.print(f"[!] {bi('突變測試沒有結論', 'Mutation testing has no conclusion')}: {escape(mutation_report.skipped_reason)}")
+            else:
+                score_text = f"{mutation_report.score:.1f}%" if mutation_report.score is not None else "N/A"
+                self.console.print(
+                    f"[+] {bi('突變測試結果', 'Mutation Testing Outcome')}: [green]{mutation_report.killed} {bi('殺死', 'Killed')}[/green] | "
+                    f"[red]{mutation_report.survived} {bi('存活', 'Survived')}[/red] | [yellow]{mutation_report.invalid} {bi('無效', 'Invalid')}[/yellow] | "
+                    f"{bi('分數', 'Score')}: [bold cyan]{score_text}[/bold cyan]"
+                )
+        return wb_generated, wb_tests, wb_suite, wb_results, cov_pct, js_cov_pct, wb_passed, mutation_report
+
+    def _phase4_threat_model(
+        self,
+        target_dir: str,
+        system_description: Optional[str],
+        routes: List[str],
+        symbols: List[Any],
+        work_dir: str,
+        ai_components: List[str],
+        progress: Dict[str, Any],
+    ) -> ThreatModelReport:
+        """第 4 階段：強制黑箱威脅建模（STRIDE 與 OWASP）。
+        Phase 4: Mandatory black-box threat modeling (STRIDE & OWASP)."""
+        self.console.print(f"\n[bold blue]=== {bi('第 4 階段：強制黑箱威脅建模', 'Phase 4: Mandatory Black-Box Threat Modeling')} ===[/bold blue]")
+        sys_desc = system_description or f"Vibe-coded application in {os.path.basename(target_dir)}"
+        threat_report: ThreatModelReport = self.threat_modeler.model_system(
+            system_description=sys_desc,
+            # 目標擷取出的路由走 detected_routes 進入不可信通道，不在 Entrypoints 重複印出原始路由名
+            # Target-extracted routes enter the untrusted channel via detected_routes, never raw in Entrypoints
+            entrypoints=["Detected API route handlers"] if routes else ["HTTP/REST Endpoints"],
+            detected_routes=routes,
+            symbols=symbols,
+            root_dir=work_dir,
+            ai_components=ai_components
+        )
+        n_threats = len(threat_report.threats)
+        self.console.print(f"[+] {bi('STRIDE 矩陣已建構', 'STRIDE Matrix Constructed')}: [bold yellow]{n_threats}[/bold yellow] {bi('個攻擊情境已識別。', 'attack scenarios identified.')}")
+        progress.update(phase=4, threat_model=threat_report)
+        for t in threat_report.threats:
+            self.console.print(f"   - [[bold magenta]{t.stride_category.value}[/bold magenta]] ({t.severity.value}) {escape(t.title)}")
+        return threat_report
+
+    def _phase5_blackbox(
+        self,
+        threat_report: ThreatModelReport,
+        base_url: Optional[str],
+        symbols: List[Any],
+        work_dir: str,
+        progress: Dict[str, Any],
+    ) -> Tuple[List[Any], Any, List[Any], int]:
+        """第 5 階段：威脅衍生的黑箱動態測試執行與強化建議分類。
+        Phase 5: Threat-derived black-box dynamic test execution and hardening classification."""
+        self.console.print(f"\n[bold blue]=== {bi('第 5 階段：威脅衍生的黑箱測試執行', 'Phase 5: Threat-Derived Black-Box Test Execution')} ===[/bold blue]")
+        bb_tests = self.scenario_builder.build_test_cases_from_threats(
+            threat_report.threats, base_url=base_url, symbols=symbols, root_dir=work_dir
+        )
+        progress.update(phase=5, blackbox_tests=bb_tests)
+        self.console.print(f"[+] {bi(f'已合成 [bold]{len(bb_tests)}[/bold] 個針對已識別威脅的黑箱攻擊腳本。', f'Synthesized [bold]{len(bb_tests)}[/bold] black-box attack scripts targeting identified threats.')}")
+
+        bb_suite = self.executor.execute_test_suite(
+            bb_tests,
+            working_dir=work_dir,
+            collect_coverage=False
+        )
+        progress.update(blackbox_results=bb_suite.results)
+        # 本來會算資安突破的失敗交給驗證者分類；過半數投 hardening 的改記為強化建議（docs/adr/0001）
+        # The failures that would be Breaches go to the verifiers; those a strict majority votes hardening become
+        # Hardening recommendations (docs/adr/0001)
+        bb_results = self.hardening_classifier().classify(
+            bb_suite.results, bb_tests, threat_report.threats, symbols, work_dir
+        )
+        bb_passed = sum(1 for r in bb_results if r.status == TestStatus.PASSED)
+        progress.update(blackbox_results=bb_results)
+        bb_tally = tally_evidence(bb_tests=bb_tests, bb_results=bb_results, threats=threat_report.threats)
+        bb_breaches = len(bb_tally.breaches.all)
+        # 強化建議另外計數，降級的失敗不會悄悄從資安突破數裡消失（#233）
+        # Hardening recommendations get their own count, so a demoted failure does not silently drop out of the
+        # Breach count (#233)
+        bb_hardening = len(bb_tally.hardening_recommendations.all)
+        # 未分類失敗不可悄悄地從閘門中消失（過去曾如此，導致攻擊腳本實際上
+        # 正對目標失敗時，整次執行的判定結果仍為 READY_TO_SHIP）
+        # An Unclassified failure must not silently disappear from the gate (it used to, letting the run
+        # pass as READY_TO_SHIP while an attack script was actually failing against the target)
+        bb_failed_unclassified = bb_tally.unclassified_failures.all
+        bb_not_run = len(bb_tally.blackbox_not_run.all)
+        untested_threats = list(bb_tally.untested_threats.all)
+        self.console.print(
+            f"[+] {bi('動態黑箱結果', 'Dynamic Black-Box Outcome')}: [green]{bb_passed} {bi('已防禦', 'Defended')}[/green] | "
+            f"[red]{bb_breaches} {bi('已確認突破', 'Confirmed Breaches')}[/red] | "
+            f"[yellow]{bb_hardening} {bi('強化建議', 'Hardening recommendations')}[/yellow] | "
+            f"[yellow]{len(bb_failed_unclassified)} {bi('失敗（未分類）', 'Failed (unclassified)')}[/yellow] | "
+            f"[yellow]{bb_not_run} {bi('錯誤／未執行', 'Error/Not Run')}[/yellow] | {len(untested_threats)} {bi('個威脅未測試', 'Threats Not Tested')}"
+        )
+        return bb_tests, bb_suite, bb_results, bb_passed
+
+    def _phase6_report(
+        self,
+        *,
+        target_dir: str,
+        work_dir: str,
+        output_report_path: str,
+        output_format: str,
+        output_sarif_path: Optional[str],
+        symbols: List[Any],
+        scope: Any,
+        detected_langs: List[str],
+        lang_str: str,
+        scan: Any,
+        static_findings: List[Any],
+        ai_components: List[str],
+        reviewer_models: List[str],
+        distinct_reviewer_models: List[str],
+        raw_findings: List[Any],
+        findings: List[Any],
+        debate_result: MultiModelDebateResult,
+        confirmed_majority: Optional[int],
+        wb_generated: Any,
+        wb_tests: List[Any],
+        wb_suite: Any,
+        wb_results: List[Any],
+        cov_pct: Optional[float],
+        js_cov_pct: Optional[float],
+        wb_passed: int,
+        mutation_report: Optional[MutationReport],
+        threat_report: ThreatModelReport,
+        bb_tests: List[Any],
+        bb_suite: Any,
+        bb_results: List[Any],
+        bb_passed: int,
+    ) -> VibeHarnessSummary:
+        """第 6 階段：品質閘門綜合判定、摘要組裝與報告／SARIF 輸出。
+        Phase 6: Quality Gate synthesis, summary assembly, and report / SARIF output."""
+        self.console.print(f"\n[bold blue]=== {bi('第 6 階段：Commander 品質閘門綜合判定', 'Phase 6: Commander Quality Gate Synthesis')} ===[/bold blue]")
+        critical_threats = sum(1 for t in threat_report.threats if t.severity == FindingSeverity.CRITICAL)
+
+        js_reason = wb_suite.js_runner_problem or bb_suite.js_runner_problem
+        node_runtime = wb_suite.node_runtime or bb_suite.node_runtime
+        # 這次執行的完整證據計數：基準比對只在這裡做 ／ This run's full Evidence tally: the only baseline comparison
+        tally = tally_evidence(
+            wb_results=wb_results, bb_tests=bb_tests, bb_results=bb_results, static_findings=static_findings,
+            threats=threat_report.threats, confirmed_findings=debate_result.confirmed_findings,
+            target_dir=target_dir, baseline=self.baseline,
+        )
+        gate = evaluate(GateEvidence(
+            threat_report=threat_report,
+            tally=tally,
+            limits=GateLimits(
+                max_model_calls=self.gateway.max_model_calls, max_files=self.max_files,
+                max_file_bytes=self.max_file_bytes, mutation_min_score=self.settings.mutation.min_score,
+            ),
+            call_log=self.gateway.snapshot_call_log(),
+            review=ReviewEvidence(
+                reviewers_configured=bool(self.multi_reviewer.reviewer_agents),
+                reviewer_models=distinct_reviewer_models,
+                verifier_models=self.settings.gateway.distinct_model_labels(
+                    sorted(set(self.debater.verifiers.values()))),
+                arbitration_applied=debate_result.arbitration_applied,
+                confirmed_findings=debate_result.confirmed_findings,
+                findings_without_model_tests=wb_generated.findings_without_model_tests,
+                truncated_symbols=self.multi_reviewer.truncated_symbols(symbols, root_dir=work_dir),
+            ),
+            scope=ScopeDisclosure(
+                symbols_found=bool(symbols),
+                detected_langs=detected_langs,
+                parse_failures=scope.parse_failures,
+                oversized_files=scope.oversized_files,
+                unsafe_files=scope.unsafe_files,
+                skipped_files=scope.skipped_files,
+                unsupported_count=scope.unsupported_count,
+                unsupported_languages=dict(scope.unsupported_languages),
+                unsupported_files=scope.unsupported_files,
+                incomplete_files=scan.incomplete_files,
+                capped_hits=scan.capped_hits,
+                config_files_not_fully_scanned=[
+                    *scope.skipped_config_files, *scope.oversized_config_files,
+                    *scan.incomplete_config_files],
+                discovered_filtered_count=scope.discovered_filtered,
+            ),
+            static_findings=static_findings,
+            execution=ExecutionEvidence(
+                wb_tests=wb_tests, bb_tests=bb_tests, wb_results=wb_results, bb_results=bb_results,
+                js_runner_problem=js_reason,
+                ts_problem=node_runtime.ts_problem if node_runtime else None,
+                mutation_report=mutation_report,
+                # docker 沙盒的 PYTHONPATH 只有目標；本機沙盒還有目標的父目錄
+                # The docker sandbox's PYTHONPATH holds the target only; the local one also its parent
+                runner_shadows=shadowed_runner_modules(
+                    work_dir, include_parent=not isinstance(self.sandbox, DockerSandbox)),
+            ),
+        ))
+        overall_status, inconclusive_reasons, recommendations = gate.verdict, gate.reasons, gate.recommendations
+        known_problems = list(tally.known_problems)
+        if known_problems and self.baseline is not None:
+            self.console.print(
+                f"[yellow][!] {bi('基準', 'Baseline')}: "
+                + bi(f"來自 {escape(self.baseline.path)} 的 {len(known_problems)} 個已知問題已列出但不計入",
+                     f"{len(known_problems)} known problem(s) from {escape(self.baseline.path)} are reported but not counted")
+                + f" ({escape(', '.join(s.id for s in known_problems))})[/yellow]"
+            )
+        for reason in inconclusive_reasons:
+            # 原因裡有檔名與模型提到的名稱：escape 掉 rich 標記，`[red]` 才會原樣印出
+            # Reasons carry file names and names a model wrote: escape rich markup so `[red]` prints as is
+            self.console.print(f"[yellow][!] {bi('證據缺口', 'Evidence gap')}: {escape(reason)}[/yellow]")
+
+        commit, dirty = self._target_revision(target_dir)
+        run_meta = RunMetadata(
+            generated_at=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+            harness_version=__version__,
+            execution_mode=self.gateway.execution_mode,
+            config_path=self.config_path,
+            sandbox_provider=self.sandbox_provider,
+            target_path=os.path.abspath(target_dir),
+            target_git_commit=commit,
+            target_git_dirty=dirty,
+            file_filters=list(scope.filters),
+            node_runtime=node_runtime.label if node_runtime else None,
+            mutation_enabled=self.mutation_testing,
+            mutation_source=self.mutation_source,
+        )
+        calls_snapshot = self.gateway.snapshot_call_log()
+        live_usage_calls = [c for c in calls_snapshot if not c.cached]
+        actual_prompt_tokens = sum(c.prompt_tokens or 0 for c in live_usage_calls)
+        actual_completion_tokens = sum(c.completion_tokens or 0 for c in live_usage_calls)
+        actual_reasoning_tokens = sum(c.reasoning_tokens or 0 for c in live_usage_calls)
+        priced_costs = [c.cost_usd for c in live_usage_calls if c.cost_usd is not None]
+        actual_cost_usd = round(sum(priced_costs), 6) if priced_costs else None
+        summary = VibeHarnessSummary(
+            overall_status=overall_status,
+            run=run_meta,
+            total_whitebox_findings=len(raw_findings),
+            distinct_whitebox_findings=len(findings),
+            confirmed_whitebox_bugs=confirmed_majority,
+            whitebox_tests_passed=wb_passed,
+            whitebox_tests_failed=len(tally.whitebox_failures.all),
+            new_whitebox_tests_failed=len(tally.whitebox_failures.new),
+            whitebox_tests_not_run=len(tally.whitebox_not_run.all),
+            total_threats_modeled=len(threat_report.threats),
+            critical_threats_count=critical_threats,
+            blackbox_tests_passed=bb_passed,
+            blackbox_security_breaches=len(tally.breaches.all),
+            new_blackbox_security_breaches=len(tally.breaches.new),
+            blackbox_hardening_recommendations=len(tally.hardening_recommendations.all),
+            new_blackbox_hardening_recommendations=len(tally.hardening_recommendations.new),
+            blackbox_tests_failed=len(tally.unclassified_failures.all),
+            blackbox_tests_not_run=len(tally.blackbox_not_run.all),
+            untested_threat_ids=list(tally.untested_threats.all),
+            agent_calls=sorted_call_log(self.gateway.snapshot_call_log()),
+            inconclusive_reasons=inconclusive_reasons,
+            line_coverage_pct=cov_pct,
+            js_line_coverage_pct=js_cov_pct,
+            mutation=mutation_report,
+            detected_language=lang_str,
+            key_recommendations=recommendations,
+            static_findings=static_findings,
+            ai_components=ai_components,
+            reviewer_models=reviewer_models,
+            blocking_rule_hits=len(tally.blocking_rule_hits.all),
+            new_blocking_rule_hits=len(tally.blocking_rule_hits.new),
+            baseline_path=self.baseline.path if self.baseline else None,
+            baseline_suppressed=known_problems,
+            actual_prompt_tokens=actual_prompt_tokens,
+            actual_completion_tokens=actual_completion_tokens,
+            actual_reasoning_tokens=actual_reasoning_tokens,
+            actual_cost_usd=actual_cost_usd,
+        )
+
+        # 輸出報告
+        # Output report
+        report_args: Dict[str, Any] = dict(
+            summary=summary,
+            debate_result=debate_result,
+            threat_model=threat_report,
+            whitebox_results=wb_results,
+            blackbox_results=bb_results,
+            target_path=target_dir
+        )
+        # 測試程式碼是稽核軌跡的一部分（md / json）；SARIF 只承載發現
+        # The tests' code is part of the audit trail (md / json); SARIF carries findings only
+        test_args: Dict[str, Any] = dict(whitebox_tests=wb_tests, blackbox_tests=bb_tests)
+        if output_format == "json":
+            # generate_json_report 會在序列化前直接為靜態命中、確認發現、白箱失敗與黑箱突破印上 fingerprint，
+            # 不再需要先 json.loads 讀回再重新 json.dumps。
+            # generate_json_report stamps fingerprints directly onto static hits, confirmed findings, white-box failures,
+            # and black-box breaches before serializing, without a json.loads / json.dumps round-trip.
+            md_content = self.reporter.generate_json_report(**report_args, **test_args)
+        else:
+            md_content = self.reporter.generate_markdown_report(**report_args, **test_args)
+
+        with open(output_report_path, "w", encoding="utf-8") as f:
+            f.write(md_content)
+
+        self.console.print(f"[+] {bi('最終稽核報告已寫入', 'Final audit report written to')}: [bold green]{escape(output_report_path)}[/bold green]")
+
+        if output_sarif_path:
+            sarif_content = self.reporter.generate_sarif_report(symbols=symbols, **report_args)
+            with open(output_sarif_path, "w", encoding="utf-8") as f:
+                f.write(sarif_content)
+            self.console.print(f"[+] {bi('SARIF 報告已寫入', 'SARIF report written to')}: [bold green]{escape(output_sarif_path)}[/bold green] ({bi('供 GitHub Code Scanning 使用', 'for GitHub Code Scanning')})")
+        verdict_color = {Verdict.READY_TO_SHIP: "green", Verdict.INCONCLUSIVE: "yellow"}.get(overall_status, "red")
+        self.console.print(Panel.fit(
+            f"[bold]{bi('品質閘門判定結果', 'Quality Gate Verdict')}:[/bold] [{verdict_color} bold]{overall_status}[/{verdict_color} bold]\n"
+            f"{bi('白箱通過', 'White-Box Passed')}: {wb_passed} | {bi('黑箱突破', 'Black-Box Breaches')}: {summary.blackbox_security_breaches}\n"
+            f"{bi('報告', 'Report')}: {escape(output_report_path)}",
+            title=bi("驗證摘要", "Verification Summary"),
+            border_style=verdict_color
+        ))
+
+        return summary
 
 
     def _write_partial_report(self, output_report_path: str, target_dir: str, progress: Dict[str, Any], exc: BaseException) -> None:
