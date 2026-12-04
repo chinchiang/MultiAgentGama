@@ -3,9 +3,10 @@ Deterministic AI-security static scanning for JS/TS files (VH-AI-005 and VH-AI-0
 """
 
 import re
-from typing import Callable, List, Pattern, Set, Tuple
+import time
+from typing import Callable, Dict, List, Optional, Pattern, Set, Tuple
 
-from vibeharness.core.js_lex import JSX_EXTENSIONS, mask_js_source, match_delim
+from vibeharness.core.js_lex import JSX_EXTENSIONS, mask_js_source
 from vibeharness.core.models import StaticFinding
 
 _JS_CALL_RE = re.compile(
@@ -21,11 +22,148 @@ _JS_TAINT_ASSIGN_RE = re.compile(
     r"\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]{1,200})\})\s*=\s*(?:await\s+)?[^;]{0,400}"
     r"\b(?:completions\.create|messages\.create|generateContent|generateText|streamText|responses\.create)\b"
 )
-# 獨立 eval/Function/exec/execSync/spawnSync（不誤配 RegExp.exec）或 .query(...) 第一引數（不誤配參數化 SQL）（#315）
-# Standalone eval/Function/exec/execSync/spawnSync (not RegExp.exec) or .query() first arg (not parameterized SQL) (#315)
-_JS_SINK_HEAD_RE = re.compile(
-    r"(?:(?<![.\w$])(?:eval|Function|exec|execSync|spawnSync)|\.query)\s*\("
+# 衍生賦值（供有限不動點污染傳遞，最多 4 輪）：支援 const/let/var 宣告、物件解構與一般重新指派（#338）
+# Derived assignments (for bounded fixpoint taint propagation, up to 4 rounds): const/let/var, destructuring, reassignment (#338)
+_JS_DERIVED_ASSIGN_RE = re.compile(
+    r"(?:\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]{1,200})\})|(?<![.\w$])([A-Za-z_$][\w$]*))\s*=(?!=)\s*([^\n;]{1,400})"
 )
+# 獨立執行匯點、成員執行匯點（child_process/cp/vm，仍不誤配 RegExp.exec）與 SQL .query/.execute 第一引數（#315、#338）
+# Standalone exec sinks, member exec/vm sinks (still avoiding RegExp.exec), and SQL .query/.execute first arg (#315, #338)
+_JS_SINK_HEAD_RE = re.compile(
+    r"(?:"
+    r"(?<![.\w$])(?:eval|Function|exec|execSync|spawn|spawnSync|execFile|execFileSync)"
+    r"|\b(?:child_process|childProcess|cp|proc)\s*\.\s*(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)"
+    r"|\bvm\s*\.\s*(?:runInNewContext|runInThisContext|runInContext|compileFunction)"
+    r"|\.(?:query|execute)"
+    r")\s*\("
+)
+_MAX_TAINT_ROUNDS = 4
+
+
+def _paren_pairs(masked: str) -> Dict[int, int]:
+    """一次線性掃描建立 `(` -> `)` 的索引配對表，避免未閉合括號造成 O(N²) 掃描（#338）。
+    Single linear pass building a `(` -> `)` index map to avoid O(N^2) scanning on unclosed parentheses (#338)."""
+    pairs: Dict[int, int] = {}
+    stack: List[int] = []
+    for i, ch in enumerate(masked):
+        if ch == "(":
+            stack.append(i)
+        elif ch == ")" and stack:
+            pairs[stack.pop()] = i
+    return pairs
+
+
+def _mask_js_keeping_interpolations(text: str, masked: str) -> str:
+    """保留模板字串 `${...}` 插值內的程式碼（仍遮罩註解與一般字串，維持相同長度與行號），讓 VH-AI-006 能偵測樣板注入（#338）。
+    Preserves code inside template-literal `${...}` interpolations (keeping comments and static strings blanked,
+    same length and line numbers) so VH-AI-006 catches template-literal sinks (#338)."""
+    if "`" not in masked:
+        return masked
+    out = list(masked)
+    n = len(text)
+    i = 0
+    while i < n:
+        if masked[i] != "`":
+            i += 1
+            continue
+        # 遇到未被遮罩的起始反引號：用顯式堆疊還原所有 `${...}` 內的程式碼
+        # Authentic opening backtick: use an explicit stack to restore code inside every `${...}` interpolation
+        stack: List[Optional[int]] = [None]
+        i += 1
+        while stack and i < n:
+            top = stack[-1]
+            c = text[i]
+            if top is None:
+                if c == "`":
+                    stack.pop()
+                    i += 1
+                    continue
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == "$" and i + 1 < n and text[i + 1] == "{":
+                    stack.append(1)
+                    i += 2
+                    continue
+                i += 1
+                continue
+            # 在 `${...}` 插值內部 ／ Inside a `${...}` interpolation
+            nxt = text[i + 1] if i + 1 < n else ""
+            if c == "/" and nxt == "/":
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            if c == "/" and nxt == "*":
+                end = text.find("*/", i + 2)
+                i = n if end < 0 else end + 2
+                continue
+            if c in ("'", '"'):
+                quote = c
+                i += 1
+                while i < n and text[i] != "\n":
+                    if text[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if text[i] == quote:
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if c == "`":
+                stack.append(None)
+                i += 1
+                continue
+            if c == "{":
+                stack[-1] = top + 1
+                out[i] = c
+                i += 1
+                continue
+            if c == "}":
+                if top == 1:
+                    stack.pop()
+                else:
+                    stack[-1] = top - 1
+                    out[i] = c
+                i += 1
+                continue
+            out[i] = c
+            i += 1
+    return "".join(out)
+
+
+def _first_top_level_arg(inner: str) -> str:
+    """取出呼叫括號內第一個頂層引數（忽略巢狀括號內的逗號），供 SQL `.query`/`.execute` 檢查使用（#338）。
+    Returns the first top-level argument inside call parens (ignoring commas in nested delimiters) for SQL checks (#338)."""
+    depth = 0
+    for i, ch in enumerate(inner):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            return inner[:i]
+    return inner
+
+
+def _extract_binding_names(single: Optional[str], destructured: Optional[str], bare: Optional[str] = None) -> List[str]:
+    """從宣告／解構／指派比對結果取出變數名稱清單。
+    Extracts bound variable names from a declaration, destructuring pattern, or bare assignment match."""
+    names: List[str] = []
+    if single:
+        names.append(single)
+    elif bare:
+        names.append(bare)
+    elif destructured:
+        for part in destructured.split(","):
+            part = part.strip().lstrip(".")
+            if not part:
+                continue
+            # 支援解構別名 `{ text: out }` 與預設值 `{ text = "" }` ／ Support `{ text: out }` and `{ text = "" }`
+            target = part.split(":", 1)[1] if ":" in part else part
+            target = target.split("=", 1)[0].strip()
+            if re.fullmatch(r"[A-Za-z_$][\w$]*", target):
+                names.append(target)
+    return names
 
 
 def js_without_comments(text: str, masked: str) -> str:
@@ -61,20 +199,32 @@ def scan_js_file(
     text: str,
     package_re: Pattern[str],
     make_finding: Callable[[str, str, int, str], StaticFinding],
+    deadline: Optional[float] = None,
+    on_timeout: Optional[Callable[[], None]] = None,
 ) -> Tuple[List[StaticFinding], Set[str]]:
-    """對 JS/TS 檔案偵測 AI 套件（忽略註解）並執行 VH-AI-005（未設輸出上限）與 VH-AI-006（輸出流入執行／SQL 匯點）（#300、#315）。
+    """對 JS/TS 檔案偵測 AI 套件（忽略註解）並執行 VH-AI-005（未設輸出上限）與 VH-AI-006（輸出流入執行／SQL 匯點）（#300、#315、#338）。
     Detects AI SDK imports in JS/TS files (ignoring comments) and runs VH-AI-005 (uncapped LLM calls) and
-    VH-AI-006 (model output reaching eval / exec / SQL sinks) (#300, #315)."""
+    VH-AI-006 (model output reaching eval / exec / SQL sinks) (#300, #315, #338)."""
+    def _timed_out() -> bool:
+        if deadline is not None and time.monotonic() > deadline:
+            if on_timeout is not None:
+                on_timeout()
+            return True
+        return False
+
     masked = mask_js_source(text, jsx=path.lower().endswith(JSX_EXTENSIONS))
     clean = js_without_comments(text, masked)
     components = set(package_re.findall(clean))
     if not components:
         return [], set()
 
+    pairs = _paren_pairs(masked)
     findings: List[StaticFinding] = []
-    for m in _JS_CALL_RE.finditer(masked):
+    for idx, m in enumerate(_JS_CALL_RE.finditer(masked)):
+        if (idx & 255) == 0 and _timed_out():
+            return findings, components
         open_idx = m.end() - 1
-        close_idx = match_delim(masked, open_idx, "(", ")")
+        close_idx = pairs.get(open_idx)
         if close_idx is None:
             continue
         args_masked = masked[open_idx + 1:close_idx]
@@ -84,30 +234,44 @@ def scan_js_file(
         evidence = clean[m.start():min(close_idx + 1, m.start() + 120)].replace("\n", " ")
         findings.append(make_finding("VH-AI-005", path, line_no, evidence))
 
+    code_with_interp = _mask_js_keeping_interpolations(text, masked)
     tainted: Set[str] = set()
-    for m in _JS_TAINT_ASSIGN_RE.finditer(masked):
-        if m.group(1):
-            tainted.add(m.group(1))
-        elif m.group(2):
-            for part in m.group(2).split(","):
-                part = part.strip().lstrip(".")
-                if not part:
-                    continue
-                # 支援解構別名 `{ text: out }` 與預設值 `{ text = "" }` ／ Support `{ text: out }` and `{ text = "" }`
-                target = part.split(":", 1)[1] if ":" in part else part
-                target = target.split("=", 1)[0].strip()
-                if re.fullmatch(r"[A-Za-z_$][\w$]*", target):
-                    tainted.add(target)
+    for m in _JS_TAINT_ASSIGN_RE.finditer(code_with_interp):
+        tainted.update(_extract_binding_names(m.group(1), m.group(2)))
+
+    # 衍生變數有限不動點傳遞（例如 `const code = completion.choices[0].message.content`；#338）
+    # Bounded fixpoint propagation for derived variables (e.g. `const code = completion.choices[0].message.content`; #338)
+    if tainted:
+        derived_matches = [
+            (_extract_binding_names(m.group(1), m.group(2), m.group(3)), m.group(4))
+            for m in _JS_DERIVED_ASSIGN_RE.finditer(code_with_interp)
+        ]
+        for _ in range(_MAX_TAINT_ROUNDS):
+            if _timed_out():
+                return findings, components
+            name_re = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in sorted(tainted)) + r")\b")
+            added = False
+            for lhs_names, rhs in derived_matches:
+                if lhs_names and name_re.search(rhs):
+                    for var in lhs_names:
+                        if var not in tainted:
+                            tainted.add(var)
+                            added = True
+            if not added:
+                break
+
     if tainted:
         name_re = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in sorted(tainted)) + r")\b")
-        for m in _JS_SINK_HEAD_RE.finditer(masked):
+        for idx, m in enumerate(_JS_SINK_HEAD_RE.finditer(masked)):
+            if (idx & 255) == 0 and _timed_out():
+                return findings, components
             open_idx = m.end() - 1
-            close_idx = match_delim(masked, open_idx, "(", ")")
+            close_idx = pairs.get(open_idx)
             if close_idx is None:
                 continue
-            inner = masked[open_idx + 1:close_idx]
-            is_query = m.group(0).lstrip().startswith(".")
-            check_region = inner.split(",", 1)[0] if is_query else inner
+            inner = code_with_interp[open_idx + 1:close_idx]
+            is_sql = m.group(0).lstrip().startswith(".")
+            check_region = _first_top_level_arg(inner) if is_sql else inner
             if name_re.search(check_region):
                 line_no = text.count("\n", 0, m.start()) + 1
                 evidence = clean[m.start():min(close_idx + 1, m.start() + 120)].replace("\n", " ")

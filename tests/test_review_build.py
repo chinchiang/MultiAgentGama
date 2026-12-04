@@ -146,9 +146,11 @@ def test_live_smoke_validates_inputs_and_never_runs_uncapped():
     first, rerun = runs
     assert '--max-model-calls "$VH_MAX_CALLS"' in first and "--cache-only" not in first
     assert "--cache-only" in rerun and "--format json" in rerun
-    # 兩次執行共用同一個快取目錄 ／ Both runs share the same cache directory
-    cache_dirs = [re.search(r"--cache-dir\s+(\S+)", chunk).group(1) for chunk in runs]
+    # 兩次執行共用同一個快取目錄，且位於 $RUNNER_TEMP 下（絕不放在 $GITHUB_WORKSPACE 內，否則會被 #183 拒絕；#338）
+    # Both runs share one cache directory under $RUNNER_TEMP (never inside $GITHUB_WORKSPACE, which #183 rejects; #338)
+    cache_dirs = [re.search(r'--cache-dir\s+"?([^"\s]+)"?', chunk).group(1) for chunk in runs]
     assert cache_dirs[0] == cache_dirs[1]
+    assert cache_dirs[0].startswith("$RUNNER_TEMP/"), cache_dirs[0]
     assert "live|hybrid)" in script and "^[1-9][0-9]" in script
 
 
