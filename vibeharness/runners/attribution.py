@@ -106,9 +106,12 @@ _JS_EFBIG_CODE_RE = re.compile(r"^\s*code: 'EFBIG',?\s*$", re.MULTILINE)
 # 從產生的模組（最內層 V8 框架）拋出時屬於測試端的錯誤
 # Test-side mistakes when raised from the generated module (innermost V8 frame)
 _JS_TEST_SIDE_ERRORS = ("ReferenceError", "TypeError")
-# V8 堆疊框架最內層在前："    at fn (file:///x/y.mjs:3:9)" 或 "    at file:///x/y.mjs:3:9"
-# V8 stack frames are innermost-first: "    at fn (file:///x/y.mjs:3:9)" or "    at file:///x/y.mjs:3:9"
-_V8_FRAME_RE = re.compile(r"^\s+at (?:.*?\()?((?:file:///|/|[A-Za-z]:[\\/])[^\s)]+?):\d+:\d+\)?\s*$", re.MULTILINE)
+# V8 堆疊框架最內層在前："    at fn (file:///x/y.mjs:3:9)" 或 "    at file:///x/y.mjs:3:9"（支援含空白路徑，#320）
+# V8 stack frames are innermost-first: "    at fn (file:///x/y.mjs:3:9)" or "    at file:///x/y.mjs:3:9" (allows spaces in paths, #320)
+_V8_FRAME_RE = re.compile(r"^\s+at (?:.*?\()?((?:file:///|/|[A-Za-z]:[\\/])[^\r\n)]+?):\d+:\d+\)?\s*$", re.MULTILINE)
+# Node 頂層語法錯誤的檔案標頭行（例如 `file:///app/broken.mjs:3` 或 `/app/broken.js:3`；#320）
+# Node top-level SyntaxError file header line (e.g. `file:///app/broken.mjs:3` or `/app/broken.js:3`; #320)
+_JS_PARSE_HEADER_RE = re.compile(r"^\s*((?:file:///|/|[A-Za-z]:[\\/])[^\r\n:]+?):\d+\s*$", re.MULTILINE)
 _JS_CAUSE_RE = re.compile(r"^\s*cause:\s*([\w$]*Error\b.*?)\s*\{?\s*$", re.MULTILINE)  # 加了引號的 cause（'test failed'）什麼都沒說 ／ a quoted cause ('test failed') says nothing
 _JS_ERROR_LINE_RE = re.compile(r"^\s*\[?(\w*Error(?: \[\w+\])?: .+)$", re.MULTILINE)
 # Node 22 會在錯誤名稱後加上建構式標籤（'TypeError [Error]: null'）；只剝掉這種類別名標籤，
@@ -265,7 +268,11 @@ def attribute(test: GeneratedTest, test_id: str, cases: List[JunitCase]) -> Test
         case = (errors or harness_failures)[0]
         if is_js:
             summary = _js_exception_summary(case)
-            if _js_raised_in_target_code(case) and any(m in summary for m in _JS_HARNESS_MARKERS):
+            target_load_broken = (
+                (_js_raised_in_target_code(case) and any(m in summary for m in _JS_HARNESS_MARKERS))
+                or ("SyntaxError" in summary and _js_parse_error_in_target(case))
+            )
+            if target_load_broken:
                 return _result(
                     test, test_id, TestStatus.ERROR,
                     failure_reason=(f"{REASON_TARGET_BROKEN}: "
@@ -396,7 +403,7 @@ def _raised_in_test_module(case: dict) -> bool:
 # The assertion error's own stack frames (the line may end with the `{` of its property dump), and its `actual:` /
 # `expected:` fields: those hold another error's stack (e.g. the target exception assert.doesNotThrow caught), which
 # does not count
-_V8_OWN_FRAME_RE = re.compile(r"^\s+at (?:.*?\()?((?:file:///|/|[A-Za-z]:[\\/])[^\s)]+?):\d+:\d+\)?\s*\{?\s*$", re.MULTILINE)
+_V8_OWN_FRAME_RE = re.compile(r"^\s+at (?:.*?\()?((?:file:///|/|[A-Za-z]:[\\/])[^\r\n)]+?):\d+:\d+\)?\s*\{?\s*$", re.MULTILINE)
 _JS_NESTED_FIELD_RE = re.compile(r"^\s+(?:actual|expected):", re.MULTILINE)
 _LIBRARY_PATH_RE = re.compile(r"[\\/](?:site-packages|dist-packages|node_modules)[\\/]")
 
@@ -518,6 +525,16 @@ def _js_is_harness_failure(case: dict) -> bool:
         return True  # 沙盒的單檔大小上限，不是目標的缺陷 ／ the sandbox's per-file size cap, not a defect in the target
     return summary.startswith(_JS_TEST_SIDE_ERRORS) and not _js_raised_in_target_code(case) \
         and bool(_V8_FRAME_RE.search(case.get("details") or ""))
+
+
+def _js_parse_error_in_target(case: dict) -> bool:
+    """Node 頂層載入期 SyntaxError（無 V8 `at ...` 堆疊）若標頭行指向非 `test_vh_` 的目標檔案，回傳 True（#320）。
+    Returns True when a Node top-level load-time SyntaxError (lacking V8 `at ...` frames) points to a non-`test_vh_`
+    target file in its header line (#320)."""
+    matches = _JS_PARSE_HEADER_RE.findall(case.get("details") or "")
+    if not matches:
+        return False
+    return not os.path.basename(matches[0]).startswith("test_vh_")
 
 
 def _js_raised_in_target_code(case: dict) -> bool:

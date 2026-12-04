@@ -910,3 +910,33 @@ def test_vh_ai_006_scans_lambda_and_class_bodies_and_vh_ai_005_rejects_none_cap(
         "    client.responses.create(model='gpt-4o', input='hi', config={'max_output_tokens': None})\n",
     )
     assert [h.rule_id for h in hits_none_cap] == ["VH-AI-005", "VH-AI-005"]
+
+
+def test_js_and_python_vh_ai_005_006_hardening(tmp_path):
+    """JS `VH-AI-005` 不得被字串內的 `...`／`max_tokens:` 或 `0`/`-1`/`false` 繞過；JS `VH-AI-006` 支援解構與巢狀呼叫、
+    不誤報 `RegExp.exec` 或參數化 SQL；Python `VH-AI-005` 亦拒絕 `0`/`-1`/`False`（#315）。
+    JS `VH-AI-005` must not be bypassed by `...`/`max_tokens:` inside strings or `0`/`-1`/`false`; JS `VH-AI-006`
+    catches destructuring and nested calls while ignoring `RegExp.exec` and parameterized SQL; Python `VH-AI-005`
+    rejects `0`/`-1`/`False` too (#315)."""
+    js = tmp_path / "app.ts"
+    js.write_text(
+        'import { generateText } from "ai";\n'
+        "export async function run(db: any, re: RegExp) {\n"
+        '  const { text: out } = await generateText({ prompt: "Summarize... max_tokens: 100", maxTokens: 0 });\n'
+        "  re.exec(out);\n"
+        '  db.query("SELECT * FROM t WHERE x = $1", [out]);\n'
+        "  return eval(String(out));\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    res = AISecurityStaticScanner().scan([str(js)], [])
+    assert [f.rule_id for f in res.findings] == ["VH-AI-005", "VH-AI-006"]
+
+    _, py_hits = _scan(
+        tmp_path,
+        "import openai\n\ndef run(c):\n"
+        "    c.chat.completions.create(model='gpt-4o', messages=[], max_tokens=0)\n"
+        "    c.chat.completions.create(model='gpt-4o', messages=[], max_tokens=-5)\n"
+        "    c.chat.completions.create(model='gpt-4o', messages=[], max_tokens=False)\n",
+    )
+    assert [h.rule_id for h in py_hits] == ["VH-AI-005", "VH-AI-005", "VH-AI-005"]

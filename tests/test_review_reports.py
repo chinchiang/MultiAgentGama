@@ -364,7 +364,9 @@ def test_sarif_includes_uri_base_ids_invocations_security_severity_and_v2_finger
         assert "security" in rule["properties"]["tags"]
         assert "security-severity" in rule["properties"]
     breach_fps = [r["partialFingerprints"]["vibeharness/v2"] for r in run["results"] if r["ruleId"] == "vibeharness/blackbox-breach"]
-    assert len(set(breach_fps)) == 2
+    # 同一威脅重新編號 test_id（BB-1 -> BB-2）時，vibeharness/v2 指紋維持穩定（#316）
+    # Renumbering test_id (BB-1 -> BB-2) for the same threat keeps vibeharness/v2 stable (#316)
+    assert len(breach_fps) == 2 and len(set(breach_fps)) == 1
     static_res = next(r for r in run["results"] if r["ruleId"].endswith("VH-AI-001"))
     assert "vibeharness/v2" in static_res["partialFingerprints"]
 
@@ -386,3 +388,33 @@ def test_sarif_invocation_emits_standard_end_time_utc(tmp_path):
         whitebox_results=[], blackbox_results=[], target_path=str(tmp_path),
     ))
     assert sarif["runs"][0]["invocations"][0]["endTimeUtc"] == "2026-12-04T00:00:00Z"
+
+
+def test_sarif_v2_whitebox_and_max_security_severity_per_rule(tmp_path):
+    """白箱發現須輸出 `vibeharness/v2` 指紋，且多嚴重度規則（MEDIUM 在 HIGH 之前）須取較高的 `security-severity`（#316）。
+    White-box findings must emit `vibeharness/v2`, and multi-severity rules (MEDIUM before HIGH) must keep the highest
+    `security-severity` (#316)."""
+    from vibeharness.core.models import (
+        FindingSeverity, MultiModelDebateResult, ReviewFinding, StaticFinding, ThreatModelReport,
+    )
+    from vibeharness.reports.report_generator import ReportGenerator
+
+    med = StaticFinding(rule_id="VH-AI-006", title="t", severity=FindingSeverity.MEDIUM,
+                        file_path=str(tmp_path / "a.py"), line_number=1, evidence="e1", description="d", remediation="r")
+    high = StaticFinding(rule_id="VH-AI-006", title="t", severity=FindingSeverity.HIGH,
+                         file_path=str(tmp_path / "a.py"), line_number=2, evidence="e2", description="d", remediation="r")
+    wb = ReviewFinding(finding_id="WB-1", reviewer_name="claude", model_alias="claude", title="BOLA", description="d",
+                       root_cause="rc", suspected_vibe_flaw="flaw", severity=FindingSeverity.HIGH,
+                       file_path=str(tmp_path / "a.py"), symbol_name="get_user", suggested_test_scenario="s")
+    sarif = json.loads(ReportGenerator().generate_sarif_report(
+        summary=_summary(static_findings=[med, high]),
+        debate_result=MultiModelDebateResult(consensus_summary="c", arbitration_applied=True, confirmed_findings=[wb]),
+        threat_model=ThreatModelReport(system_description="s"),
+        whitebox_results=[], blackbox_results=[], target_path=str(tmp_path),
+    ))
+    run = sarif["runs"][0]
+    rule = next(r for r in run["tool"]["driver"]["rules"] if r["id"].endswith("VH-AI-006"))
+    assert rule["properties"]["security-severity"] == "7.5"
+    assert rule["defaultConfiguration"]["level"] == "error"
+    wb_res = next(r for r in run["results"] if r["ruleId"] == "vibeharness/whitebox-finding")
+    assert "vibeharness/v2" in wb_res["partialFingerprints"]

@@ -185,3 +185,38 @@ def test_litellm_transport_and_gateway_track_actual_tokens_and_usd_cost(tmp_path
         whitebox_results=[], blackbox_results=[], target_path=str(tmp_path),
     )
     assert "Actual model usage" in md and "1,000" in md and "$0.0105 USD" in md
+
+
+def test_retried_and_invalid_live_calls_record_token_usage_and_cost(tmp_path):
+    """`retried` 與 `invalid` 的真實模型呼叫也必須記錄 token 與美元費用（#319）。
+    `retried` and `invalid` live LLM calls must also record token usage and USD cost (#319)."""
+    from vibeharness.core.llm_gateway import LLMGateway
+    from vibeharness.core.settings import load_settings
+    from vibeharness.core.transport import ModelReply
+
+    class _BadTransport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            return ModelReply(text="not json", finish_reason="length",
+                              prompt_tokens=200, completion_tokens=100, reasoning_tokens=40)
+
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(
+        "global:\n  execution_mode: hybrid\n  retry_invalid_output: 1\n"
+        "models:\n  claude:\n    model: anthropic/claude-test\n    api_key_env: __TEST_KEY__\n"
+        "    price_per_million_input: 10.0\n    price_per_million_output: 20.0\n"
+        "agents:\n  whitebox_reviewer_claude:\n    model_alias: claude\n",
+        encoding="utf-8",
+    )
+    import os
+    os.environ["__TEST_KEY__"] = "sk-test"
+    try:
+        gw = LLMGateway(settings=load_settings(str(cfg), origin="explicit"), transport=_BadTransport())
+        gw.generate("whitebox_reviewer_claude", "sys", "usr", json_output=True)
+        assert [r.mode for r in gw.call_log] == ["retried", "invalid"]
+        for rec in gw.call_log:
+            assert (rec.prompt_tokens, rec.completion_tokens, rec.reasoning_tokens) == (200, 100, 40)
+            assert rec.cost_usd == 0.004
+    finally:
+        os.environ.pop("__TEST_KEY__", None)

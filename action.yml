@@ -301,11 +301,10 @@ runs:
         extra=()
         while IFS= read -r -d '' arg; do extra+=("$arg"); done < "$RUNNER_TEMP/vh_extra_args"
         # extra-args-split-end
-        # sandbox: docker → 以設定檔（extra-args 的 --config，否則套件內建的）為底稿寫一份 sandbox_provider: docker 的覆本，
-        # 並把 --config 放在最後（argparse 取最後一個）。CLI 沒有 --sandbox 旗標，所以走設定檔
-        # sandbox: docker → write a copy of the config (extra-args' --config, else the bundled one) with
-        # sandbox_provider: docker and pass --config last (argparse keeps the last one). The CLI has no --sandbox
-        # flag, so this goes through the config file
+        # sandbox: docker → 以設定檔（extra-args 的 --config，否則套件內建的）為底稿寫一份同時將
+        # sandbox_provider 與 sandbox_node_provider 設為 docker 的覆本，並把 --config 放在最後（argparse 取最後一個）
+        # sandbox: docker → write a copy of the config (extra-args' --config, else the bundled one) with both
+        # sandbox_provider and sandbox_node_provider set to docker, and pass --config last (argparse keeps the last one)
         config_override=()
         # 被稽核的 repo 不可信：extra-args 沒給 --config 時明確傳入套件內建的設定檔，
         # 不讓 CLI 自動讀取工作目錄裡（可能由 PR 加入）的 vibeharness.yaml／.vibeharness.yaml
