@@ -942,6 +942,77 @@ def test_js_and_python_vh_ai_005_006_hardening(tmp_path):
     assert [h.rule_id for h in py_hits] == ["VH-AI-005", "VH-AI-005", "VH-AI-005"]
 
 
+def test_r3_p2_git_verdict_dedupe_report_and_hardening(tmp_path):
+    """驗證第三輪 P2：git 黏連選項與字串串接、`_dedupe` 同行保留 HIGH、報告第 6 節標示強化建議與 `on_the_floor` 標題／OWASP 編號（#340）。
+    Verifies Round 3 P2: git attached options & concatenation, `_dedupe` keeping HIGH over MEDIUM on same line,
+    Section 6 Hardening label, and `on_the_floor` checking threat.title + API7/A08/A10/LLM04 (#340)."""
+    from vibeharness.agents.blackbox.hardening import on_the_floor
+    from vibeharness.core.models import (
+        GeneratedTest,
+        MultiModelDebateResult,
+        STRIDECategory,
+        StaticFinding,
+        TestExecutionResult,
+        TestStatus,
+        ThreatItem,
+        ThreatModelReport,
+        VibeHarnessSummary,
+    )
+    from vibeharness.reports.report_generator import OUTCOME_HARDENING, ReportGenerator
+
+    _, hits = _scan(
+        tmp_path,
+        "import openai, subprocess\n"
+        "def run(c):\n"
+        "    out = c.chat.completions.create(model='gpt-4o', messages=[], max_tokens=50)\n"
+        "    subprocess.run(['git', f'-ccore.sshCommand={out}', 'fetch'])\n"
+        "    subprocess.run(['git', 'clone', '--upload-pack=' + out, 'repo'])\n",
+    )
+    assert [h.line_number for h in hits if h.rule_id == "VH-AI-006"] == [4, 5]
+
+    med = StaticFinding(
+        rule_id="VH-AI-006", title="t", severity=FindingSeverity.MEDIUM,
+        file_path="a.py", line_number=10, evidence="med", remediation="r",
+    )
+    high = StaticFinding(
+        rule_id="VH-AI-006", title="t", severity=FindingSeverity.HIGH,
+        file_path="a.py", line_number=10, evidence="high", remediation="r",
+    )
+    deduped = AISecurityStaticScanner._dedupe([med, high])
+    assert len(deduped) == 1 and deduped[0].severity == FindingSeverity.HIGH
+
+    t_title = ThreatItem(
+        threat_id="T1", title="SQL Injection in search", stride_category=STRIDECategory.TAMPERING,
+        severity=FindingSeverity.HIGH, description="d", asset_at_risk="a", trust_boundary_crossed="b",
+        attack_vector="v", affected_component="c", attack_scenario="s", test_verification_goal="g",
+    )
+    t_api7 = ThreatItem(
+        threat_id="T2", title="Outbound fetch", stride_category=STRIDECategory.TAMPERING,
+        severity=FindingSeverity.HIGH, description="d", asset_at_risk="a", trust_boundary_crossed="b",
+        attack_vector="v", affected_component="c", attack_scenario="s", test_verification_goal="g",
+        owasp_mapping="API7:2023",
+    )
+    assert on_the_floor(t_title) is True and on_the_floor(t_api7) is True
+
+    bb_test = GeneratedTest(
+        test_id="BB-T1", test_type="blackbox", target_component="c", title="t",
+        rationale="r", expected_outcome="e", code="def test_x(): assert False",
+    )
+    bb_res = TestExecutionResult(
+        test_id="BB-T1", test_type="blackbox", status=TestStatus.FAILED,
+        is_hardening_recommendation=True,
+    )
+    md = ReportGenerator().generate_markdown_report(
+        summary=VibeHarnessSummary(
+            overall_status="NEEDS_FIXES", total_whitebox_findings=0, confirmed_whitebox_bugs=0,
+            whitebox_tests_passed=0, whitebox_tests_failed=0, total_threats_modeled=1, critical_threats_count=0,
+            blackbox_tests_passed=0, blackbox_security_breaches=0, blackbox_hardening_recommendations=1,
+        ),
+        debate_result=MultiModelDebateResult(consensus_summary="c"),
+        threat_model=ThreatModelReport(system_description="s", threats=[t_title]),
+        whitebox_results=[], blackbox_results=[bb_res], blackbox_tests=[bb_test], target_path=str(tmp_path),
+    )
+    assert f"<summary><code>BB-T1</code> — {OUTCOME_HARDENING}</summary>" in md
 def test_codecheck_rejects_importlib_bypasses():
     """codecheck 必須擋下裸名／別名 importlib 呼叫、非字面關鍵字引數、當值傳遞，以及 import_module 載入能力／拒絕模組（#338）。
     codecheck must refuse bare / aliased importlib calls, non-literal kwargs, passing import_module as a value,

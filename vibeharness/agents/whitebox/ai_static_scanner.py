@@ -1597,16 +1597,33 @@ class AISecurityStaticScanner:
             return _max_severity([worst, self._wrapper_verdict(sub, elts, j + 1, tainted, aliases, stdin, depth)])
         return worst
 
+    def _expr_prefix(self, expr: ast.expr) -> str:
+        """取字串串接或 f-string 開頭的常數字串前綴（用於 `-c`、`--upload-pack=` 等黏連選項判斷；#340）。
+        Leading constant string prefix of an f-string or `+` concatenation (for attached option checks; #340)."""
+        if isinstance(expr, ast.JoinedStr) and expr.values:
+            return self._const_str(expr.values[0]) or ""
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+            return self._const_str(expr.left) or self._expr_prefix(expr.left)
+        return ""
+
     def _git_verdict(self, elts: List[ast.expr], tainted: Set[str], aliases: Dict[str, str]) -> Optional[str]:
-        """git：子命令之前被污染的全域選項值（`git -c core.sshCommand=<x> fetch`）是 HIGH，`--upload-pack`／
-        `--receive-pack`／`--exec` 的值被污染也是；其他引數（分支、路徑、被污染的子命令本身）不算。
-        git: a tainted global option value before the subcommand (`git -c core.sshCommand=<x> fetch`) is HIGH, and so
-        is a tainted value of `--upload-pack` / `--receive-pack` / `--exec`; other arguments (branches, paths, a
-        tainted subcommand itself) do not count."""
+        """git：子命令之前被污染的全域選項值（`git -c core.sshCommand=<x> fetch` 或黏連的 `-c...`／`--exec-path=...`）
+        是 HIGH，`--upload-pack`／`--receive-pack`／`--exec` 的值被污染也是；其他引數不算（#340）。
+        git: a tainted global option value before the subcommand (`git -c core.sshCommand=<x> fetch` or attached
+        `-c...` / `--exec-path=...`) is HIGH, and so is a tainted value of `--upload-pack` / `--receive-pack` /
+        `--exec`; other arguments do not count (#340)."""
+        global_prefixes = tuple(
+            o + ("=" if o.startswith("--") else "") for o in _GIT_GLOBAL_VALUES
+        )
         j = 1
         while j < len(elts):  # 全域選項 ／ global options
             text = self._const_str(elts[j])
-            if text is None or not text.startswith("-") or text == "--":
+            if text is None:
+                prefix = self._expr_prefix(elts[j])
+                if prefix.startswith(global_prefixes) and self._expr_tainted(elts[j], tainted, aliases):
+                    return _HIGH
+                break
+            if not text.startswith("-") or text == "--":
                 break
             if text in _GIT_GLOBAL_VALUES:
                 if j + 1 < len(elts) and self._expr_tainted(elts[j + 1], tainted, aliases):
@@ -1614,14 +1631,14 @@ class AISecurityStaticScanner:
                 j += 2
             else:
                 j += 1
+        cmd_prefixes = tuple(o + "=" for o in _GIT_COMMAND_OPTIONS)
         for k in range(j + 1, len(elts)):
             e = elts[k]
             if not self._expr_tainted(e, tainted, aliases):
                 continue
             before = self._const_str(elts[k - 1]) or ""
-            head = e.values[0] if isinstance(e, ast.JoinedStr) and e.values else None
-            prefix = self._const_str(head) or ""
-            if before in _GIT_COMMAND_OPTIONS or prefix.startswith(tuple(o + "=" for o in _GIT_COMMAND_OPTIONS)):
+            prefix = self._expr_prefix(e)
+            if before in _GIT_COMMAND_OPTIONS or prefix.startswith(cmd_prefixes):
                 return _HIGH
         return None
 
@@ -1833,7 +1850,9 @@ class AISecurityStaticScanner:
         earlier MEDIUM hits push a later HIGH out, and the gate stopped blocking; the dropped hits are never looked at
         either, so the gate discloses them as an evidence gap (#195)."""
         unique: Dict[tuple, StaticFinding] = {}
-        for f in sorted(findings, key=lambda f: (f.file_path, f.line_number, f.rule_id)):
+        # 同一規則、檔案與行出現多筆時保留較高嚴重度，避免 MEDIUM 蓋掉阻擋閘門的 HIGH（#340）
+        # Keep the highest severity per (rule, file, line) so MEDIUM never shadows a gate-blocking HIGH (#340)
+        for f in sorted(findings, key=lambda f: (f.file_path, f.line_number, f.rule_id, severity_rank(f.severity))):
             unique.setdefault((f.rule_id, f.file_path, f.line_number), f)
         buckets: Dict[tuple, List[StaticFinding]] = {}
         for f in unique.values():

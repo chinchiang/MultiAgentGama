@@ -35,6 +35,7 @@
 
 ### 修正
 
+- 第三輪 P2 安全性、報告與設定強化（`gate.py`、`harness.py`、`settings.py`、`ai_static_scanner.py`、`report_generator.py`、`action_runner.py`、`action.yml`、`hardening.py`、`scenario_builder.py`、`MANIFEST.in`）：`gate.evaluate()` 對空 `reviewer_models` 不再拋出 `IndexError`；`harness._git()` 加上 `-c core.fsmonitor=false -c core.hooksPath=/dev/null`；`settings.py` 強化 `is_unsafe_file` 父目錄 symlink 檢查、省略 per-model `max_output_tokens` 比對、`cache_dir`/`node_bin` 型別檢查與拒絕 `-` 開頭的 Docker 參數；`ai_static_scanner.py` 補齊 `_git_verdict` 黏連全域選項／字串串接與 `_dedupe` 依嚴重度優先保留；報告第 6 節附錄正確標示強化建議；Action `extra-args` 保留 NUL 分隔的空字串引數；`HardeningClassifier.on_the_floor` 納入 `threat.title` 與 `API7:`/`A08:`/`A10:`/`LLM04:`；`ThreatScenarioBuilder` 於語法錯誤時延後至自癒後再做主機位址檢查；修正 `README*.md`／`action.yml` 文件矛盾並在 `MANIFEST.in` 納入 `docs/examples/*.py|mjs`（#340）。
 - 第三輪 P1 安全性與 CI 修正（`.github/workflows/live-smoke.yml`、`vibeharness/core/codecheck.py`、`vibeharness/agents/whitebox/_js_ai_scanner.py`）：將 `live-smoke.yml` 的 `--cache-dir` 移至 `$RUNNER_TEMP/vibeharness-cache` 以免觸發 workspace 快取拒絕；補齊 `codecheck.py` 對裸名／別名 `importlib`、關鍵字引數、當值傳遞與能力模組 `import_module` 的預檢；讓 JS/TS `VH-AI-006` 保留樣板字串 `${...}` 插值、進行有限不動點衍生變數污染傳遞、偵測 `child_process`/`cp`/`vm`/`db.execute` 成員匯點，並加入預先括號配對與單檔時間上限（#338）。
 - 白箱跨模型辯論（`vibeharness/agents/whitebox/debater.py`）：獨立佐證投票改以 `model_for(...)` 比對實際底層模型，防止指向同一底層模型的不同別名自我佐證（#321）。
 - 強化建議分類（`vibeharness/agents/blackbox/hardening.py`）：確定性底線擴充 OWASP／ATLAS 編號與 `RCE`/`CSRF`/`XXE`/`SSTI`/`mass assignment`，`tests_by_id` 改以 `unique_test_ids` 對齊重複 ID，並對模擬威脅欄位套用 `prompt_text`（#322）。

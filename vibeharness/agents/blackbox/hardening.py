@@ -49,8 +49,8 @@ FLOOR_OWASP_KEYWORDS = (
     "injection", "sqli", "access control", "authorization", "authentication",
     "bola", "bfla", "bopla", "idor", "ssrf", "xss", "path traversal", "deserialization",
     "rce", "csrf", "xxe", "ssti", "mass assignment",
-    "api1:", "api3:", "api5:", "a01:", "a03:", "a07:",
-    "llm01:", "llm02:", "llm05:", "llm06:", "llm10:",
+    "api1:", "api3:", "api5:", "api7:", "a01:", "a03:", "a07:", "a08:", "a10:",
+    "llm01:", "llm02:", "llm04:", "llm05:", "llm06:", "llm10:",
 )
 _FLOOR_OWASP_RE = re.compile(
     r"(?:^|[^a-z0-9])(?:"
@@ -61,14 +61,14 @@ _FLOOR_OWASP_RE = re.compile(
 
 
 def on_the_floor(threat: Optional[ThreatItem]) -> bool:
-    """這個威脅落在確定性的底線上：STRIDE 分類是權限提升、資訊外洩或仿冒，或 owasp_mapping／atlas_mapping 指向注入、
-    存取控制失效或高危漏洞類別；找不到對應的威脅（None）也算，fail closed（#231、#284、#322）。
+    """這個威脅落在確定性的底線上：STRIDE 分類是權限提升、資訊外洩或仿冒，或 owasp_mapping／atlas_mapping／title
+    指向注入、存取控制失效或高危漏洞類別；找不到對應的威脅（None）也算，fail closed（#231、#284、#322、#340）。
     The threat is on the deterministic floor: its STRIDE category is Elevation of Privilege, Information Disclosure or
-    Spoofing, or its owasp_mapping / atlas_mapping names injection, broken access control or critical vuln classes;
-    a missing threat (None) counts too, failing closed (#231, #284, #322)."""
+    Spoofing, or its owasp_mapping / atlas_mapping / title names injection, broken access control or critical vuln
+    classes; a missing threat (None) counts too, failing closed (#231, #284, #322, #340)."""
     if threat is None:
         return True
-    mapping = f"{threat.owasp_mapping or ''} {threat.atlas_mapping or ''}"
+    mapping = f"{threat.owasp_mapping or ''} {threat.atlas_mapping or ''} {threat.title or ''}"
     return threat.stride_category in FLOOR_STRIDE or bool(_FLOOR_OWASP_RE.search(mapping))
 
 

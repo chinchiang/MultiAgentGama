@@ -1085,6 +1085,8 @@ class ReportGenerator:
                     outcome = OUTCOME_NOT_RUN
                 elif result.is_security_exploit_confirmed:
                     outcome = OUTCOME_VULNERABLE
+                elif result.is_hardening_recommendation:
+                    outcome = OUTCOME_HARDENING
                 else:
                     outcome = self._status_label(result.status)
                 # <summary> 是 HTML 區塊（那裡不渲染 Markdown）：id 以 HTML 跳脫
