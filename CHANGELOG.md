@@ -25,6 +25,12 @@
 
 ### 修正
 
+- SARIF 2.1.0 報告（`vibeharness/reports/report_generator.py`）補齊 `originalUriBaseIds`（`%SRCROOT%`）、`invocations`、所有規則的 `properties.tags` 與 `properties.security-severity`，並在不改動既有 `vibeharness/v1` 指紋的前提下新增不隨行號變動／不碰撞的 `vibeharness/v2` 指紋（#293）。
+- 模型傳輸接縫與閘道（`vibeharness/core/transport.py`、`vibeharness/core/llm_gateway.py`、`vibeharness/core/models.py`、`vibeharness/core/harness.py`、`vibeharness/reports/report_generator.py`）現在從 `response.usage` 擷取實際消耗的 `prompt_tokens`、`completion_tokens`、`reasoning_tokens` 與依設定單價算出的 `cost_usd`（快取命中不重複計費），並彙總至 `VibeHarnessSummary` 與 Markdown／JSON 報告（#294）。
+- 白箱去重器（`vibeharness/agents/whitebox/deduplicator.py`）將同義缺陷類別詞（如 `sqli`／`sql`、`none`／`null`、`bola`／`idor`、`disclosure`／`exposure`／`leak`）正規化至同一規範錨點，並於 `_similar` 一致檢查 `owasp_mapping` 相容性，減少不同模型用同義詞回報同一缺陷時的假拆分（#295）。
+- CLI（`vibeharness/cli.py`、`vibeharness/core/harness.py`）：`--estimate` 文字模式不再檢查 `--output`／`--sarif`／`--summary-json` 可寫性、不載入基準線也不要求 Docker 沙盒可用；未指定 `--output` 時依 `--format` 預設寫入 `vibe_harness_report.md` 或 `vibe_harness_report.json`（#296）。
+- 回應快取與設定載入（`vibeharness/core/llm_gateway.py`、`vibeharness/core/settings.py`）：`ResponseCache.key` 納入 `json_output` 並將溫度正規化為 `float`，`LLMGateway.call_log` 改以 `_log_lock` 保護並提供 `snapshot_call_log()`，`load_settings` 延後至套用 `overrides.cache_dir` 與位置檢查後才建立快取目錄（#297）。
+- 崩潰部分報告（`vibeharness/core/harness.py`）：第 3 階段於沙盒執行前先保存 `whitebox_tests`，第 5 階段於沙盒執行前保存 `blackbox_tests`、強化建議分類前保存 `blackbox_results`，並改以暫存檔加 `os.replace` 原子寫入 `.partial.json`（#298）。
 - Live HTTP 模式的非目標主機靜態檢查（`ThreatScenarioBuilder._hosts_outside_base_url`）改從 Python AST 排除請求 payload（`json=`、`data=`、`params=`、`body=`、`headers=`、`cookies=`、`files=`）、序列化呼叫與斷言內的 URL，讓合法的 SSRF 攻擊測試不再被誤拒（無法解析時仍退回原始字串比對，維持 fail-closed），並修正 URL 正則多餘的 `)`（#287）。
 - JS/TS 結果歸因（`vibeharness/runners/attribution.py`）不再將目標程式碼執行期拋出的 `SyntaxError`（例如未捕獲的 `JSON.parse` 例外）無條件誤判為 harness `ERROR`：僅在沒有指向目標程式碼的 V8 堆疊框架（測試檔或載入階段語法錯誤）時才歸為 `ERROR`（#288）。
 - 確定性 AI 安全掃描（`vibeharness/agents/whitebox/ai_static_scanner.py`）：`VH-AI-006` 納入 `lambda` 運算式與 `class` 主體的污點分析；`VH-AI-005` 不再把 `max_tokens=None`（或 `config`/`generation_config` 中的 `None` 上限）視為有效輸出上限（#289）。

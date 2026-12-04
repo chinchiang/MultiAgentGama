@@ -50,23 +50,42 @@ _DEFECT_CLASS_TERMS = {
     "null", "none", "keyerror", "typeerror", "valueerror", "indexerror", "attributeerror", "unicode", "encoding",
     "prompt", "jailbreak", "cache", "rate", "email", "phone", "date", "time", "timezone", "currency", "price",
 }
+# 同義的缺陷類別詞對應到同一規範鍵，避免不同模型用同義詞描述同一缺陷時被誤拆成兩筆（#295）
+# Synonym defect-class terms map to one canonical key so models phrasing the same defect with synonyms still merge (#295)
+_DEFECT_CLASS_CANONICAL = {
+    "sqli": "sql",
+    "authenticate": "authentication",
+    "authorize": "authorization",
+    "permission": "authorization",
+    "privilege": "authorization",
+    "shell": "command",
+    "ssti": "template",
+    "bola": "idor",
+    "disclosure": "leak",
+    "exposure": "leak",
+    "none": "null",
+    "crypto": "encryption",
+    "logging": "log",
+    "concurrency": "race",
+}
 # 程式識別碼：含底線或數字，或是駝峰式（`order_by`、`user_id`、`userId`）
 # Code identifiers: with an underscore or a digit, or camelCase (`order_by`, `user_id`, `userId`)
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 
 
 def _anchors(title: str) -> Set[str]:
-    """標題中指名具體缺陷的詞：缺陷類別詞（還原詞幹後）與程式識別碼（小寫）。
-    The words of a title that name a specific defect: defect-class words (stemmed) and code identifiers (lowercased)."""
+    """標題中指名具體缺陷的詞：缺陷類別詞（還原詞幹並正規化同義詞後）與程式識別碼（小寫）。
+    The words of a title that name a specific defect: defect-class words (stemmed and synonym-normalized) and code
+    identifiers (lowercased)."""
     found: Set[str] = set()
     for token in _IDENTIFIER_RE.findall(title):
+        stem = _stem(token.lower())
+        if stem in _DEFECT_CLASS_TERMS:
+            found.add(_DEFECT_CLASS_CANONICAL.get(stem, stem))
+            continue
         if "_" in token or any(c.isdigit() for c in token) or any(c.isupper() for c in token[1:]):
             if not token.isupper():
                 found.add(token.lower())
-                continue
-        stem = _stem(token.lower())
-        if stem in _DEFECT_CLASS_TERMS:
-            found.add(stem)
     return found
 
 
@@ -104,7 +123,7 @@ def _words(text: str) -> Set[str]:
     run counts whole."""
     lowered = text.lower()
     words = re.findall(r"[a-z0-9_]+", lowered)
-    terms = {w for w in (_stem(w) for w in words if len(w) >= 3 and w not in _STOPWORDS)}
+    terms = {_DEFECT_CLASS_CANONICAL.get(w, w) for w in (_stem(w) for w in words if len(w) >= 3 and w not in _STOPWORDS)}
     for run in _CJK_RUN.findall(lowered):
         terms.update({run} if len(run) == 1 else {run[i:i + 2] for i in range(len(run) - 1)})
     return terms
@@ -116,6 +135,8 @@ def _terms(finding: ReviewFinding) -> Set[str]:
 
 def _similar(a: ReviewFinding, b: ReviewFinding) -> bool:
     if _distinct_anchors(a, b):
+        return False
+    if a.owasp_mapping and b.owasp_mapping and a.owasp_mapping != b.owasp_mapping:
         return False
     ta, tb = _terms(a), _terms(b)
     if not ta or not tb:

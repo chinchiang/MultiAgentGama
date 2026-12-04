@@ -51,6 +51,9 @@ class ModelRequest:
 class ModelReply:
     text: str
     finish_reason: Optional[str] = None
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    reasoning_tokens: Optional[int] = None
 
 
 class ModelTransport(Protocol):
@@ -78,4 +81,19 @@ class LiteLLMTransport:
         response = litellm.completion(model=request.model, messages=request.messages, **request.params)
         choice = response.choices[0]
         finish_reason = getattr(choice, "finish_reason", None)
-        return ModelReply(choice.message.content or "", finish_reason if isinstance(finish_reason, str) else None)
+        usage = getattr(response, "usage", None)
+
+        def _int_or_none(value: Any) -> Optional[int]:
+            return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+        prompt_tokens = _int_or_none(getattr(usage, "prompt_tokens", None)) if usage is not None else None
+        completion_tokens = _int_or_none(getattr(usage, "completion_tokens", None)) if usage is not None else None
+        details = getattr(usage, "completion_tokens_details", None) if usage is not None else None
+        reasoning_tokens = _int_or_none(getattr(details, "reasoning_tokens", None)) if details is not None else None
+        return ModelReply(
+            choice.message.content or "",
+            finish_reason if isinstance(finish_reason, str) else None,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            reasoning_tokens=reasoning_tokens,
+        )

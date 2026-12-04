@@ -425,6 +425,25 @@ def test_a_bad_flag_is_reported_before_a_bad_config_file(monkeypatch, tmp_path, 
     assert message in err and "retry_invalid_output" not in err
 
 
+def test_estimate_skips_docker_and_output_writability_and_json_format_defaults_to_json_extension(monkeypatch, tmp_path):
+    """`--estimate` 文字模式不檢查 `--output` 可寫性也不要求 Docker 可用；`--format json` 未指定 `--output` 時預設
+    寫入 `vibe_harness_report.json`（#296）。
+    `--estimate` in text mode skips `--output` writability and Docker availability checks; `--format json` without
+    `--output` defaults to `vibe_harness_report.json` (#296)."""
+    target = tmp_path / "src"
+    target.mkdir()
+    (target / "app.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+    docker_cfg = _write_config(tmp_path, "global:\n  sandbox_provider: docker\n  docker_bin: nonexistent-docker-bin\n")
+    monkeypatch.chdir(tmp_path)
+    # 指向不存在目錄的 --output 在 --estimate 文字模式下不應失敗 ／ missing parent dir for --output must not fail text --estimate
+    assert _run_cli(monkeypatch, "-t", str(target), "-c", docker_cfg, "-o", str(tmp_path / "no_such_dir" / "r.md"),
+                    "--estimate") == 0
+    # --estimate --format json 未給 -o 時預設寫到 vibe_harness_report.json ／ defaults to vibe_harness_report.json
+    assert _run_cli(monkeypatch, "-t", str(target), "-m", "mock", "--estimate", "--format", "json") == 0
+    assert (tmp_path / "vibe_harness_report.json").is_file()
+    assert not (tmp_path / "vibe_harness_report.md").exists()
+
+
 @pytest.mark.parametrize("bad_value", [False, True, 0.0])
 def test_positive_int_rejects_bool_and_float_before_zero_check(tmp_path, bad_value):
     """`positive_int` 必須拒絕布林值與浮點數（含 `False == 0`、`0.0 == 0`），不能靜默解除上限（#282）。
