@@ -80,10 +80,10 @@ inputs:
   extra-args:
     description: >-
       額外的 CLI 參數，例如 --exclude 'tests/*' --cache-dir ${{ runner.temp }}/vibeharness-cache；以 CLI 自己的解析器檢查，不執行稽核的旗標
-      （--estimate、--help、--version、--init-config、--force、--summary-json）與有專屬 input 的旗標（--target、--mode、--max-model-calls、--max-files、--changed-since、--baseline、--output、--format、--sarif、--mutation／--no-mutation）
+      （--estimate、--help、--version、--init-config、--force、--summary-json）與有專屬 input 的旗標（--target、--mode、--max-model-calls、--max-files、--changed-since、--baseline、--output、--format、--sarif、--sandbox、--mutation／--no-mutation）
       以 exit 5 拒絕 ／ Additional CLI arguments, e.g. --exclude 'tests/*' --cache-dir ${{ runner.temp }}/vibeharness-cache; checked with the
       CLI's own parser, and non-audit flags (--estimate, --help, --version, --init-config, --force, --summary-json) and flags
-      with a dedicated input (--target, --mode, --max-model-calls, --max-files, --changed-since, --baseline, --output, --format, --sarif, --mutation / --no-mutation) are refused with exit 5
+      with a dedicated input (--target, --mode, --max-model-calls, --max-files, --changed-since, --baseline, --output, --format, --sarif, --sandbox, --mutation / --no-mutation) are refused with exit 5
     default: ""
   python-version:
     description: "要安裝的 Python 版本 ／ Python version to set up"
@@ -334,7 +334,8 @@ runs:
         from vibeharness.action_runner import config_from_extra_args
         from vibeharness.core.llm_gateway import DEFAULT_CONFIG_PATH
         with open(sys.argv[1], encoding="utf-8") as f:
-            args = [a for a in f.read().split("\0") if a]
+            raw = f.read()
+        args = raw.split("\0")[:-1] if raw.endswith("\0") else (raw.split("\0") if raw else [])
         # 與 CLI 相同的解析器決定底稿（-vc x、-vcx、--config=x 都認得）／ The CLI's own parser picks the base (-vc x, -vcx, --config=x all work)
         base = config_from_extra_args(args) or DEFAULT_CONFIG_PATH
         try:

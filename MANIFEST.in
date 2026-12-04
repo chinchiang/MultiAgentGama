@@ -14,6 +14,7 @@ include main.py action.yml
 include requirements.txt requirements-dev.txt requirements.lock requirements-build.in requirements-build.txt
 include docker/*.Dockerfile docker/sandbox-requirements.in docker/sandbox-requirements.txt
 recursive-include docs *.md
+recursive-include docs/examples *.py *.mjs
 recursive-include examples *.py
 recursive-include scripts *.py
 prune scripts/golden

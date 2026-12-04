@@ -85,9 +85,11 @@ def is_unsafe_file(path: str, real_root: str) -> bool:
             return True
     except OSError:
         return True
-    if not os.path.islink(path):
-        return False
-    return not os.path.realpath(path).startswith(real_root.rstrip(os.sep) + os.sep)
+    # 一律核對 realpath 是否仍在 real_root 之內（連同父目錄為外部符號連結的情況一起攔截；#340）
+    # Always check that realpath stays inside real_root (catching external ancestor symlinks too; #340)
+    real = os.path.realpath(path)
+    root = real_root.rstrip(os.sep)
+    return not (real == root or real.startswith(root + os.sep))
 
 # 設定檔中缺少的代理會解析為此別名，它沒有模型也沒有金鑰：hybrid 模式
 # 會模擬它們，而 live 模式會明確失敗，而不是悄悄地把它們導向某個真實供應商
@@ -474,14 +476,15 @@ def discovered_config_violations(config: Dict[str, Any], reference: Dict[str, An
             continue
         ref_info = ref_models.get(alias) or {}
         previous = _PREVIOUS_BUNDLED_MODELS.get(str(alias), {})
+        # 逐模型的上限省略時跟隨 global；不論是否明寫都與預設設定中同一別名的實際上限比較（#340）
+        # A per-model cap that is omitted follows global; compare effective cap unconditionally (#340)
+        raw_cap = (info or {}).get("max_output_tokens")
+        ref_cap = ref_output_cap if ref_info.get("max_output_tokens") is None else ref_info.get("max_output_tokens")
+        if _raises_limit(cfg_output_cap if raw_cap is None else raw_cap, ref_cap):
+            problems.append(f"models.{alias}.max_output_tokens")
         for key, value in (info or {}).items():
             key = str(key)
             if key == "max_output_tokens":
-                # 逐模型的上限省略時跟隨 global；與預設設定中同一別名的實際上限比較
-                # A per-model cap that is omitted follows global; compare with the same alias's actual cap in the default config
-                ref_cap = ref_output_cap if ref_info.get(key) is None else ref_info.get(key)
-                if _raises_limit(cfg_output_cap if value is None else value, ref_cap):
-                    problems.append(f"models.{alias}.{key}")
                 continue
             if value is None or not (key in _DISCOVERED_PINNED_MODEL_KEYS or _is_sensitive_model_key(key)):
                 continue
@@ -936,9 +939,13 @@ def _gateway_settings(g: Dict[str, Any], models: Dict[str, Any], agents: Dict[st
     # null means the same as unset, the default (consistent with timeout_seconds, max_retries); only an explicit 0 disables
     retries = g.get("retry_invalid_output")
     retry_invalid_output = DEFAULT_RETRY_INVALID_OUTPUT if retries is None else retries
-    # 先保留路徑字串，等套用 overrides.cache_dir 與位置檢查後再建立目錄（#297）
-    # Keep the normalized path first; create the directory only after overrides.cache_dir and location checks (#297)
-    cache_dir = os.path.abspath(str(g["cache_dir"])) if g.get("cache_dir") else None
+    # 先保留路徑字串，等套用 overrides.cache_dir 與位置檢查後再建立目錄（#297）；拒絕非字串設定值（#340）
+    # Keep the normalized path first; create the directory only after overrides.cache_dir and location checks (#297); reject non-strings (#340)
+    raw_cache_dir = g.get("cache_dir")
+    if raw_cache_dir is not None and not isinstance(raw_cache_dir, str):
+        raise ConfigError(bi(f"global.cache_dir 必須是字串或 null，目前為 {raw_cache_dir!r}",
+                             f"global.cache_dir must be a string or null, got {raw_cache_dir!r}"))
+    cache_dir = os.path.abspath(raw_cache_dir) if raw_cache_dir else None
     _validate_endpoints(models)
     timeout_seconds = _setting_or_default(g, "timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
     number(timeout_seconds, "global.timeout_seconds", minimum=1)
@@ -1110,6 +1117,8 @@ def _sandbox_settings(g: Mapping[str, Any]) -> Tuple[SandboxSettings, NodeSettin
     image = _setting_or_default(g, "docker_image", DEFAULT_DOCKER_IMAGE)
     if provider == "docker" and (not isinstance(image, str) or not image.strip()):
         raise ConfigError(bi("docker_image 必須是非空字串", "docker_image must be a non-empty string"))
+    if isinstance(image, str) and image.strip().startswith("-"):
+        raise ConfigError(bi("docker_image 不得以 '-' 開頭", "docker_image must not start with '-'"))
     if isinstance(image, str) and image.strip():
         docker = replace(docker, image=image.strip())
     per_test = _per_test_timeout(g)
@@ -1121,8 +1130,14 @@ def _sandbox_settings(g: Mapping[str, Any]) -> Tuple[SandboxSettings, NodeSettin
     node_image = _setting_or_default(g, "docker_node_image", DEFAULT_DOCKER_NODE_IMAGE)
     if node_provider == "docker" and (not isinstance(node_image, str) or not node_image.strip()):
         raise ConfigError(bi("docker_node_image 必須是非空字串", "docker_node_image must be a non-empty string"))
+    if isinstance(node_image, str) and node_image.strip().startswith("-"):
+        raise ConfigError(bi("docker_node_image 不得以 '-' 開頭", "docker_node_image must not start with '-'"))
+    raw_node_bin = g.get("node_bin")
+    if raw_node_bin is not None and (not isinstance(raw_node_bin, str) or not raw_node_bin.strip()):
+        raise ConfigError(bi(f"global.node_bin 必須是非空字串或 null，目前為 {raw_node_bin!r}",
+                             f"global.node_bin must be a non-empty string or null, got {raw_node_bin!r}"))
     node = NodeSettings(
-        provider=node_provider, node_bin=str(g.get("node_bin") or "node"),
+        provider=node_provider, node_bin=raw_node_bin.strip() if isinstance(raw_node_bin, str) else "node",
         image=node_image.strip() if isinstance(node_image, str) else DEFAULT_DOCKER_NODE_IMAGE,
     )
     sandbox = SandboxSettings(provider=provider, timeout=timeout, per_test_timeout=per_test, memory_mb=memory_mb, docker=docker)
@@ -1139,6 +1154,8 @@ def _docker_settings(g: Mapping[str, Any]) -> DockerSettings:
     if not isinstance(network, str) or not network.strip():
         raise ConfigError(bi("global.docker_network 必須是非空字串（例如 \"none\"、\"host\"）",
                              "global.docker_network must be a non-empty string (e.g. \"none\", \"host\")"))
+    if network.strip().startswith("-"):
+        raise ConfigError(bi("global.docker_network 不得以 '-' 開頭", "global.docker_network must not start with '-'"))
     memory = _setting_or_default(g, "docker_memory", "1g")
     if not isinstance(memory, str) or not re.fullmatch(r"\d+(?:\.\d+)?\s*(?:[bkmgt]|[kmgt]i?b)?", memory.strip(), re.IGNORECASE):
         raise ConfigError(bi(f"global.docker_memory 必須是 Docker 記憶體字串（例如 \"1g\"、\"512m\"），目前為 {memory!r}",

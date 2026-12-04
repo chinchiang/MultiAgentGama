@@ -419,7 +419,12 @@ class ThreatScenarioBuilder:
             logger.warning(bi(f"[{threat.threat_id}] 沒有合成出可執行的測試；此威脅仍未測試。",
                               f"No executable test synthesized for [{threat.threat_id}]; threat remains untested."))
             return None
-        if server_is_live and self._reject_offending_hosts(threat.threat_id, cleaned_code, base_url or ""):
+        # 僅在語法錯誤（AST 無法解析，主機檢查會退回掃整份原始碼）時延後至自癒後再檢查，避免 SSRF payload 被誤退；
+        # 語法合法但指向非目標主機的初稿仍在修復前拒絕，不浪費修復呼叫（#340）
+        # Defer host check until post-heal only on syntax errors (where AST parse fails and falls back to raw code);
+        # syntactically valid drafts hitting offending hosts are still rejected pre-heal with 0 heal calls (#340)
+        syntax_broken = problem is not None and "syntax" in problem.lower()
+        if not syntax_broken and server_is_live and self._reject_offending_hosts(threat.threat_id, cleaned_code, base_url or ""):
             return None
         if problem is not None:
             heal_ctx = (

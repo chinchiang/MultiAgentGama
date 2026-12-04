@@ -262,11 +262,12 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
         gap(GapCode.NO_REVIEWERS, bi("沒有設定任何 whitebox_reviewer_* 代理，因此沒有執行白箱模型審查",
                                      "No whitebox_reviewer_* agents are configured, so no white-box model review ran"))
     elif len(review.reviewer_models) < 2:
-        # 同一模型的副本意見一致只是一致性，而非交叉佐證（OWASP LLM07:2026）
-        # Copies of one model agreeing is consistency, not corroboration (OWASP LLM07:2026)
+        # 同一模型的副本意見一致只是一致性，而非交叉佐證（OWASP LLM07:2026）；空序列時不拋 IndexError（#340）
+        # Copies of one model agreeing is consistency, not corroboration (OWASP LLM07:2026); empty list never raises IndexError (#340)
+        only = review.reviewer_models[0] if review.reviewer_models else "none"
         gap(GapCode.SINGLE_REVIEWER_MODEL, bi(
-            f"只設定了一個不同的審查模型（{review.reviewer_models[0]}），因此跨模型驗證無法執行；這些發現是未經過濾的單一模型假設",
-            f"Only one distinct reviewer model ({review.reviewer_models[0]}) is configured, so cross-model verification "
+            f"只設定了一個不同的審查模型（{only}），因此跨模型驗證無法執行；這些發現是未經過濾的單一模型假設",
+            f"Only one distinct reviewer model ({only}) is configured, so cross-model verification "
             "could not run; the findings are unfiltered single-model hypotheses"
         ))
     else:

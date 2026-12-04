@@ -191,8 +191,11 @@ class VibeHarnessCommander:
         """在 cwd 執行 git 指令的 stdout；當 git 或版本庫不可用時為 None。
         stdout of a git command run in cwd, or None when git/the repository is unavailable."""
         try:
+            # 停用不可信目標版本庫的 fsmonitor 與 hooksPath，避免惡意 .git/config 執行任意指令（#340）
+            # Disable fsmonitor and hooksPath in untrusted target repos so a crafted .git/config cannot execute commands (#340)
             result = subprocess.run(
-                ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
+                ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+                cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
             )
         except (OSError, subprocess.TimeoutExpired):
             return None

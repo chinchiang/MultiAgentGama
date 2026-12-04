@@ -138,7 +138,10 @@ def extra_args_main(args_file: str, config_file: str) -> int:
     The audit step's extra-args check: reads the NUL-separated `args_file`; on errors prints ::error:: and returns 5;
     when extra-args hold a --config it is written to `config_file` (which is not created otherwise)."""
     with open(args_file, encoding="utf-8") as f:
-        extra = [a for a in f.read().split("\0") if a]
+        raw = f.read()
+    # 保留以 NUL 結尾的空字串引數（例如 --desc ""），不以 if a 誤刪（#340）
+    # Preserve NUL-terminated empty string arguments (e.g. --desc "") instead of dropping them with `if a` (#340)
+    extra = raw.split("\0")[:-1] if raw.endswith("\0") else (raw.split("\0") if raw else [])
     try:
         os.remove(config_file)
     except OSError:

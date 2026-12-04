@@ -499,3 +499,12 @@ def test_action_owned_flags_blocks_sandbox_and_warnings_cover_node_sandbox():
         0, "blocked", {"sandbox_provider": "docker", "sandbox_node_provider": "local_subprocess"}
     )
     assert any("local_subprocess" in w for w in warnings)
+
+
+def test_extra_args_main_preserves_empty_quoted_argument(tmp_path):
+    """NUL 分隔的 `extra-args` 含空字串引數（例如 `--desc ""`）時不得丟棄該空引數，避免誤觸 exit 5（#340）。
+    NUL-delimited `extra-args` with an empty quoted argument (e.g. `--desc ""`) must preserve it instead of exiting 5 (#340)."""
+    args_file = tmp_path / "vh_extra_args"
+    config_file = tmp_path / "vh_config"
+    args_file.write_text("--desc\0\0", encoding="utf-8")
+    assert action_runner.extra_args_main(str(args_file), str(config_file)) == 0

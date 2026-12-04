@@ -608,3 +608,70 @@ def test_every_tally_kind_that_fails_the_verdict_has_a_recommendation_naming_it(
                 f"{field.name}: {result.verdict}, but a recommendation says {_NO_DEFECTS!r}")
     # 前提：至少找到現在會讓判定失敗的四種 ／ Premise: at least the four kinds that fail the Verdict today were found
     assert {"breaches", "hardening_recommendations", "whitebox_failures", "blocking_rule_hits"} <= set(failing), failing
+
+
+def test_evaluate_default_review_evidence_does_not_raise_index_error():
+    """預設的 `ReviewEvidence()`（`reviewers_configured=True, reviewer_models=()`）交給 `evaluate()` 時不得拋出 IndexError（#340）。
+    Passing default `ReviewEvidence()` (`reviewers_configured=True, reviewer_models=()`) to `evaluate()` must not raise IndexError (#340)."""
+    from vibeharness.core.gate import GateEvidence, ReviewEvidence
+    from vibeharness.core.models import ThreatModelReport
+
+    res = gate_evaluate(GateEvidence(
+        threat_report=ThreatModelReport(system_description="s"),
+        tally=tally_evidence(),
+        review=ReviewEvidence(),
+    ))
+    assert any(g.code == GapCode.SINGLE_REVIEWER_MODEL for g in res.gaps)
+
+
+def test_harness_git_disables_fsmonitor_and_hooks(monkeypatch, tmp_path):
+    """`VibeHarnessCommander._git()` 在不可信目標目錄執行 git 時必須停用 `core.fsmonitor` 與 `core.hooksPath`（#340）。
+    `VibeHarnessCommander._git()` must disable `core.fsmonitor` and `core.hooksPath` when running git in an untrusted target (#340)."""
+    import subprocess
+    from types import SimpleNamespace
+    from vibeharness.core.harness import VibeHarnessCommander
+
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="abc123\n")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert VibeHarnessCommander._git(["rev-parse", "HEAD"], str(tmp_path)) == "abc123\n"
+    assert seen and seen[0][:5] == ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+
+
+def test_r3_p2_settings_validation_and_unsafe_ancestor_symlink(tmp_path):
+    """`is_unsafe_file` 必須攔截父目錄為外部符號連結的檔案；`discovered_config_violations` 檢查省略的 per-model 上限；
+    `load_settings` 拒絕非字串 `cache_dir`/`node_bin` 與 `-` 開頭的 Docker 參數（#340）。
+    `is_unsafe_file` must reject files behind an external ancestor symlink; `discovered_config_violations` checks
+    omitted per-model caps; `load_settings` rejects non-string `cache_dir`/`node_bin` and leading-`-` Docker values (#340)."""
+    import os
+    from vibeharness.core.settings import ConfigError, discovered_config_violations, is_unsafe_file, load_settings
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret.py"
+    secret.write_text("x = 1\n", encoding="utf-8")
+    root = tmp_path / "target"
+    root.mkdir()
+    link_dir = root / "sub"
+    os.symlink(str(outside), str(link_dir))
+    assert is_unsafe_file(str(link_dir / "secret.py"), os.path.realpath(str(root))) is True
+
+    ref = {"global": {"max_output_tokens": 8192}, "models": {"m": {"max_output_tokens": 1024}}}
+    disc = {"global": {"max_output_tokens": 4096}, "models": {"m": {}}}
+    assert "models.m.max_output_tokens" in discovered_config_violations(disc, ref)
+
+    for bad_yaml in (
+        "global:\n  cache_dir: [1, 2]\n",
+        "global:\n  node_bin: 123\n",
+        "global:\n  sandbox_provider: docker\n  docker_image: --privileged\n",
+        "global:\n  sandbox_node_provider: docker\n  docker_node_image: -v\n",
+        "global:\n  sandbox_provider: docker\n  docker_network: --host\n",
+    ):
+        cfg = tmp_path / "bad.yaml"
+        cfg.write_text(bad_yaml, encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_settings(str(cfg), origin="explicit")
