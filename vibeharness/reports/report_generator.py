@@ -778,7 +778,7 @@ class ReportGenerator:
                 "message": {"text": clean_model_text(text)},
                 "partialFingerprints": {
                     "vibeharness/v1": v1_fp,
-                    "vibeharness/v2": fingerprint(v1_fp, rule.rule_id, uri or ""),
+                    "vibeharness/v2": fingerprint(v1_fp, uri or ""),
                 },
                 "properties": {"testId": r.test_id, "threatId": r.source_ref or "", **rule.properties,
                                "simulated": False},
