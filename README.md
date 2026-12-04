@@ -267,7 +267,8 @@ MultiAgentGama/
 │   ├── design.md                # 設計文件：架構、資料流、閘門判定、沙盒安全模型（正體中文）
 │   ├── design.en.md             # Design document (English)
 │   ├── adr/                     # 架構決策紀錄（ADR）
-│   │   └── 0001-hardening-recommendations-stop-at-needs-fixes.md # 強化建議最多只降到 NEEDS_FIXES
+│   │   ├── 0001-hardening-recommendations-stop-at-needs-fixes.md # 強化建議最多只降到 NEEDS_FIXES
+│   │   └── 0002-js-extraction-and-governance-boundaries.md       # JS／TS 詞法擷取與儲存庫治理邊界（#303）
 │   └── agents/                  # agent skill 的設定（/setup-matt-pocock-skills 產生，檔尾另有本 repo 的規則）
 │       ├── domain.md            # 領域文件怎麼讀：GLOSSARY.md 與 docs/adr/
 │       ├── issue-tracker.md     # GitHub Issues 的操作；本 repo 什麼時候開 issue、/code-review 的 spec 來源

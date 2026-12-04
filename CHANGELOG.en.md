@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
+- Added ADR `docs/adr/0002-js-extraction-and-governance-boundaries.md` recording the decisions on zero-dependency JS/TS lexical extraction (with future optional `tree-sitter` extra seam), bilingual doc and design-ref verification, weekly grouped Dependabot updates, and the `pytest>=8.4.0` policy (#303).
+
 - `AISecurityStaticScanner` adds deterministic JS/TS AI security rules (`VH-AI-005` uncapped LLM calls, `VH-AI-006` model output flowing into `eval`/`Function`/`exec`/`execSync`/`spawnSync`/`.query`) and ignores commented-out JS AI package imports via lexical masking; `NodeDockerSandbox` mounts `<target>/node_modules` read-only at `/sandbox/node_modules` when present so ESM tests inside Docker can resolve bare specifiers (#300).
 - Added CLI flags `--sandbox {local_subprocess,docker}` (override sandbox provider) and `--lang {bi,en,zh}` (control `bi()` output language via `i18n.set_output_language`), and wired bounded target context and import guidance through `Content.TARGET_CODE` into `heal_invalid_test` (#301).
 - Added three realistic examples (`docs/examples/ai_assistant_sample.py`, `docs/examples/js_order_service.mjs`, `docs/examples/http_api_sample.py`) and a 30-second Quick Start + Contents header to `README.md` / `README.en.md` (#302).
