@@ -344,7 +344,7 @@ _PREVIOUS_BUNDLED_MODELS: Dict[str, Dict[str, FrozenSet[str]]] = {
 _DISCOVERED_COST_LIMIT_KEYS = (
     "max_model_calls", "max_concurrent_calls", "max_output_tokens", "retry_invalid_output", "max_retries",
     "max_files", "max_file_bytes", "timeout_seconds", "sandbox_memory_mb", "sandbox_timeout_seconds",
-    "per_test_timeout_seconds", "mutation_max_mutants", "mutation_max_copy_mb",
+    "per_test_timeout_seconds", "mutation_max_mutants", "mutation_max_copy_mb", "mutation_timeout_seconds",
 )
 _ZERO_MEANS_DEFAULT_KEYS = frozenset({
     "max_model_calls", "max_concurrent_calls", "max_files", "max_file_bytes",
@@ -370,6 +370,7 @@ def _builtin_cost_default(key: str) -> Optional[int]:
         "sandbox_timeout_seconds": DEFAULT_SANDBOX_TIMEOUT_SECONDS,
         "per_test_timeout_seconds": DEFAULT_PER_TEST_TIMEOUT_SECONDS,
         "mutation_max_mutants": DEFAULT_MUTATION_MAX_MUTANTS, "mutation_max_copy_mb": DEFAULT_MAX_COPY_MB,
+        "mutation_timeout_seconds": DEFAULT_PER_TEST_TIMEOUT_SECONDS,
     }
     return defaults[key]
 

@@ -493,3 +493,16 @@ def test_the_black_box_table_labels_a_hardening_recommendation_hardening_not_fai
     assert len(rows) == 1, f"premise: one black-box table row for BB-TEST-THREAT-01: {rows}"
     status = rows[0].split(" | ")[2]
     assert "強化建議 ／ HARDENING" in status, f"the row's status is {status!r}"
+
+
+def test_hardening_floor_covers_owasp_ids_and_rce_csrf_xxe_ssti():
+    """確定性底線涵蓋裸 OWASP／ATLAS 編號與 RCE／CSRF／XXE／SSTI（#322）。
+    The deterministic floor covers bare OWASP/ATLAS IDs and RCE/CSRF/XXE/SSTI (#322)."""
+    from vibeharness.agents.blackbox.hardening import on_the_floor
+    from vibeharness.core.models import STRIDECategory, ThreatItem
+
+    for mapping in ("API1:2023", "A03:2021", "LLM10:2026 - Improper Output Handling", "RCE via eval", "CSRF", "XXE", "SSTI"):
+        t = ThreatItem(threat_id="T1", title="x", stride_category=STRIDECategory.TAMPERING, description="d",
+                       asset_at_risk="a", trust_boundary_crossed="b", attack_vector="v", attack_scenario="s",
+                       owasp_mapping=mapping, test_verification_goal="g", severity="HIGH")
+        assert on_the_floor(t) is True, mapping

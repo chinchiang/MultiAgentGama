@@ -302,3 +302,21 @@ def test_model_agreement_ratio_excludes_undecided_ties_from_denominator(scripted
     assert result.arbitration_applied is True
     assert result.undecided_count == 1
     assert result.model_agreement_ratio == 1.0
+
+
+def test_same_underlying_model_aliases_cannot_self_corroborate(scripted):
+    """指向同一底層模型的兩個別名不得互相佐證並繞過跨模型驗證（#321）。
+    Two aliases backed by the same underlying model must not self-corroborate (#321)."""
+    gateway, _ = _gateway(scripted, {})
+    same_model = gateway.settings.models["claude"]["model"]
+    # 建立指向同一底層模型的第二個別名 ／ Build a second alias backed by the same underlying model
+    from dataclasses import replace
+    cloned = dict(gateway.settings.models)
+    cloned["claude_dup"] = {**dict(cloned["claude"]), "model": same_model}
+    gateway.settings = replace(gateway.settings, models=cloned)
+    f = _finding("A", "claude").model_copy(update={"corroborating_models": ["claude_dup"]})
+    debater = MultiModelDebater(gateway)
+    # 僅設定指向同一底層模型的驗證者，沒有外部驗證批次可派送 ／ Only a verifier sharing the same underlying model, so jobs is empty
+    debater.verifiers = {"whitebox_verifier_dup": "claude_dup"}
+    result = debater.arbitrate([f])
+    assert result.arbitration_applied is False

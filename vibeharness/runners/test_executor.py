@@ -446,9 +446,9 @@ class TestSuiteExecutor:
                 remaining = _remaining_seconds(deadline, batch_budget)
                 if remaining < 1:
                     pending.append((filename, code))
-                elif not run_one(filename, code, remaining) and remaining < per_test:
-                    # 逾時時拿到的預算比單測預算少：要重跑才公平
-                    # Timed out on less than the per-test budget: only a rerun is fair
+                elif not run_one(filename, code, remaining) and remaining < min(per_test, max(1, int(batch_budget))):
+                    # 逾時時拿到的預算比單測／批次有效上限少：要重跑才公平（#324）
+                    # Timed out on less than the effective per-test / batch budget: only a rerun is fair (#324)
                     pending.append((filename, code))
             if not pending:
                 continue

@@ -371,6 +371,25 @@ def test_sarif_includes_uri_base_ids_invocations_security_severity_and_v2_finger
     assert "vibeharness/v2" in static_res["partialFingerprints"]
 
 
+def test_sarif_invocation_emits_standard_end_time_utc(tmp_path):
+    """SARIF `invocations[0]` 在有 `RunMetadata.generated_at` 時須輸出標準 `endTimeUtc`（#326）。
+    SARIF `invocations[0]` must emit standard `endTimeUtc` when `RunMetadata.generated_at` is set (#326)."""
+    from vibeharness.core.models import MultiModelDebateResult, RunMetadata, ThreatModelReport
+    from vibeharness.reports.report_generator import ReportGenerator
+
+    run_meta = RunMetadata(
+        generated_at="2026-12-04T00:00:00Z", harness_version="0.15.0", execution_mode="mock",
+        config_path="bundled", sandbox_provider="local_subprocess", target_path=str(tmp_path),
+    )
+    sarif = json.loads(ReportGenerator().generate_sarif_report(
+        summary=_summary(run=run_meta),
+        debate_result=MultiModelDebateResult(consensus_summary="c", arbitration_applied=True),
+        threat_model=ThreatModelReport(system_description="s"),
+        whitebox_results=[], blackbox_results=[], target_path=str(tmp_path),
+    ))
+    assert sarif["runs"][0]["invocations"][0]["endTimeUtc"] == "2026-12-04T00:00:00Z"
+
+
 def test_sarif_v2_whitebox_and_max_security_severity_per_rule(tmp_path):
     """白箱發現須輸出 `vibeharness/v2` 指紋，且多嚴重度規則（MEDIUM 在 HIGH 之前）須取較高的 `security-severity`（#316）。
     White-box findings must emit `vibeharness/v2`, and multi-severity rules (MEDIUM before HIGH) must keep the highest

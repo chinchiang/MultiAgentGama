@@ -35,6 +35,12 @@
 
 ### 修正
 
+- 白箱跨模型辯論（`vibeharness/agents/whitebox/debater.py`）：獨立佐證投票改以 `model_for(...)` 比對實際底層模型，防止指向同一底層模型的不同別名自我佐證（#321）。
+- 強化建議分類（`vibeharness/agents/blackbox/hardening.py`）：確定性底線擴充 OWASP／ATLAS 編號與 `RCE`/`CSRF`/`XXE`/`SSTI`/`mass assignment`，`tests_by_id` 改以 `unique_test_ids` 對齊重複 ID，並對模擬威脅欄位套用 `prompt_text`（#322）。
+- 執行緒安全與沙盒／設定防護（`vibeharness/core/llm_gateway.py`、`vibeharness/core/harness.py`、`vibeharness/core/sandbox.py`、`vibeharness/core/settings.py`）：`LLMGateway` 各 property 與 `harness.py` 一律經 `snapshot_call_log()` 持鎖讀取；`NodeDockerSandbox` 掛載 `node_modules` 時同時拒絕 Windows 重新剖析點（NTFS junction）；`_DISCOVERED_COST_LIMIT_KEYS` 納入 `mutation_timeout_seconds`（#323）。
+- 執行器與去重邊界（`vibeharness/agents/whitebox/deduplicator.py`、`vibeharness/runners/test_executor.py`、`vibeharness/runners/attribution.py`）：修正 `"redos"` 詞幹裁切導致的死碼、修正 JS 批次重跑在 `batch_budget < per_test` 時餓死其餘模組，以及 JS 載入失敗改保留 `runner_stdout` 尾端 6000 字元（#324）。
+- 同步更新 `README.md`／`README.en.md` 補齊 `--sandbox`、`--lang`、`docs/examples/` 與完整 `ACTION_OWNED_FLAGS` 清單（#325）。
+- 次要修正（`vibeharness/agents/whitebox/_js_extractor.py`、`vibeharness/runners/attribution.py`、`vibeharness/reports/report_generator.py`）：修正 `_js_extractor` 函式宣告切片 `+ 9`、JUnit 解析失敗時保留 `stdout`，以及 SARIF `invocations[0]` 補上標準 `endTimeUtc`（#326）。
 - `--lang zh`／`--lang en`（`vibeharness/core/i18n.py`、`vibeharness/cli.py`、`vibeharness/action_runner.py`）：`bi()` 改回傳保留中／英兩半的 `_BiStr`，確保 `--lang zh` 下 `en_only()`、`prompt_text()` 與 `identity.key_text()` 仍回傳英文半（不污染英文提示詞也不破壞 `--baseline` 指紋）；`cli.main()` 提前至載入相依模組前套用 `--lang`，`action_runner.run_cli()` 結束時還原語言，並以鎖保護 `_HARNESS_DEFAULTS`（#314）。
 - 確定性 AI 安全掃描（`vibeharness/agents/whitebox/ai_static_scanner.py`）：JS `VH-AI-005` 改於遮罩後原始碼檢查展開運算子與上限鍵（不再被字串內 `...`／`max_tokens:` 繞過），JS 與 Python 皆拒絕 `0`、負數、布林值與空字串上限；JS 掃描補上 `jsx` 旗標、例外保護、解構賦值與 `streamText` 污點追蹤，並避開 `RegExp.exec` 與參數化 `.query` 誤報（#315）。
 - SARIF 2.1.0 報告（`vibeharness/reports/report_generator.py`）：黑箱 `vibeharness/v2` 指紋移除單次執行的 `test_id` 改以穩定指紋與位置雜湊（強化建議與資安突破維持一致）、白箱發現補齊 `vibeharness/v2` 指紋，且多嚴重度規則（如 `VH-AI-006`／`VH-AI-008`）取已命中項目的最高 `security-severity` 與對應 `level`（#316）。

@@ -1046,6 +1046,24 @@ def test_cjs_import_instructions_and_scenario_prompt_pass_codecheck(tmp_path, sc
     assert "createRequire" not in sys_prompt and "node:module" not in sys_prompt
 
 
+def test_js_file_failure_keeps_stdout_tail_and_parse_failed_preserves_stdout():
+    """JS 載入失敗應保留 `runner_stdout` 尾端錯誤訊息（#324），且 JUnit 解析失敗的 `ModuleOutcome` 須保留 `stdout`（#326）。
+    JS load failures keep the tail of `runner_stdout` (#324), and `ModuleOutcome.from_sandbox` preserves `stdout` on
+    JUnit parse failure (#326)."""
+    from vibeharness.runners.attribution import ModuleOutcome
+
+    noisy = ("x" * 7000) + "\nReferenceError: tail_boom is not defined\n"
+    xml = '<testsuite><testcase classname="test_vh_000" name="/run/test_vh_000.mjs"><failure message="fail"/></testcase></testsuite>'
+    grouped = parse_junit(xml, "javascript", module="test_vh_000", runner_stdout=noisy)
+    assert "tail_boom" in grouped["test_vh_000"][0]["details"]
+
+    outcome = ModuleOutcome.from_sandbox(
+        exit_code=1, stdout="diag-out", stderr="diag-err", junit_xml="<not-xml",
+        language="python", module="test_vh_000", timeout=30,
+    )
+    assert outcome.parse_failed is True and outcome.stdout == "diag-out"
+
+
 def test_js_top_level_syntax_error_in_target_and_paths_with_spaces():
     """目標 JS 檔的頂層載入期 `SyntaxError` 須歸因為 `REASON_TARGET_BROKEN`，且含空白的專案路徑須能正確解析
     V8 堆疊框架（#320）。

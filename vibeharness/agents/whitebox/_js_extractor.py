@@ -292,7 +292,7 @@ class _JsTsExtractor:
             params = self._params(content, masked, open_paren, close_paren)
             body_pos = self._body_after_params(masked, close_paren)
             if body_pos is None or masked[body_pos] == ";" or re.match(
-                    r"(?:export|function|declare|async)\b", masked[body_pos:body_pos + 8]):
+                    r"(?:export|function|declare|async)\b", masked[body_pos:body_pos + 9]):
                 # 沒有本體的宣告（TS 多載簽章、`declare function`）：實作本身才是符號
                 # A declaration without a body (a TS overload signature, `declare function`): the implementation is the symbol
                 continue

@@ -143,10 +143,24 @@ class MultiModelDebater:
                 assignments[agent_id] = idxs
         jobs = [(agent_id, chunk) for agent_id, idxs in assignments.items() for chunk in self._chunks(idxs)]
 
+        def _independent_corroborators(finding: ReviewFinding) -> List[VerificationVote]:
+            if finding.is_simulated:
+                return []
+            author_model = self.gateway.settings.model_for(finding.model_alias)
+            seen_models = {author_model}
+            out: List[VerificationVote] = []
+            for m in finding.corroborating_models:
+                m_model = self.gateway.settings.model_for(m)
+                if m_model in seen_models:
+                    continue
+                seen_models.add(m_model)
+                out.append(VerificationVote(model_alias=m, verdict="corroborated"))
+            return out
+
         votes: Dict[int, List[VerificationVote]] = {
-            # 模擬的審查者彼此同意不算證據
-            # Simulated reviewers agreeing with each other is not evidence
-            i: [] if f.is_simulated else [VerificationVote(model_alias=m, verdict="corroborated") for m in f.corroborating_models]
+            # 模擬的審查者或指向同一底層模型的別名彼此同意不算獨立佐證（#321）
+            # Simulated reviewers or aliases backed by the same underlying model do not count as corroboration (#321)
+            i: _independent_corroborators(f)
             for i, f in enumerate(findings)
         }
         any_simulated = False
