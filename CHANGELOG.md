@@ -35,6 +35,7 @@
 
 ### 修正
 
+- 第三輪 P1 安全性與 CI 修正（`.github/workflows/live-smoke.yml`、`vibeharness/core/codecheck.py`、`vibeharness/agents/whitebox/_js_ai_scanner.py`）：將 `live-smoke.yml` 的 `--cache-dir` 移至 `$RUNNER_TEMP/vibeharness-cache` 以免觸發 workspace 快取拒絕；補齊 `codecheck.py` 對裸名／別名 `importlib`、關鍵字引數、當值傳遞與能力模組 `import_module` 的預檢；讓 JS/TS `VH-AI-006` 保留樣板字串 `${...}` 插值、進行有限不動點衍生變數污染傳遞、偵測 `child_process`/`cp`/`vm`/`db.execute` 成員匯點，並加入預先括號配對與單檔時間上限（#338）。
 - 白箱跨模型辯論（`vibeharness/agents/whitebox/debater.py`）：獨立佐證投票改以 `model_for(...)` 比對實際底層模型，防止指向同一底層模型的不同別名自我佐證（#321）。
 - 強化建議分類（`vibeharness/agents/blackbox/hardening.py`）：確定性底線擴充 OWASP／ATLAS 編號與 `RCE`/`CSRF`/`XXE`/`SSTI`/`mass assignment`，`tests_by_id` 改以 `unique_test_ids` 對齊重複 ID，並對模擬威脅欄位套用 `prompt_text`（#322）。
 - 執行緒安全與沙盒／設定防護（`vibeharness/core/llm_gateway.py`、`vibeharness/core/harness.py`、`vibeharness/core/sandbox.py`、`vibeharness/core/settings.py`）：`LLMGateway` 各 property 與 `harness.py` 一律經 `snapshot_call_log()` 持鎖讀取；`NodeDockerSandbox` 掛載 `node_modules` 時同時拒絕 Windows 重新剖析點（NTFS junction）；`_DISCOVERED_COST_LIMIT_KEYS` 納入 `mutation_timeout_seconds`（#323）。

@@ -193,6 +193,7 @@ def _unreadable_call(tree: ast.Module) -> Optional[str]:
     call whose callee is a lookup (`handlers[k]()`). This is a quality gate (it stops packages a model hallucinated),
     not isolation: isolation is the sandbox's job."""
     modules: Dict[str, str] = {}
+    importlib_calls: Dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -212,6 +213,8 @@ def _unreadable_call(tree: ast.Module) -> Optional[str]:
                     if a.name in _PROCESS_ATTRS or a.name in _CAPABILITY_MODULES or (
                             root == "importlib" and a.name not in _IMPORTLIB_ALLOWED_ATTRS):
                         return f"from {root} import {a.name}"
+                    if root == "importlib" and a.name in _IMPORTLIB_LITERAL_CALLS:
+                        importlib_calls[a.asname or a.name] = a.name
     parents: Dict[int, ast.AST] = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
@@ -223,6 +226,10 @@ def _unreadable_call(tree: ast.Module) -> Optional[str]:
             parent = parents.get(id(node))
             if not (isinstance(parent, ast.Attribute) and parent.value is node):
                 return f"the module {node.id} used as a value"
+        if isinstance(node, ast.Name) and node.id in importlib_calls and isinstance(node.ctx, ast.Load):
+            parent = parents.get(id(node))
+            if not (isinstance(parent, ast.Call) and parent.func is node):
+                return f"{importlib_calls[node.id]} used as a value"
         if isinstance(node, ast.Attribute):
             base = node.value.id if isinstance(node.value, ast.Name) else None
             base_module = modules.get(base or "")
@@ -240,9 +247,24 @@ def _unreadable_call(tree: ast.Module) -> Optional[str]:
             if not (isinstance(attr, ast.Constant) and isinstance(attr.value, str)) \
                     or attr.value in _REACHABLE_MODULE_ATTRS or attr.value in _PROCESS_ATTRS:
                 return f"{name}() with an attribute name the check cannot read"
-        if name in _IMPORTLIB_LITERAL_CALLS and isinstance(func, ast.Attribute):
-            if not node.args or not all(_literal_str(a) for a in node.args):
-                return f"{name}() of a name the check cannot read"
+        importlib_fn: Optional[str] = None
+        if isinstance(func, ast.Attribute) and name in _IMPORTLIB_LITERAL_CALLS:
+            importlib_fn = name
+        elif isinstance(func, ast.Name) and (func.id in importlib_calls or name in _IMPORTLIB_LITERAL_CALLS):
+            importlib_fn = importlib_calls.get(func.id, name)
+        if importlib_fn is not None:
+            if (
+                not node.args
+                or not all(_literal_str(a) for a in node.args)
+                or any(kw.arg is None or not _literal_str(kw.value) for kw in node.keywords)
+            ):
+                return f"{importlib_fn}() of a name the check cannot read"
+            if importlib_fn == "import_module":
+                for arg_node in (node.args[0], *(kw.value for kw in node.keywords if kw.arg == "package")):
+                    assert isinstance(arg_node, ast.Constant) and isinstance(arg_node.value, str)
+                    target_root = arg_node.value.lstrip(".").split(".")[0]
+                    if target_root in _CAPABILITY_MODULES:
+                        return f"import_module({arg_node.value!r})"
         if isinstance(func, (ast.Subscript, ast.Call)):
             return "a call through a lookup the check cannot read"
     return None

@@ -601,9 +601,23 @@ class AISecurityStaticScanner:
         return js_without_comments(text, masked)
 
     def _scan_js(self, path: str, text: str) -> Tuple[List[StaticFinding], Set[str]]:
-        """對 JS/TS 檔案偵測 AI 套件並執行 VH-AI-005／006（委派至 `_js_ai_scanner.scan_js_file`）。
-        Detects AI SDK imports and runs VH-AI-005 / 006 on JS/TS files (delegated to `_js_ai_scanner.scan_js_file`)."""
-        return scan_js_file(path, text, _AI_JS_PACKAGE_RE, self._finding)
+        """對 JS/TS 檔案偵測 AI 套件並執行 VH-AI-005／006（委派至 `_js_ai_scanner.scan_js_file`，受單檔時間上限約束）。
+        Detects AI SDK imports and runs VH-AI-005 / 006 on JS/TS files (delegated to `_js_ai_scanner.scan_js_file`,
+        bounded by the per-file time cap)."""
+        def _mark_incomplete() -> None:
+            logger.warning(bi(f"AI 安全規則分析 {path} 超過 {_MAX_SCAN_SECONDS_PER_FILE:g} 秒的上限，該檔案其餘的規則已略過",
+                              f"The AI-security rule analysis of {path} exceeded its {_MAX_SCAN_SECONDS_PER_FILE:g} s cap; "
+                              "the remaining rules for that file were skipped"))
+            self.incomplete_files.append(path)
+
+        return scan_js_file(
+            path,
+            text,
+            _AI_JS_PACKAGE_RE,
+            self._finding,
+            deadline=time.monotonic() + _MAX_SCAN_SECONDS_PER_FILE,
+            on_timeout=_mark_incomplete,
+        )
 
     def _scan_python(self, path: str, text: str):
         try:
