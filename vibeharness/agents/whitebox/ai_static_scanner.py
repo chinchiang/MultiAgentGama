@@ -24,10 +24,23 @@ import functools
 import logging
 import os
 import re
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
+from vibeharness.agents.whitebox._cli_taint_tables import (
+    _ASSIGNMENT_RE,
+    _FIND_EXEC,
+    _GIT_COMMAND_OPTIONS,
+    _GIT_GLOBAL_VALUES,
+    _INTERPRETERS,
+    _NUMERIC_OPTION_RE,
+    _RUNNERS,
+    _WRAPPERS,
+    _Options,
+)
+from vibeharness.agents.whitebox._js_ai_scanner import js_without_comments, scan_js_file
 from vibeharness.core.models import CappedHits, FindingSeverity, StaticFinding
 from vibeharness.core.i18n import bi
 from vibeharness.core.sanitize import clean_model_text, find_injection_markers, find_invisible, find_secrets
@@ -241,213 +254,10 @@ _CONFIG_SCAN_CHUNK_CHARS = 64 * 1024
 # _CHAIN_HEAD (module prefix matching); deeper chains are abbreviated, so every node's name has a bounded length
 _CHAIN_HEAD, _CHAIN_TAIL = 4, 8
 
-
-class _Options:
-    """一個程式（或子命令）的命令列選項規格：哪些選項帶值、哪些選項的值是程式碼／腳本／模組，以及選項之後的位置引數意義。
-    The command-line option spec of a program (or subcommand): which options take a value, which options' values are
-    code / a script / a module, and what the positionals after the options mean.
-
-    - `value`：帶一個值的選項（`-u bob`、`--user=bob`、`-ubob`）／ options taking one value
-    - `code`：值是要執行的程式碼或命令字串（`-c`、`--eval`）／ options whose value is code or a command string
-    - `script`、`module`：值是腳本路徑／模組名稱（`-f file`、`-m pip`）／ options whose value is a script path / module
-    - `stdin`：從標準輸入讀程式（`-`、`bash -s`）／ options that read the program from standard input
-    - `split`：值是以空白分隔的命令（`env -S "sh -c x"`）／ options whose value is a whitespace-split command
-    - `lookup`：只查詢程式而不執行（`command -v`）／ options that only look the program up instead of running it
-    - `replace`：xargs 的替換字串選項（`-I {}`）／ xargs's replace-string options
-    - `entrypoint`：取代映像檔程式的選項（`docker run --entrypoint`）／ options replacing the image's program
-    - `positionals`：選項之後、程式之前的位置引數個數（`timeout 5 cmd`、`docker exec ctr cmd`）／ positionals between the
-      options and the program
-    - `positional_high`：那些位置引數被污染時是 HIGH（`docker run <image>`）而不是 MEDIUM ／ a tainted positional there is
-      HIGH (`docker run <image>`) rather than MEDIUM
-    - `long_values`：未列出的 `--long` 選項預設帶值（docker）／ unlisted `--long` options take a value by default (docker)
-    - `flags`：`long_values` 時不帶值的長選項 ／ long options without a value when `long_values` is set
-    - `assign`：略過 `VAR=value` 指派（env）／ skip `VAR=value` assignments (env)
-    - `numeric`：略過 `-5` 形式的數字選項（nice）／ skip numeric options like `-5` (nice)
-    - `ci`：選項大小寫不分（PowerShell、cmd）／ options are case-insensitive (PowerShell, cmd)
-    - `rest_code`：程式碼選項之後所有元素都併入命令（`cmd /c`、`pwsh -Command`）／ every element after the code option
-      joins the command
-    - `first`：直譯器第一個位置引數的意義："script"、"code"（awk、Windows PowerShell）、"command"（`watch`，之後全部
-      併入命令）、"host"（ssh，之後全部是遠端命令）、"user"（su，繼續解析選項）／ the meaning of an interpreter's first
-      positional
-    - `subcommands`：位置引數為子命令時的規格（`deno eval`、`bun x`）／ specs selected by a subcommand positional
-    """
-
-    def __init__(self, value=(), code=(), script=(), module=(), stdin=(), split=(), lookup=(), replace=(),
-                 entrypoint=(), positionals=0, positional_high=False, long_values=False, flags=(), assign=False,
-                 numeric=False, ci=False, rest_code=False, first="script", subcommands=None, runner=False):
-        self.value, self.code, self.script, self.module = set(value), set(code), set(script), set(module)
-        self.stdin, self.split, self.lookup, self.replace = set(stdin), set(split), set(lookup), set(replace)
-        self.entrypoint, self.flags = set(entrypoint), set(flags)
-        self.positionals, self.positional_high, self.long_values = positionals, positional_high, long_values
-        self.assign, self.numeric, self.ci, self.rest_code, self.first = assign, numeric, ci, rest_code, first
-        self.subcommands: Dict[str, "_Options"] = subcommands or {}
-        self.runner = runner
-
-
-# 直譯器與 shell：會把後面的引數（或標準輸入）當成程式碼或命令執行。直譯器後面接的是腳本路徑或 `-m 模組`
-# （而不是 -c／-e／--eval／-）時，只有腳本或模組本身被污染才算：其後的引數只是腳本的 argv
-# Interpreters and shells: they run a later argument (or standard input) as code or a command. When an interpreter is
-# followed by a script path or `-m module` (rather than -c / -e / --eval / -), only a tainted script or module
-# counts: the arguments after it are just the script's argv
-_SH = _Options(value={"-o", "+o", "-O", "+O"}, code={"-c"}, stdin={"-s"})
-_PYTHON = _Options(value={"-W", "-X", "--check-hash-based-pycs"}, code={"-c"}, module={"-m"}, stdin={"-"})
-_NODE = _Options(value={"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
-                        "--title", "--input-type"},
-                 code={"-e", "--eval", "-p", "--print"}, stdin={"-"})
-_INTERPRETERS = [
-    (re.compile(r"(?:ba|z|da|a|k|mk|c|tc|rba|ya|lk)?sh|fish|bash[\d.]+|ksh93"), _SH),
-    (re.compile(r"python[\d.]*(?:d|m|dm|u)?(?:-dbg|-debug)?w?|py|pypy[\d.]*|ipython[\d.]*"), _PYTHON),
-    (re.compile(r"node(?:js)?[\d.]*|ts-node|tsx"), _NODE),
-    (re.compile(r"deno"), _Options(subcommands={
-        "eval": _Options(first="code"), "run": _Options(value={"--config", "-c", "--import-map"}),
-        "repl": _Options(code={"--eval"})}, first="subcommand")),
-    (re.compile(r"bun"), _Options(code={"-e", "--eval", "-p", "--print"}, subcommands={
-        "x": _Options(runner=True), "run": _Options(), "exec": _Options(first="command")}, first="subcommand")),
-    (re.compile(r"perl[\d.]*"), _Options(value={"-I", "-M", "-m", "-x"}, code={"-e", "-E"}, stdin={"-"})),
-    (re.compile(r"ruby[\d.]*|jruby|irb"), _Options(value={"-I", "-r", "-C", "-E"}, code={"-e"}, stdin={"-"})),
-    (re.compile(r"php[\d.]*(?:-cli|-cgi)?"), _Options(value={"-c", "-d", "-z"}, code={"-r", "-B", "-R", "-E"},
-                                                       script={"-f", "-F"})),
-    (re.compile(r"lua(?:jit)?[\d.]*"), _Options(value={"-l"}, code={"-e"}, stdin={"-"})),
-    (re.compile(r"tclsh[\d.]*|wish[\d.]*|jshell"), _Options()),
-    (re.compile(r"expect"), _Options(code={"-c"}, script={"-f"})),
-    (re.compile(r"rscript|r"), _Options(code={"-e"}, value={"--default-packages"})),
-    (re.compile(r"osascript"), _Options(value={"-l", "-s"}, code={"-e"}, stdin={"-"})),
-    (re.compile(r"[gmn]?awk"), _Options(value={"-v", "-F"}, script={"-f", "--file"}, first="code")),
-    (re.compile(r"powershell(?:_ise)?"), _Options(
-        value={"-executionpolicy", "-ep", "-ex", "-workingdirectory", "-wd", "-configurationname", "-outputformat",
-               "-of", "-inputformat", "-if", "-windowstyle", "-w", "-version", "-psconsolefile", "-settingsfile"},
-        code={"-command", "-c", "-encodedcommand", "-ec", "-enc", "-e"}, script={"-file", "-f"}, ci=True,
-        rest_code=True, first="code")),
-    (re.compile(r"pwsh(?:-preview)?"), _Options(
-        value={"-executionpolicy", "-ep", "-ex", "-workingdirectory", "-wd", "-configurationname", "-outputformat",
-               "-of", "-inputformat", "-if", "-windowstyle", "-w", "-settingsfile", "-custompipename"},
-        code={"-command", "-c", "-encodedcommand", "-ec", "-enc", "-e"}, script={"-file", "-f"}, ci=True,
-        rest_code=True)),
-    (re.compile(r"cmd"), _Options(code={"/c", "/k", "/r"}, ci=True, rest_code=True)),
-    (re.compile(r"ssh|rsh|plink|autossh"), _Options(
-        value={"-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-e", "-E", "-I", "-m", "-O", "-Q",
-               "-S", "-W", "-w", "-B", "-P", "-pw"}, first="host")),
-    (re.compile(r"su"), _Options(value={"-s", "--shell", "-g", "--group", "-G", "--supp-group", "-w"},
-                                 code={"-c", "--command", "--session-command"}, first="user")),
-    (re.compile(r"watch"), _Options(value={"-n", "--interval", "-d"}, first="command")),
-    # 會執行 shell 跳脫（GNU sed 的 `e`、sqlite3 的 `.shell`、psql／mysql 的 `\!`）的程式碼直譯器
-    # Code interpreters with shell escapes (GNU sed's `e`, sqlite3's `.shell`, psql / mysql's `\!`)
-    (re.compile(r"g?sed"), _Options(value={"-l", "--line-length"}, code={"-e", "--expression"},
-                                    script={"-f", "--file"}, first="code")),
-    (re.compile(r"sqlite3?"), _Options(value={"-separator", "-newline", "-nullvalue", "-vfs", "-maxsize", "-mmap"},
-                                       code={"-cmd"}, script={"-init"}, first="host")),
-    (re.compile(r"psql"), _Options(value={"-d", "--dbname", "-h", "--host", "-p", "--port", "-U", "--username", "-v",
-                                          "--set", "--variable", "-o", "--output", "-L", "--log-file", "-P", "--pset",
-                                          "-F", "-R", "-T"},
-                                   code={"-c", "--command"}, script={"-f", "--file"}, first="skip")),
-    (re.compile(r"mysql|mariadb"), _Options(value={"-u", "--user", "-h", "--host", "-P", "--port", "-D", "--database",
-                                                   "-S", "--socket", "--default-character-set"},
-                                            code={"-e", "--execute"}, first="skip")),
-]
-# git 的全域選項（子命令之前）中帶值者；`-c` 的值能設定會執行命令的設定（`core.sshCommand`、`alias.x=!cmd`）
-# git's value-taking global options (before the subcommand); a `-c` value can set command-running config
-# (`core.sshCommand`, `alias.x=!cmd`)
-_GIT_GLOBAL_VALUES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env",
-                      "--super-prefix", "--list-cmds"}
-# git 子命令中值是要執行之命令的選項 ／ git subcommand options whose value is a command to run
-_GIT_COMMAND_OPTIONS = ("--upload-pack", "--receive-pack", "--exec")
 # asyncio 事件迴圈的子程序方法（第一個引數是協定工廠）-> 對應的 asyncio 函式
 # asyncio event-loop subprocess methods (the first argument is the protocol factory) -> the matching asyncio function
 _AI_MODULE_HEADS = {m.split(".")[0] for m in AI_PYTHON_MODULES}
 _LOOP_SINKS = {"subprocess_shell": "asyncio.create_subprocess_shell", "subprocess_exec": "asyncio.create_subprocess_exec"}
-# 只是包住另一個程式的前綴（真正的程式在後面的元素）：`/usr/bin/env python3`、`sudo -u bob bash`、`timeout -s KILL 5 sh`
-# Prefixes that only wrap another program (the real program is a later element): `/usr/bin/env python3`,
-# `sudo -u bob bash`, `timeout -s KILL 5 sh`
-_WRAPPERS: Dict[str, _Options] = {
-    "env": _Options(value={"-u", "--unset", "-C", "--chdir"}, split={"-S", "--split-string"}, assign=True),
-    "sudo": _Options(value={"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir", "-h", "--host",
-                            "-p", "--prompt", "-r", "--role", "-t", "--type", "-U", "--other-user", "-T",
-                            "--command-timeout", "-R", "--chroot"}),
-    "doas": _Options(value={"-u", "-C"}),
-    "nohup": _Options(), "setsid": _Options(), "unbuffer": _Options(), "busybox": _Options(),
-    "exec": _Options(value={"-a"}),
-    "time": _Options(value={"-f", "--format", "-o", "--output"}),
-    "timeout": _Options(value={"-s", "--signal", "-k", "--kill-after"}, positionals=1),
-    "nice": _Options(value={"-n", "--adjustment"}, numeric=True),
-    "ionice": _Options(value={"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"}),
-    "stdbuf": _Options(value={"-i", "-o", "-e", "--input", "--output", "--error"}),
-    "chrt": _Options(positionals=1),
-    "taskset": _Options(positionals=1),
-    "chroot": _Options(value={"--userspec", "--groups"}, positionals=1),
-    "runuser": _Options(value={"-u", "--user", "-g", "--group", "-G", "--supp-group", "-s", "--shell", "-w",
-                               "--whitelist-environment"}, code={"-c", "--command"}),
-    "caffeinate": _Options(value={"-t", "-w"}),
-    "xargs": _Options(value={"-I", "-n", "--max-args", "-P", "--max-procs", "-d", "--delimiter", "-a", "--arg-file",
-                             "-E", "-s", "--max-chars", "-L", "--max-lines", "--process-slot-var", "--replace"},
-                      replace={"-I", "--replace", "-i"}),
-    "flock": _Options(value={"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"}, code={"-c", "--command"},
-                      positionals=1),
-    "strace": _Options(value={"-e", "-o", "-p", "-s", "-u", "-E", "-a", "-b", "-I", "-O", "-P", "-S", "-X",
-                              "--output", "--attach", "--user", "--env"}),
-    "ltrace": _Options(value={"-e", "-o", "-p", "-s", "-u", "-n", "-a", "-A", "-D", "-l", "-L", "-w"}),
-    "command": _Options(lookup={"-v", "-V"}),
-    # `script` 只在 `-c` 時執行命令（其餘位置引數是記錄檔） ／ `script` only runs a command with `-c` (positionals are the log file)
-    "script": _Options(value={"-t", "--timing", "-I", "--log-in", "-O", "--log-out", "-B", "--log-io", "-T",
-                              "--log-timing", "-m", "--logging-format", "-E", "--echo"},
-                       code={"-c", "--command"}, first="none"),
-    "uvx": _Options(value={"--from", "--with", "--with-editable", "--with-requirements", "--python", "-p", "--index",
-                           "--index-url", "--extra-index-url", "--default-index", "--find-links", "-f", "--directory",
-                           "--cache-dir", "--config-file", "--color"}),
-    "npx": _Options(value={"-p", "--package", "--registry", "--cache", "-w", "--workspace"},
-                    code={"-c", "--call"}),
-    "bunx": _Options(value={"-p", "--package"}),
-}
-_DOCKER_EXEC = _Options(value={"-e", "--env", "--env-file", "-u", "--user", "-w", "--workdir", "--detach-keys"},
-                        positionals=1)
-_DOCKER_RUN = _Options(
-    value={"-a", "-c", "-e", "-h", "-l", "-m", "-p", "-u", "-v", "-w"}, entrypoint={"--entrypoint"}, long_values=True,
-    flags={"--rm", "--init", "--privileged", "--read-only", "--tty", "--interactive", "--detach", "--no-healthcheck",
-           "--oom-kill-disable", "--publish-all", "--sig-proxy", "--disable-content-trust", "--quiet", "--help"},
-    positionals=1, positional_high=True)
-_KUBECTL_EXEC = _Options(value={"-c", "--container", "-n", "--namespace", "--context", "--kubeconfig", "-f",
-                                "--filename", "--pod-running-timeout", "--cluster", "--user", "-s", "--server",
-                                "--token"}, positionals=1)
-_CONDA_RUN = _Options(value={"-n", "--name", "-p", "--prefix", "--cwd"})
-# 以子命令執行另一個程式的工具（`uv run`、`docker exec ctr`、`kubectl exec pod --`）；子命令前可以有全域選項
-# Tools that run another program through a subcommand (`uv run`, `docker exec ctr`, `kubectl exec pod --`); global
-# options may precede the subcommand
-_RUNNERS: Dict[str, _Options] = {
-    "uv": _Options(value={"--directory", "--project", "--cache-dir", "--config-file", "--color"}, subcommands={
-        "run": _Options(value={"--with", "--with-editable", "--with-requirements", "--python", "-p", "--project",
-                               "--directory", "--env-file", "--extra", "--group", "--only-group", "--no-group",
-                               "--package", "--index", "--index-url", "--default-index", "--extra-index-url",
-                               "--find-links", "-f", "--color", "--cache-dir", "--config-file",
-                               "--python-preference"}),
-        "tool": _Options(subcommands={"run": _WRAPPERS["uvx"]})}),
-    "poetry": _Options(value={"-C", "--directory", "-P", "--project"},
-                       subcommands={"run": _Options(value={"-C", "--directory", "-P", "--project"})}),
-    "pipenv": _Options(subcommands={"run": _Options()}),
-    "conda": _Options(subcommands={"run": _CONDA_RUN}),
-    "mamba": _Options(subcommands={"run": _CONDA_RUN}),
-    "micromamba": _Options(subcommands={"run": _CONDA_RUN}),
-    "pdm": _Options(subcommands={"run": _Options(value={"-p", "--project"})}),
-    "hatch": _Options(value={"-e", "--env"}, subcommands={"run": _Options()}),
-    "pnpm": _Options(value={"-C", "--dir", "--filter", "-F"}, subcommands={
-        "exec": _Options(value={"-C", "--dir", "--filter", "-F", "--workspace-concurrency"}),
-        "dlx": _Options(value={"--package"})}),
-    "yarn": _Options(subcommands={"exec": _Options(), "dlx": _Options(value={"-p", "--package"})}),
-    "npm": _Options(subcommands={"exec": _WRAPPERS["npx"], "x": _WRAPPERS["npx"]}),
-    "docker": _Options(value={"-H", "--host", "--context", "-c", "--config", "-l", "--log-level"}, subcommands={
-        "exec": _DOCKER_EXEC, "run": _DOCKER_RUN, "container": _Options(subcommands={"exec": _DOCKER_EXEC,
-                                                                                     "run": _DOCKER_RUN})}),
-    "podman": _Options(value={"--url", "--connection", "-c"}, subcommands={
-        "exec": _DOCKER_EXEC, "run": _DOCKER_RUN, "container": _Options(subcommands={"exec": _DOCKER_EXEC,
-                                                                                     "run": _DOCKER_RUN})}),
-    "nerdctl": _Options(value={"-n", "--namespace", "-H", "--host"}, subcommands={"exec": _DOCKER_EXEC,
-                                                                                    "run": _DOCKER_RUN}),
-    "kubectl": _Options(value={"-n", "--namespace", "--context", "--kubeconfig", "--cluster", "--user", "-s",
-                               "--server", "--token"}, subcommands={"exec": _KUBECTL_EXEC}),
-    "oc": _Options(value={"-n", "--namespace", "--context", "--kubeconfig"}, subcommands={"exec": _KUBECTL_EXEC}),
-}
-# `find` 的動作選項：其後到 `;`／`+` 為止是被執行的 argv ／ `find`'s action options: up to `;` / `+` is the argv run
-_FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
-_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
-_NUMERIC_OPTION_RE = re.compile(r"-\d+")
 
 
 def _max_severity(verdicts: Iterable[Optional[str]]) -> Optional[str]:
@@ -598,24 +408,40 @@ class ScanResult:
     capped_hits: Tuple[CappedHits, ...] = ()
 
 
+@dataclass
+class _ScanContext:
+    """單一檔案分析期間的可變狀態（期限、備忘表、別名與常數表）；每個檔案以全新實例隔離，避免跨檔殘留與執行緒競爭。
+    Mutable state for a single file's analysis (deadline, memos, aliases and constant tables); isolated per file
+    in a fresh instance to avoid cross-file leakage and thread races."""
+    # 目前檔案的分析期限（time.monotonic()）與工作計數 ／ The current file's analysis deadline and work counter
+    deadline: Optional[float] = None
+    ticks: int = 0
+    # 被掃描檔案中綁定到 AI SDK 用戶端、非 AI 建構子、字串常數與執行點別名的表
+    # Tables of AI SDK clients, non-AI bindings, string constants and sink aliases in the file being scanned
+    ai_clients: Set[str] = field(default_factory=set)
+    non_ai_bound: Set[str] = field(default_factory=set)
+    str_consts: Dict[str, Set[str]] = field(default_factory=dict)
+    sink_aliases: Dict[str, tuple] = field(default_factory=dict)
+    # `_receiver_is_ai`、`_chain`、`_dotted`、`_is_llm_source` 與 `_value_info` 的備忘表
+    # Memos for `_receiver_is_ai`, `_chain`, `_dotted`, `_is_llm_source` and `_value_info`
+    receiver_memo: Dict[int, bool] = field(default_factory=dict)
+    chain_memo: Dict[int, tuple] = field(default_factory=dict)
+    dotted_memo: Dict[int, str] = field(default_factory=dict)
+    source_memo: Dict[int, bool] = field(default_factory=dict)
+    info_memo: Dict[int, Tuple[Set[str], List[ast.Call]]] = field(default_factory=dict)
+    # 目前檔案中綁定目標的最深屬性層數（`_key_ref` 用；檔案掃描之外不限）
+    # The deepest attribute level of the current file's binding targets (for `_key_ref`; unlimited outside a file scan)
+    max_key_depth: int = 1 << 30
+    # `_walk`／`_file_bindings` 的快取：(樹, 節點串列, 綁定配對) ／ `_walk` / `_file_bindings`'s cache: (tree, nodes, bindings)
+    walk_cache: Tuple[Optional[ast.AST], List[ast.AST], Optional[List[tuple]]] = (None, [], None)
+
+
 class AISecurityStaticScanner:
     """對原始碼檔案執行 VH-AI-* 規則；`ai_components` 列出目標匯入的 AI SDK。
     Runs the VH-AI-* rules over source files; `ai_components` lists the AI SDKs the target imports."""
 
     def __init__(self) -> None:
         self.ai_components: List[str] = []
-        # 被掃描檔案中綁定到 AI SDK 用戶端的名稱／點號屬性（`client = OpenAI()`）
-        # Names / dotted attributes bound to AI SDK clients in the file being scanned (`client = OpenAI()`)
-        self._ai_clients: Set[str] = set()
-        # 綁定到匯入的非 AI 建構子／工廠結果的名稱（`tw = twilio.rest.Client(...)`、`lam = boto3.client(...)`）
-        # Names bound to the result of an imported non-AI constructor/factory (`tw = twilio.rest.Client(...)`, `lam = boto3.client(...)`)
-        self._non_ai_bound: Set[str] = set()
-        # 被掃描檔案中只綁定到字串常數（或 `shutil.which(常數)`）的名稱 -> 那些字串（`SHELL = "bash"`）
-        # Names the scanned file only ever binds to string constants (or `shutil.which(constant)`) -> those strings (`SHELL = "bash"`)
-        self._str_consts: Dict[str, Set[str]] = {}
-        # 被掃描檔案中綁定到執行點的名稱 -> (執行點, partial 綁定的位置引數, partial 綁定的關鍵字)（`r = subprocess.run`）
-        # Names the scanned file binds to a sink -> (sink, positionals bound by a partial, keywords bound by a partial) (`r = subprocess.run`)
-        self._sink_aliases: Dict[str, tuple] = {}
         # Python 規則分析不完整的檔案（超過時間上限或發生意外錯誤）：呼叫端應揭露為證據缺口
         # Files whose Python rule analysis is incomplete (time cap exceeded or an unexpected error): the caller should
         # disclose them as evidence gaps
@@ -626,22 +452,20 @@ class AISecurityStaticScanner:
         # Where the last scan_files / scan_config_files call's per-file cap dropped hits: (file, rule, hits dropped)
         self.capped_hits: List[CappedHits] = []
         self.capped_config_hits: List[CappedHits] = []
-        # 目前檔案的分析期限（time.monotonic()）與工作計數；`_receiver_is_ai` 的備忘表（節點 id -> 結果）
-        # The current file's analysis deadline (time.monotonic()) and work counter; `_receiver_is_ai`'s memo (node id -> result)
-        self._deadline: Optional[float] = None
-        self._ticks = 0
-        self._receiver_memo: Dict[int, bool] = {}
-        # `_chain` 的備忘表（節點 id -> 鏈摘要） ／ `_chain`'s memo (node id -> chain summary)
-        self._chain_memo: Dict[int, tuple] = {}
-        # `_dotted`（屬性節點）與 `_is_llm_source` 的備忘表 ／ memos of `_dotted` (attribute nodes) and `_is_llm_source`
-        self._dotted_memo: Dict[int, str] = {}
-        self._source_memo: Dict[int, bool] = {}
-        self._info_memo: Dict[int, Tuple[Set[str], List[ast.Call]]] = {}
-        # 目前檔案中綁定目標的最深屬性層數（`_key_ref` 用；檔案掃描之外不限）
-        # The deepest attribute level of the current file's binding targets (for `_key_ref`; unlimited outside a file scan)
-        self._max_key_depth = 1 << 30
-        # `_walk`／`_file_bindings` 的快取：(樹, 節點串列, 綁定配對) ／ `_walk` / `_file_bindings`'s cache: (tree, nodes, bindings)
-        self._walk_cache: Tuple[Optional[ast.AST], List[ast.AST], Optional[List[tuple]]] = (None, [], None)
+        # 執行緒區域的逐檔分析狀態 ／ Thread-local per-file analysis state
+        self._ctx_local = threading.local()
+
+    @property
+    def _ctx(self) -> _ScanContext:
+        ctx: Optional[_ScanContext] = getattr(self._ctx_local, "ctx", None)
+        if ctx is None:
+            ctx = _ScanContext()
+            self._ctx_local.ctx = ctx
+        return ctx
+
+    @_ctx.setter
+    def _ctx(self, value: _ScanContext) -> None:
+        self._ctx_local.ctx = value
 
     def scan_files(self, files: Iterable[str]) -> List[StaticFinding]:
         findings: List[StaticFinding] = []
@@ -772,104 +596,14 @@ class AISecurityStaticScanner:
 
     @staticmethod
     def _js_without_comments(text: str, masked: str) -> str:
-        """移除 JS/TS 單行與多行註解（保留單／雙引號字串內容供套件匯入比對，行號不變；#300、#315）。
-        Strips JS/TS line and block comments while keeping single/double-quoted string contents for package import
-        matching and preserving line numbers (#300, #315)."""
-        out: List[str] = []
-        i, n = 0, len(text)
-        while i < n:
-            ch = masked[i]
-            if ch in ("'", '"'):
-                quote = ch
-                out.append(text[i])
-                i += 1
-                while i < n and text[i] != "\n":
-                    c = text[i]
-                    out.append(c)
-                    if c == "\\" and i + 1 < n and text[i + 1] != "\n":
-                        i += 1
-                        out.append(text[i])
-                    elif c == quote:
-                        i += 1
-                        break
-                    i += 1
-                continue
-            out.append("\n" if text[i] == "\n" else (" " if masked[i] == " " and text[i] != " " else text[i]))
-            i += 1
-        return "".join(out)
+        """移除 JS/TS 單行與多行註解（委派至 `_js_ai_scanner.js_without_comments`）。
+        Strips JS/TS line and block comments (delegated to `_js_ai_scanner.js_without_comments`)."""
+        return js_without_comments(text, masked)
 
     def _scan_js(self, path: str, text: str) -> Tuple[List[StaticFinding], Set[str]]:
-        """對 JS/TS 檔案偵測 AI 套件（忽略註解）並執行 VH-AI-005（未設輸出上限）與 VH-AI-006（輸出流入執行／SQL 匯點）（#300、#315）。
-        Detects AI SDK imports in JS/TS files (ignoring comments) and runs VH-AI-005 (uncapped LLM calls) and
-        VH-AI-006 (model output reaching eval / exec / SQL sinks) (#300, #315)."""
-        from vibeharness.core.js_lex import JSX_EXTENSIONS, mask_js_source, match_delim
-
-        masked = mask_js_source(text, jsx=path.lower().endswith(JSX_EXTENSIONS))
-        clean = self._js_without_comments(text, masked)
-        components = set(_AI_JS_PACKAGE_RE.findall(clean))
-        if not components:
-            return [], set()
-
-        findings: List[StaticFinding] = []
-        call_re = re.compile(
-            r"\b(?:completions\.create|messages\.create|generateContent|generateText|streamText|responses\.create)\s*\("
-        )
-        # 在遮罩後原始碼（字串已清空）上檢查輸出上限，拒絕 null/undefined/false/true/0/負數/空字串（#315）
-        # Check output caps on masked source (strings blanked), refusing null/undefined/false/true/0/negative/empty (#315)
-        cap_re = re.compile(
-            r"\b(?:max_tokens|maxTokens|max_output_tokens|maxOutputTokens|max_completion_tokens|maxCompletionTokens)"
-            r"\s*:\s*(?=\S)(?!(?:null|undefined|false|true)\b|-\s*\d|0+(?:\.0+)?\b|['\"`]\s*['\"`])"
-        )
-        for m in call_re.finditer(masked):
-            open_idx = m.end() - 1
-            close_idx = match_delim(masked, open_idx, "(", ")")
-            if close_idx is None:
-                continue
-            args_masked = masked[open_idx + 1:close_idx]
-            if "..." in args_masked or cap_re.search(args_masked):
-                continue
-            line_no = text.count("\n", 0, m.start()) + 1
-            evidence = clean[m.start():min(close_idx + 1, m.start() + 120)].replace("\n", " ")
-            findings.append(self._finding("VH-AI-005", path, line_no, evidence))
-
-        taint_assign_re = re.compile(
-            r"\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]{1,200})\})\s*=\s*(?:await\s+)?[^;]{0,400}"
-            r"\b(?:completions\.create|messages\.create|generateContent|generateText|streamText|responses\.create)\b"
-        )
-        tainted: Set[str] = set()
-        for m in taint_assign_re.finditer(masked):
-            if m.group(1):
-                tainted.add(m.group(1))
-            elif m.group(2):
-                for part in m.group(2).split(","):
-                    part = part.strip().lstrip(".")
-                    if not part:
-                        continue
-                    # 支援解構別名 `{ text: out }` 與預設值 `{ text = "" }` ／ Support `{ text: out }` and `{ text = "" }`
-                    target = part.split(":", 1)[1] if ":" in part else part
-                    target = target.split("=", 1)[0].strip()
-                    if re.fullmatch(r"[A-Za-z_$][\w$]*", target):
-                        tainted.add(target)
-        if tainted:
-            name_re = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in sorted(tainted)) + r")\b")
-            # 獨立 eval/Function/exec/execSync/spawnSync（不誤配 RegExp.exec）或 .query(...) 第一引數（不誤配參數化 SQL）（#315）
-            # Standalone eval/Function/exec/execSync/spawnSync (not RegExp.exec) or .query() first arg (not parameterized SQL) (#315)
-            sink_head_re = re.compile(
-                r"(?:(?<![.\w$])(?:eval|Function|exec|execSync|spawnSync)|\.query)\s*\("
-            )
-            for m in sink_head_re.finditer(masked):
-                open_idx = m.end() - 1
-                close_idx = match_delim(masked, open_idx, "(", ")")
-                if close_idx is None:
-                    continue
-                inner = masked[open_idx + 1:close_idx]
-                is_query = m.group(0).lstrip().startswith(".")
-                check_region = inner.split(",", 1)[0] if is_query else inner
-                if name_re.search(check_region):
-                    line_no = text.count("\n", 0, m.start()) + 1
-                    evidence = clean[m.start():min(close_idx + 1, m.start() + 120)].replace("\n", " ")
-                    findings.append(self._finding("VH-AI-006", path, line_no, evidence))
-        return findings, components
+        """對 JS/TS 檔案偵測 AI 套件並執行 VH-AI-005／006（委派至 `_js_ai_scanner.scan_js_file`）。
+        Detects AI SDK imports and runs VH-AI-005 / 006 on JS/TS files (delegated to `_js_ai_scanner.scan_js_file`)."""
+        return scan_js_file(path, text, _AI_JS_PACKAGE_RE, self._finding)
 
     def _scan_python(self, path: str, text: str):
         try:
@@ -883,17 +617,16 @@ class AISecurityStaticScanner:
         }
         imports_ai = bool(components)
         findings: List[StaticFinding] = []
-        self._deadline = time.monotonic() + _MAX_SCAN_SECONDS_PER_FILE
-        self._receiver_memo, self._chain_memo, self._dotted_memo, self._source_memo = {}, {}, {}, {}
-        self._info_memo = {}
-        self._ai_clients, self._non_ai_bound, self._str_consts, self._sink_aliases = set(), set(), {}, {}
+        prev_ctx = self._ctx
+        ctx = _ScanContext(deadline=time.monotonic() + _MAX_SCAN_SECONDS_PER_FILE)
+        self._ctx = ctx
         try:
-            self._max_key_depth = max([self._chain(n)[2] for _, target in self._file_bindings(tree)
-                                       for n in ast.walk(target) if isinstance(n, ast.Attribute)] or [0])
+            ctx.max_key_depth = max([self._chain(n)[2] for _, target in self._file_bindings(tree)
+                                     for n in ast.walk(target) if isinstance(n, ast.Attribute)] or [0])
             if imports_ai:
-                self._ai_clients = self._find_ai_clients(tree, aliases)
-                self._non_ai_bound = self._find_non_ai_bound(tree, aliases)
-                self._str_consts = self._find_str_consts(tree, aliases)
+                ctx.ai_clients = self._find_ai_clients(tree, aliases)
+                ctx.non_ai_bound = self._find_non_ai_bound(tree, aliases)
+                ctx.str_consts = self._find_str_consts(tree, aliases)
                 self._find_sink_aliases(tree, aliases)
             for node in self._walk(tree):
                 self._tick()
@@ -910,11 +643,7 @@ class AISecurityStaticScanner:
                               "the remaining rules for that file were skipped"))
             self.incomplete_files.append(path)
         finally:
-            self._deadline = None
-            self._receiver_memo, self._chain_memo, self._dotted_memo, self._source_memo = {}, {}, {}, {}
-            self._info_memo = {}
-            self._walk_cache = (None, [], None)
-            self._max_key_depth = 1 << 30
+            self._ctx = prev_ctx
         # 頂層套件在報告中較易讀（"google.genai" 保持完整限定名稱）
         # Top-level packages read better in the report ("google.genai" stays qualified)
         return findings, {c if c.startswith("google.") else c.split(".")[0] for c in components}
@@ -945,7 +674,7 @@ class AISecurityStaticScanner:
         first _CHAIN_HEAD attributes, the last _CHAIN_TAIL attributes). Computed with an explicit loop and memoized per
         node (shared by the file), so a chain `a.b.b.b...` thousands deep does not make every node on it walk the whole
         chain again (quadratic time)."""
-        memo = self._chain_memo if self._deadline is not None else {}
+        memo = self._ctx.chain_memo if self._ctx.deadline is not None else {}
         cached = memo.get(id(node))
         if cached is not None:
             return cached
@@ -983,7 +712,7 @@ class AISecurityStaticScanner:
         """呼叫目標的點號形式，基底名稱經匯入別名解析（`np.load` -> `numpy.load`）；基底是呼叫時為 `<call>`，其他節點回傳 ""。
         The dotted form of a call target with the base name resolved through import aliases (`np.load` ->
         `numpy.load`); `<call>` when the base is a call, "" for anything else."""
-        memo = self._dotted_memo if self._deadline is not None and isinstance(func, ast.Attribute) else None
+        memo = self._ctx.dotted_memo if self._ctx.deadline is not None and isinstance(func, ast.Attribute) else None
         if memo is not None and id(func) in memo:
             return memo[id(func)]
         kind, base, depth, head, tail = self._chain(func)
@@ -1001,7 +730,7 @@ class AISecurityStaticScanner:
         """屬性節點作為污染／用戶端鍵的點號名稱；比檔案中任何綁定目標都深的鏈不可能是鍵，回傳 None 而不組字串。
         The dotted name of an attribute node as a taint / client key; a chain deeper than any binding target of the
         file cannot be a key, so None is returned without building the string."""
-        if self._chain(node)[2] > self._max_key_depth:
+        if self._chain(node)[2] > self._ctx.max_key_depth:
             return None
         return self._raw_dotted(node)
 
@@ -1014,17 +743,17 @@ class AISecurityStaticScanner:
     def _walk(self, tree: ast.AST) -> List[ast.AST]:
         """`ast.walk(tree)` 的節點串列，每個檔案只走訪一次（各個尋找器共用）。
         The node list of `ast.walk(tree)`, walked once per file (shared by the finders)."""
-        if self._walk_cache[0] is not tree:
-            self._walk_cache = (tree, list(ast.walk(tree)), None)
-        return self._walk_cache[1]
+        if self._ctx.walk_cache[0] is not tree:
+            self._ctx.walk_cache = (tree, list(ast.walk(tree)), None)
+        return self._ctx.walk_cache[1]
 
     def _file_bindings(self, tree: ast.AST) -> List[tuple]:
         """整個檔案的（值, 目標）綁定配對，每個檔案只算一次 ／ The file's (value, target) binding pairs, computed once per file."""
         nodes = self._walk(tree)
-        bindings = self._walk_cache[2]
+        bindings = self._ctx.walk_cache[2]
         if bindings is None:
             bindings = self._bindings(nodes)
-            self._walk_cache = (tree, nodes, bindings)
+            self._ctx.walk_cache = (tree, nodes, bindings)
         return bindings
 
     @staticmethod
@@ -1071,7 +800,7 @@ class AISecurityStaticScanner:
             base = self._raw_dotted(value.func).split(".")[0]
             if dotted and base in aliases and not self._is_ai_dotted(dotted):
                 bound |= self._target_keys(target)
-        return bound - self._ai_clients
+        return bound - self._ctx.ai_clients
 
     def _find_str_consts(self, tree: ast.Module, aliases: Dict[str, str]) -> Dict[str, Set[str]]:
         """整個檔案中只被綁定到字串常數（或 `shutil.which(常數)`）的名稱與那些字串；任何其他綁定方式都讓名稱出局。
@@ -1121,7 +850,7 @@ class AISecurityStaticScanner:
         stack and memoized per node (shared by the file), so a long `x.run().run().run()...` chain neither recurses
         too deep nor makes every level recompute the whole chain (quadratic time)."""
         # 檔案掃描之外（直接呼叫時）用區域備忘表，避免節點 id 被重用 ／ outside a file scan (direct calls) a local memo is used, so reused node ids cannot leak in
-        memo = self._receiver_memo if self._deadline is not None else {}
+        memo = self._ctx.receiver_memo if self._ctx.deadline is not None else {}
         stack: List[Tuple[ast.AST, bool]] = [(receiver, False)]
         while stack:
             node, expanded = stack.pop()
@@ -1141,7 +870,7 @@ class AISecurityStaticScanner:
                     # 用戶端鍵不會比任何綁定目標深；模組字首只取決於最前面幾層，更深的節點與其子節點結果相同
                     # A client key is never deeper than any binding target; the module prefix depends only on the
                     # first few levels, so a deeper node gives the same result as its child
-                    direct = (depth <= self._max_key_depth and self._raw_dotted(node) in self._ai_clients) \
+                    direct = (depth <= self._ctx.max_key_depth and self._raw_dotted(node) in self._ctx.ai_clients) \
                         or (depth <= _CHAIN_HEAD + 1 and self._is_ai_dotted(self._dotted(node, aliases)))
                 children = [node.value] if isinstance(node, ast.Attribute) else []
             elif isinstance(node, ast.BinOp):  # LangChain LCEL 管線 ／ LangChain LCEL: (prompt | llm).invoke(...)
@@ -1204,7 +933,7 @@ class AISecurityStaticScanner:
         raw = self._raw_dotted(receiver)
         if not raw:
             return False
-        return raw.split(".")[0] not in aliases and raw not in self._non_ai_bound
+        return raw.split(".")[0] not in aliases and raw not in self._ctx.non_ai_bound
 
     def _is_llm_source(self, node: ast.AST, aliases: Dict[str, str]) -> bool:
         """VH-AI-006 的污染來源：LLM 補全呼叫，加上 AI 接收者上會回傳模型輸出的方法（`llm.predict`、
@@ -1214,7 +943,7 @@ class AISecurityStaticScanner:
         chain object (`llm(prompt)`)."""
         if not isinstance(node, ast.Call):
             return False
-        memo = self._source_memo if self._deadline is not None else None
+        memo = self._ctx.source_memo if self._ctx.deadline is not None else None
         if memo is not None and id(node) in memo:
             return memo[id(node)]
         result = self._is_llm_source_uncached(node, aliases)
@@ -1231,7 +960,7 @@ class AISecurityStaticScanner:
         if isinstance(func, ast.Name) and func.id not in aliases:
             # 匯入的類別（`OpenAI()`、`pipeline(...)`）是建構子，不是模型輸出
             # An imported class (`OpenAI()`, `pipeline(...)`) is a constructor, not model output
-            return func.id in self._ai_clients or self._ai_named(func.id)
+            return func.id in self._ctx.ai_clients or self._ai_named(func.id)
         return False
 
     def _call_rules(self, path: str, node: ast.Call, aliases: Dict[str, str], imports_ai: bool) -> List[StaticFinding]:
@@ -1412,8 +1141,8 @@ class AISecurityStaticScanner:
         dotted = self._dotted(func, aliases)
         if dotted in _EXEC_SINKS:
             return dotted, [], []
-        if isinstance(func, ast.Name) and func.id in self._sink_aliases:
-            return self._sink_aliases[func.id]
+        if isinstance(func, ast.Name) and func.id in self._ctx.sink_aliases:
+            return self._ctx.sink_aliases[func.id]
         if isinstance(func, ast.Call):
             inner = self._dotted(func.func, aliases)
             if inner in ("getattr", "builtins.getattr") and len(func.args) >= 2:
@@ -1430,19 +1159,19 @@ class AISecurityStaticScanner:
     def _find_sink_aliases(self, tree: ast.Module, aliases: Dict[str, str]) -> Dict[str, tuple]:
         """本檔案中被綁定到執行點的名稱（`r = subprocess.run`、`run_sh = functools.partial(subprocess.run, shell=True)`）。
         Names this file binds to a sink (`r = subprocess.run`, `run_sh = functools.partial(subprocess.run, shell=True)`)."""
-        self._sink_aliases = {}
+        self._ctx.sink_aliases = {}
         bindings = [(v, t) for v, t in self._file_bindings(tree) if isinstance(t, ast.Name)]
         for _ in range(3):  # 別名的別名 ／ aliases of aliases
-            before = len(self._sink_aliases)
+            before = len(self._ctx.sink_aliases)
             for value, target in bindings:
                 self._tick()
-                if target.id not in self._sink_aliases and isinstance(value, (ast.Name, ast.Attribute, ast.Call)):
+                if target.id not in self._ctx.sink_aliases and isinstance(value, (ast.Name, ast.Attribute, ast.Call)):
                     resolved = self._resolve_sink(value, aliases)
                     if resolved is not None:
-                        self._sink_aliases[target.id] = resolved
-            if len(self._sink_aliases) == before:
+                        self._ctx.sink_aliases[target.id] = resolved
+            if len(self._ctx.sink_aliases) == before:
                 break
-        return self._sink_aliases
+        return self._ctx.sink_aliases
 
     def _sink_verdict(self, node: ast.Call, dotted: str, tainted: Set[str], aliases: Dict[str, str],
                       index: Optional["_ScopeIndex"] = None, origin: Optional[ast.Call] = None) -> Optional[str]:
@@ -1662,8 +1391,8 @@ class AISecurityStaticScanner:
         text = self._const_str(program)
         if text is not None:
             return [self._program_basename(text)]
-        if isinstance(program, ast.Name) and program.id in self._str_consts:
-            return sorted({self._program_basename(v) for v in self._str_consts[program.id]})
+        if isinstance(program, ast.Name) and program.id in self._ctx.str_consts:
+            return sorted({self._program_basename(v) for v in self._ctx.str_consts[program.id]})
         if isinstance(program, (ast.Name, ast.Attribute)) and self._dotted(program, aliases) == "sys.executable":
             return ["python"]
         return None
@@ -2031,8 +1760,8 @@ class AISecurityStaticScanner:
         """計一單位工作；每 1024 單位檢查一次目前檔案的分析期限，超過時拋出 `_ScanBudgetExceeded`。
         Counts one unit of work; every 1024 units the current file's analysis deadline is checked, raising
         `_ScanBudgetExceeded` once it has passed."""
-        self._ticks += 1
-        if not self._ticks & 1023 and self._deadline is not None and time.monotonic() > self._deadline:
+        self._ctx.ticks += 1
+        if not self._ctx.ticks & 1023 and self._ctx.deadline is not None and time.monotonic() > self._ctx.deadline:
             raise _ScanBudgetExceeded("analysis time cap exceeded")
 
     def _expr_tainted(self, expr: ast.AST, tainted: Set[str], aliases: Dict[str, str]) -> bool:
@@ -2059,7 +1788,7 @@ class AISecurityStaticScanner:
         """運算式引用的名稱／點號屬性與其中的呼叫節點；檔案掃描期間依節點備忘，讓用戶端尋找與污染定點共用同一次走訪。
         The names / dotted attributes an expression references and the call nodes in it; memoized per node during a
         file scan, so the client finder and the taint fixpoint share one walk."""
-        memo = self._info_memo if self._deadline is not None else None
+        memo = self._ctx.info_memo if self._ctx.deadline is not None else None
         if memo is not None and id(expr) in memo:
             return memo[id(expr)]
         self._tick()

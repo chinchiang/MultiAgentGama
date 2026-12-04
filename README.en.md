@@ -239,6 +239,8 @@ MultiAgentGama/
 │   │   ├── __init__.py
 │   │   ├── whitebox/
 │   │   │   ├── __init__.py
+│   │   │   ├── _cli_taint_tables.py # Command-line interpreter, wrapper and runner option tables (used by VH-AI-006)
+│   │   │   ├── _js_ai_scanner.py    # Deterministic JS/TS AI-security scan (VH-AI-005 / 006; called by ai_static_scanner.py)
 │   │   │   ├── _js_extractor.py     # Per-file JS/TS declaration and HTTP route extractor (extract_js_ts_symbols, discarding scratch state on return)
 │   │   │   ├── ast_extractor.py     # Directory scope walk and symbol extraction (AST for Python; JS/TS delegated to js_lex.py and _js_extractor.py)
 │   │   │   ├── ai_static_scanner.py # Deterministic AI-security rules VH-AI-001..009 (no model involved)
