@@ -340,3 +340,29 @@ def test_zh_only_mirrors_en_only():
     text = bi("中文", "English")
     assert zh_only(text) == "中文" and en_only(text) == "English"
     assert zh_only("plain") == "plain"
+
+
+def test_lang_zh_and_en_preserve_en_only_prompt_text_and_key_text():
+    """`--lang zh`／`--lang en` 下，`en_only()`、`prompt_text()` 與 `identity.key_text()` 仍必須回傳英文半，
+    確保提示詞與 `--baseline` 指紋不漂移（#314）。
+    Under `--lang zh` / `--lang en`, `en_only()`, `prompt_text()`, and `identity.key_text()` must still return the
+    English half so prompts and `--baseline` fingerprints stay stable (#314)."""
+    from vibeharness.core.i18n import bi, default_text, en_only, localize, prompt_text, set_output_language
+    from vibeharness.core.identity import key_text
+
+    try:
+        set_output_language("bi")
+        fp_bi = key_text(bi("缺少防禦", "Missing defense"), True)
+        set_output_language("zh")
+        zh_text = bi("缺少防禦", "Missing defense")
+        assert zh_text == "缺少防禦"
+        assert en_only(zh_text) == "Missing defense"
+        assert en_only(str(zh_text)) == "Missing defense"
+        assert key_text(zh_text, True) == fp_bi
+        d = default_text("預設值", "Default value")
+        assert prompt_text(d, simulated=False) == "Default value"
+        assert localize(bi("甲", "A")) == "甲"
+        set_output_language("en")
+        assert localize(zh_text) == "Missing defense"
+    finally:
+        set_output_language("bi")

@@ -35,6 +35,13 @@
 
 ### 修正
 
+- `--lang zh`／`--lang en`（`vibeharness/core/i18n.py`、`vibeharness/cli.py`、`vibeharness/action_runner.py`）：`bi()` 改回傳保留中／英兩半的 `_BiStr`，確保 `--lang zh` 下 `en_only()`、`prompt_text()` 與 `identity.key_text()` 仍回傳英文半（不污染英文提示詞也不破壞 `--baseline` 指紋）；`cli.main()` 提前至載入相依模組前套用 `--lang`，`action_runner.run_cli()` 結束時還原語言，並以鎖保護 `_HARNESS_DEFAULTS`（#314）。
+- 確定性 AI 安全掃描（`vibeharness/agents/whitebox/ai_static_scanner.py`）：JS `VH-AI-005` 改於遮罩後原始碼檢查展開運算子與上限鍵（不再被字串內 `...`／`max_tokens:` 繞過），JS 與 Python 皆拒絕 `0`、負數、布林值與空字串上限；JS 掃描補上 `jsx` 旗標、例外保護、解構賦值與 `streamText` 污點追蹤，並避開 `RegExp.exec` 與參數化 `.query` 誤報（#315）。
+- SARIF 2.1.0 報告（`vibeharness/reports/report_generator.py`）：黑箱 `vibeharness/v2` 指紋移除單次執行的 `test_id` 改以穩定規則與位置雜湊、白箱發現補齊 `vibeharness/v2` 指紋，且多嚴重度規則（如 `VH-AI-006`／`VH-AI-008`）取已命中項目的最高 `security-severity` 與對應 `level`（#316）。
+- `VibeHarnessCommander.run_full_pipeline`（`vibeharness/core/harness.py`、`vibeharness/core/llm_gateway.py`、`vibeharness/runners/test_executor.py`）：每次執行前同步重設 `gateway` 的呼叫紀錄／預算計數與 `executor` 延遲快取的 JS 沙盒狀態，確保單一實例完全可重入（#317）。
+- 白箱測試產生器（`vibeharness/agents/whitebox/test_generator.py`）：修復提示詞與測試草稿上下文改傳入該發現真正的 `file_path`（原誤傳 `symbols[0].file_path`）（#318）。
+- 模型用量與計費（`vibeharness/core/llm_gateway.py`、`vibeharness/reports/report_generator.py`）：`retried` 與 `invalid` 的真實模型呼叫一併記錄 token 與美元費用；Markdown 報告在含有未定價模型呼叫時加註「僅含已定價模型 ／ priced models only」（#319）。
+- JS／TS 結果歸因（`vibeharness/runners/attribution.py`）：目標檔案的頂層載入期 `SyntaxError` 歸因為 `REASON_TARGET_BROKEN`（不再怪罪產生的測試），且 `_V8_FRAME_RE`／`_V8_OWN_FRAME_RE` 支援含空白的工作區路徑（#320）。
 - SARIF 2.1.0 報告（`vibeharness/reports/report_generator.py`）補齊 `originalUriBaseIds`（`%SRCROOT%`）、`invocations`、所有規則的 `properties.tags` 與 `properties.security-severity`，並在不改動既有 `vibeharness/v1` 指紋的前提下新增不隨行號變動／不碰撞的 `vibeharness/v2` 指紋（#293）。
 - 模型傳輸接縫與閘道（`vibeharness/core/transport.py`、`vibeharness/core/llm_gateway.py`、`vibeharness/core/models.py`、`vibeharness/core/harness.py`、`vibeharness/reports/report_generator.py`）現在從 `response.usage` 擷取實際消耗的 `prompt_tokens`、`completion_tokens`、`reasoning_tokens` 與依設定單價算出的 `cost_usd`（快取命中不重複計費），並彙總至 `VibeHarnessSummary` 與 Markdown／JSON 報告（#294）。
 - 白箱去重器（`vibeharness/agents/whitebox/deduplicator.py`）將同義缺陷類別詞（如 `sqli`／`sql`、`none`／`null`、`bola`／`idor`、`disclosure`／`exposure`／`leak`）正規化至同一規範錨點，並於 `_similar` 一致檢查 `owasp_mapping` 相容性，減少不同模型用同義詞回報同一缺陷時的假拆分（#295）。

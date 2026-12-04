@@ -217,12 +217,12 @@ class WhiteboxTestGenerator:
         # The model may answer with a batch ({"tests": [...]}) or a single object ({"code": ...});
         # anything else is recorded as an invalid call instead of silently producing zero tests.
         reply = ask(self.gateway, TESTS_CALL, AGENT_ID, system=(system_prompt, ""), prompt=prompt,
-                    context=(idx, finding, target_file, language))
+                    context=(idx, finding, file_path, language))
 
         heal_ctx = (
             f"Finding {finding.finding_id}: {prompt_text(finding.title, finding.is_simulated)}\n"
             f"Symbol: {finding.symbol_name or 'N/A'}\n"
-            f"{import_instructions(target_file, root, finding.symbol_name)}"
+            f"{import_instructions(file_path, root, finding.symbol_name)}"
         )
         tests: List[GeneratedTest] = []
         has_valid_test = False

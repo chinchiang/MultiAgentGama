@@ -15,7 +15,7 @@ import traceback
 from typing import TYPE_CHECKING, Any, List, NoReturn, Optional
 from vibeharness.core.settings import DEFAULT_CONFIG_PATH, DISCOVERED_CONFIG_NAMES, resolve_config
 from vibeharness import __version__
-from vibeharness.core.i18n import bi
+from vibeharness.core.i18n import bi, set_output_language
 from vibeharness.core.stdio import force_utf8_stdio
 from vibeharness.core.verdict import Verdict
 
@@ -232,6 +232,9 @@ def main():
         force_utf8_stdio()
         parser = _build_parser()
         args = parser.parse_args()
+        # 在載入任何相依模組之前先套用 --lang，讓模組層級的 bi() 常數與早期錯誤訊息都依指定語言呈現（#314）
+        # Apply --lang before loading dependencies so module-level bi() constants and early errors honour it (#314)
+        set_output_language(args.lang)
         if args.init_config is not None:
             sys.exit(_init_config(args.init_config, args.force))
         if args.force:
