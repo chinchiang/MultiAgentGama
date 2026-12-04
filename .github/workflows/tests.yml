@@ -148,12 +148,32 @@ jobs:
           node-version: "22"
       - run: echo "VIBEHARNESS_REQUIRE_NODE=1" >> "$GITHUB_ENV"
         shell: bash
-      # Linux runner 有 Docker：先建沙盒映像，讓真容器測試實跑而不是略過
-      # Linux runners have Docker: build the sandbox image so the real-container tests run instead of skipping
+      # Linux runner 有 Docker：以 Buildx＋GHA 映像層快取建置沙盒映像（load 進本機 daemon），讓真容器測試實跑而不是略過；
+      # 只由 3.12 cell 回寫快取，避免四格同時上傳同一組映像層
+      # Linux runners have Docker: build the sandbox images via Buildx with GHA layer caching (loaded into the local
+      # daemon) so real-container tests run instead of skipping; only the 3.12 cell writes cache to avoid 4x concurrent uploads
+      - if: runner.os == 'Linux'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: runner.os == 'Linux'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/sandbox.Dockerfile
+          tags: vibeharness-sandbox:latest
+          load: true
+          cache-from: type=gha,scope=sandbox-python
+          cache-to: ${{ matrix.python-version == '3.12' && 'type=gha,mode=max,scope=sandbox-python,ignore-error=true' || '' }}
+      - if: runner.os == 'Linux'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/sandbox-node.Dockerfile
+          tags: vibeharness-sandbox-node:latest
+          load: true
+          cache-from: type=gha,scope=sandbox-node
+          cache-to: ${{ matrix.python-version == '3.12' && 'type=gha,mode=max,scope=sandbox-node,ignore-error=true' || '' }}
       - if: runner.os == 'Linux'
         run: |
-          docker build -t vibeharness-sandbox:latest -f docker/sandbox.Dockerfile .
-          docker build -t vibeharness-sandbox-node:latest -f docker/sandbox-node.Dockerfile .
           echo "VIBEHARNESS_REQUIRE_DOCKER=1" >> "$GITHUB_ENV"
           echo "VIBEHARNESS_REQUIRE_DOCKER_NODE=1" >> "$GITHUB_ENV"
       # 封閉測試：套件用 mock 模式與假的 litellm，不需要任何 API 金鑰
