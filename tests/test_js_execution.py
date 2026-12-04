@@ -1044,3 +1044,64 @@ def test_cjs_import_instructions_and_scenario_prompt_pass_codecheck(tmp_path, sc
     assert transport.requests
     sys_prompt = transport.requests[0].messages[0]["content"]
     assert "createRequire" not in sys_prompt and "node:module" not in sys_prompt
+
+
+def test_js_top_level_syntax_error_in_target_and_paths_with_spaces():
+    """目標 JS 檔的頂層載入期 `SyntaxError` 須歸因為 `REASON_TARGET_BROKEN`，且含空白的專案路徑須能正確解析
+    V8 堆疊框架（#320）。
+    A top-level load-time `SyntaxError` in a target JS file must be attributed as `REASON_TARGET_BROKEN`, and V8
+    stack frames with spaces in workspace paths must be parsed accurately (#320)."""
+    from vibeharness.runners.attribution import REASON_TARGET_BROKEN
+
+    load_err = _case(
+        "Unexpected token",
+        "file:///my%20app/broken.mjs:2\nconst x = ;\n          ^\n\nSyntaxError: Unexpected token ';'",
+        name="/run/test_vh_000.mjs",
+    )
+    res1 = attribute(_js_test("WB", "x"), "WB", [load_err])
+    assert res1.status == TestStatus.ERROR
+    assert (res1.failure_reason or "").startswith(REASON_TARGET_BROKEN)
+
+    runtime_err = _case(
+        "Unexpected token",
+        "Error [ERR_TEST_FAILURE]: bad\n"
+        "  cause: SyntaxError: Unexpected token\n"
+        "      at parse (/tmp/my project/parser.mjs:4:15)\n"
+        "      at TestContext.<anonymous> (/run/test_vh_000.mjs:5:3)",
+    )
+    res2 = attribute(_js_test("WB", "x"), "WB", [runtime_err])
+    assert res2.status == TestStatus.FAILED
+
+
+def test_whitebox_test_generator_heal_uses_finding_file_path_not_first_symbol(tmp_path, scripted):
+    """多檔專案中，`WhiteboxTestGenerator` 修復提示詞必須傳入該發現所屬的 `file_path`，而非 `symbols[0].file_path`（#318）。
+    In a multi-file repo, `WhiteboxTestGenerator` heal prompts must use the finding's own `file_path`, not
+    `symbols[0].file_path` (#318)."""
+    from vibeharness.agents.whitebox.test_generator import WhiteboxTestGenerator
+    from vibeharness.core.llm_gateway import LLMGateway
+    from vibeharness.core.models import CodeSymbol, FindingSeverity, ReviewFinding
+
+    first = tmp_path / "alpha.py"
+    second = tmp_path / "beta.py"
+    first.write_text("def a():\n    return 1\n", encoding="utf-8")
+    second.write_text("def b():\n    return 2\n", encoding="utf-8")
+    syms = [
+        CodeSymbol(name="a", symbol_type="function", file_path=str(first), line_start=1, line_end=2,
+                   signature="def a()", source_code="def a():\n    return 1", language="python"),
+        CodeSymbol(name="b", symbol_type="function", file_path=str(second), line_start=1, line_end=2,
+                   signature="def b()", source_code="def b():\n    return 2", language="python"),
+    ]
+    finding = ReviewFinding(finding_id="WB-1", reviewer_name="claude", model_alias="claude", title="Bug in b",
+                            description="d", root_cause="rc", suspected_vibe_flaw="flaw",
+                            severity=FindingSeverity.HIGH, file_path=str(second), symbol_name="b",
+                            suggested_test_scenario="s")
+    calls = iter([
+        {"tests": [{"title": "t", "code": "def broken(:", "rationale": "r", "expected_outcome": "e"}]},
+        "def test_ok():\n    assert True\n",
+    ])
+    transport = scripted({"whitebox_test_generator": lambda req: next(calls)})
+    gw = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    WhiteboxTestGenerator(gw).generate_tests_for_findings([finding], syms, root_dir=str(tmp_path))
+    assert len(transport.requests) == 2
+    heal_prompt = transport.requests[1].messages[1]["content"]
+    assert "beta" in heal_prompt and "alpha" not in heal_prompt

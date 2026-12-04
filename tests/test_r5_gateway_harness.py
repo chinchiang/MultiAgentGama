@@ -662,3 +662,23 @@ def test_partial_report_persists_tests_before_sandbox_and_hardening_crashes(tmp_
         cmd2.run_full_pipeline(str(target), output_report_path=str(out2))
     p2 = json.loads((tmp_path / "out2.md.partial.json").read_text(encoding="utf-8"))
     assert p2["phase_reached"] == 5 and "blackbox_tests" in p2 and len(p2["blackbox_results"]) == 1
+
+
+def test_commander_run_full_pipeline_is_reentrant_across_runs(tmp_path):
+    """同一個 `VibeHarnessCommander` 實例連續執行兩次 `run_full_pipeline` 時，必須重設 `call_log`、預算計數與
+    延遲快取的 JS 沙盒狀態，不互相污染（#317）。
+    Running `run_full_pipeline` twice on the same `VibeHarnessCommander` must reset `call_log`, budget counters, and
+    the lazily cached JS sandbox state without cross-run contamination (#317)."""
+    from vibeharness.core.harness import VibeHarnessCommander
+
+    t1 = tmp_path / "p1"
+    t1.mkdir()
+    (t1 / "a.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    commander = VibeHarnessCommander(execution_mode="mock")
+    s1 = commander.run_full_pipeline(str(t1), output_report_path=str(tmp_path / "r1.md"))
+    commander.executor._js_sandbox_resolved = True
+    commander.gateway.live_calls_attempted = 99
+    s2 = commander.run_full_pipeline(str(t1), output_report_path=str(tmp_path / "r2.md"))
+    assert len(s2.agent_calls) == len(s1.agent_calls)
+    assert commander.gateway.live_calls_attempted == 0
+    assert commander.executor._js_sandbox_resolved is False

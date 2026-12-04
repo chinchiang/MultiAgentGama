@@ -6,7 +6,8 @@ logs and reason strings are written as "中文 ／ English".
 Model prompts stay English: use `en_only` before a bilingual reason goes into a prompt.
 """
 import re
-from typing import Optional, Tuple
+import threading
+from typing import Dict, Optional, Tuple
 
 # 全形斜線（U+FF0F）前後各一個半形空格，與設定檔、CLI --help 的慣例相同
 # A full-width slash (U+FF0F) with one ASCII space on each side, the same convention as the config files and CLI --help
@@ -16,6 +17,25 @@ _CJK_RE = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
 # 輸出語言設定（"bi" 雙語、"en" 純英文、"zh" 純中文；預設 "bi" 維持既有相容性，#301）
 # Output language setting ("bi" bilingual, "en" English only, "zh" Chinese only; default "bi" keeps compatibility, #301)
 _OUTPUT_LANG: str = "bi"
+_DEFAULTS_LOCK = threading.Lock()
+_ZH_TO_EN: Dict[str, str] = {}
+_MAX_ZH_CACHE = 4096
+
+
+class _BiStr(str):
+    """保留中／英兩半的字串子類別：即使 `--lang zh` 或 `--lang en` 只顯示單語，`en_only()`／`zh_only()`／
+    `key_text()`／`prompt_text()` 仍能精確取得英文半，避免破壞指紋與英文提示詞（#314）。
+    A `str` subclass retaining both Chinese and English halves so `en_only()`, `zh_only()`, `key_text()`, and
+    `prompt_text()` always resolve the English half accurately even under `--lang zh` or `--lang en` (#314)."""
+    __slots__ = ("zh", "en")
+    zh: str
+    en: str
+
+    def __new__(cls, rendered: str, zh: str, en: str) -> "_BiStr":
+        obj = super().__new__(cls, rendered)
+        obj.zh = zh
+        obj.en = en
+        return obj
 
 
 def set_output_language(lang: str) -> None:
@@ -34,13 +54,17 @@ def get_output_language() -> str:
 
 
 def bi(zh: str, en: str) -> str:
-    """把中文與英文組成一條雙語輸出字串（依 `--lang` 輸出雙語、純英文或純中文；#301）。
-    Joins the Chinese and the English form of one output string (or picks one per `--lang`; #301)."""
+    """把中文與英文組成一條雙語輸出字串（依 `--lang` 輸出雙語、純英文或純中文；#301、#314）。
+    Joins the Chinese and the English form of one output string (or picks one per `--lang`; #301, #314)."""
     if _OUTPUT_LANG == "en":
-        return en
+        return _BiStr(en, zh, en)
     if _OUTPUT_LANG == "zh":
-        return zh
-    return f"{zh}{SEP}{en}"
+        with _DEFAULTS_LOCK:
+            if len(_ZH_TO_EN) >= _MAX_ZH_CACHE:
+                _ZH_TO_EN.clear()
+            _ZH_TO_EN[zh] = en
+        return _BiStr(zh, zh, en)
+    return _BiStr(f"{zh}{SEP}{en}", zh, en)
 
 
 def _bilingual_split(text: str) -> Optional[Tuple[str, str]]:
@@ -54,17 +78,40 @@ def _bilingual_split(text: str) -> Optional[Tuple[str, str]]:
     Chinese description may happen to contain " ／ ", and splitting it would truncate the description
     to its last fragment.
     """
+    if isinstance(text, _BiStr):
+        return text.zh, text.en
     head, sep, tail = (text or "").rpartition(SEP)
     if sep and _CJK_RE.search(head) and not _CJK_RE.search(tail):
         return head, tail
     return None
 
 
+def localize(text: str) -> str:
+    """將既有的雙語字串或 `_BiStr` 依目前的輸出語言重新呈現（#314）。
+    Re-renders an existing bilingual string or `_BiStr` according to the current output language (#314)."""
+    parts = _bilingual_split(text)
+    if parts is None:
+        return text
+    zh, en = parts
+    if _OUTPUT_LANG == "en":
+        return _BiStr(en, zh, en)
+    if _OUTPUT_LANG == "zh":
+        return _BiStr(zh, zh, en)
+    return _BiStr(f"{zh}{SEP}{en}", zh, en)
+
+
 def en_only(text: str) -> str:
     """取雙語字串的英文半（最後一個分隔符之後）；不是 `bi()` 產生的字串就原樣回傳。
     The English half of a bilingual string (after the last separator); text not produced by `bi()` is unchanged."""
     parts = _bilingual_split(text)
-    return parts[1] if parts else text
+    if parts is not None:
+        return parts[1]
+    if _OUTPUT_LANG == "zh" and text:
+        with _DEFAULTS_LOCK:
+            mapped = _ZH_TO_EN.get(text)
+        if mapped is not None:
+            return mapped
+    return text
 
 
 # harness 替真實模型漏寫的欄位補上的雙語預設值（見 default_text）：它們和模擬引擎的欄位一樣是 bi() 產生的，送進提示詞時
@@ -79,7 +126,8 @@ def default_text(zh: str, en: str) -> str:
     bi(zh, en), registered as a harness default: prompt_text sends only its English half, even inside a live model's
     item."""
     text = bi(zh, en)
-    _HARNESS_DEFAULTS.add(text)
+    with _DEFAULTS_LOCK:
+        _HARNESS_DEFAULTS.add(text)
     return text
 
 
@@ -91,7 +139,9 @@ def prompt_text(text: str, simulated: bool) -> str:
     (default_text) are bi() output and send their English half only; text a real model wrote is kept as is. A real
     model can write the "中文 ／ English" shape itself, and en_only would keep only the last English part, hiding the
     rest from the verifier or the test generator."""
-    return en_only(text) if simulated or text in _HARNESS_DEFAULTS else (text or "")
+    with _DEFAULTS_LOCK:
+        is_default = text in _HARNESS_DEFAULTS
+    return en_only(text) if simulated or is_default else (text or "")
 
 
 def zh_only(text: str) -> str:

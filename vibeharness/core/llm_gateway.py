@@ -276,6 +276,14 @@ class LLMGateway:
         # --cache-only: every model call is served from the response cache only; a miss never calls a provider (see CACHE_MISS_REASON)
         self.cache_only = self.settings.cache_only
 
+    def reset_run_state(self) -> None:
+        """重設單次執行的呼叫紀錄與預算計數，讓同一個 gateway／Commander 實例可安全重複執行（#317）。
+        Resets per-run call log and budget counters so one gateway / Commander instance is safely reentrant (#317)."""
+        with self._log_lock:
+            self.call_log.clear()
+        with self._budget_lock:
+            self.live_calls_attempted = 0
+
     @property
     def cache_dir(self) -> Optional[str]:
         return self.cache.cache_dir
@@ -501,10 +509,15 @@ class LLMGateway:
                 booked = mark_cached(reason) if cached is not None and attempt == 0 else reason
                 # --cache-only 絕不重新詢問：重新詢問是網路呼叫
                 # --cache-only never re-asks: a re-ask is a network call
+                from_cache = cached is not None and attempt == 0
                 if not self.cache_only and json_output and attempt < self.retry_invalid_output:
                     if self._reserve_live_call():
                         self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
-                                     attempt=attempt, kind=kind)
+                                     attempt=attempt, kind=kind,
+                                     prompt_tokens=None if from_cache else prompt_tokens,
+                                     completion_tokens=None if from_cache else completion_tokens,
+                                     reasoning_tokens=None if from_cache else reasoning_tokens,
+                                     cost_usd=None if from_cache else call_cost)
                         attempt += 1
                         logger.warning(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出（{booked}）；重新詢問（{attempt}/{self.retry_invalid_output}）",
                                           f"[{agent_id}] {model_name} returned unusable output ({booked}); re-asking ({attempt}/{self.retry_invalid_output})"))
@@ -515,7 +528,11 @@ class LLMGateway:
                     logger.error(bi(f"[{agent_id}] {model_name} 重新詢問時呼叫預算已用盡（先前的失敗：{booked}）",
                                     f"[{agent_id}] {model_name} exhausted call budget before re-ask (prior failure: {booked})"))
                     self._record(agent_id, model_alias, model_name, "invalid", BUDGET_EXHAUSTED_REASON,
-                                 prompt_sha256=prompt_hash, attempt=attempt, kind=kind)
+                                 prompt_sha256=prompt_hash, attempt=attempt, kind=kind,
+                                 prompt_tokens=None if from_cache else prompt_tokens,
+                                 completion_tokens=None if from_cache else completion_tokens,
+                                 reasoning_tokens=None if from_cache else reasoning_tokens,
+                                 cost_usd=None if from_cache else call_cost)
                     if self.execution_mode == "live":
                         raise LLMGatewayError(
                             f"[{agent_id}] {bi(f'無法以 {model_name} 執行線上模式', f'cannot run live with {model_name}')}: {BUDGET_EXHAUSTED_REASON}"
@@ -524,7 +541,11 @@ class LLMGateway:
                 logger.error(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出：{booked}",
                                 f"[{agent_id}] {model_name} returned unusable output: {booked}"))
                 self._record(agent_id, model_alias, model_name, "invalid", booked, prompt_sha256=prompt_hash,
-                             attempt=attempt, kind=kind)
+                             attempt=attempt, kind=kind,
+                             prompt_tokens=None if from_cache else prompt_tokens,
+                             completion_tokens=None if from_cache else completion_tokens,
+                             reasoning_tokens=None if from_cache else reasoning_tokens,
+                             cost_usd=None if from_cache else call_cost)
                 return ModelAnswer(mode="invalid", model=model_name, reason=booked)
         elif self.execution_mode == "live":
             raise LLMGatewayError(f"[{agent_id}] {bi(f'無法以 {model_name} 執行線上模式', f'cannot run live with {model_name}')}: {fallback_reason}")

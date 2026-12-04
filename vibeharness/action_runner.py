@@ -67,7 +67,9 @@ def run_cli(argv: List[str]) -> int:
     """在同一個行程內執行 vibeharness CLI，回傳它的 exit code（main() 一律以 sys.exit 結束）。
     Runs the vibeharness CLI in-process and returns its exit code (main() always ends with sys.exit)."""
     from vibeharness import cli
+    from vibeharness.core.i18n import get_output_language, set_output_language
     saved = sys.argv
+    saved_lang = get_output_language()
     sys.argv = ["vibeharness", *argv]
     try:
         cli.main()
@@ -78,6 +80,7 @@ def run_cli(argv: List[str]) -> int:
         return code if isinstance(code, int) else USAGE_ERROR_EXIT_CODE
     finally:
         sys.argv = saved
+        set_output_language(saved_lang)
     # main() 沒有以 sys.exit 結束：不可能發生，以 harness 錯誤保守收場
     # main() returned without sys.exit: cannot happen, so fail closed as a harness error
     return USAGE_ERROR_EXIT_CODE

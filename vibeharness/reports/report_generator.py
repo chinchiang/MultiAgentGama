@@ -371,7 +371,11 @@ class ReportGenerator:
                 f", {bi('推理', 'reasoning')} {summary.actual_reasoning_tokens:,}"
                 if summary.actual_reasoning_tokens > 0 else ""
             )
-            cost_note = f" · **${summary.actual_cost_usd:.4f} USD**" if summary.actual_cost_usd is not None else ""
+            priced_calls = [c for c in summary.agent_calls if not c.cached and c.mode in ("live", "retried", "invalid")]
+            unpriced = any(c.cost_usd is None and (c.prompt_tokens is not None or c.completion_tokens is not None)
+                           for c in priced_calls)
+            partial_note = f" ({bi('僅含已定價模型', 'priced models only')})" if unpriced else ""
+            cost_note = f" · **${summary.actual_cost_usd:.4f} USD**{partial_note}" if summary.actual_cost_usd is not None else ""
             md.append(
                 f"**{bi('實際模型用量', 'Actual model usage')}**: "
                 f"{bi('提示', 'prompt')} `{summary.actual_prompt_tokens:,}`, "
@@ -631,6 +635,16 @@ class ReportGenerator:
                     "help": {"text": re.sub(r"[*`]", "", help_md or full), "markdown": help_md or full},
                     "properties": rule_props,
                 })
+            elif security_severity is not None:
+                # 多嚴重度規則（例如 VH-AI-006／VH-AI-008）取已命中項目中的最高 security-severity 與對應 level（#316）
+                # Multi-severity rules (e.g. VH-AI-006 / VH-AI-008) take the highest security-severity and level seen (#316)
+                existing = rules[rule_index[rule_id]]
+                props = existing["properties"]
+                assert isinstance(props, dict)
+                prev = props.get("security-severity")
+                if prev is None or float(security_severity) > float(str(prev)):
+                    props["security-severity"] = security_severity
+                    existing["defaultConfiguration"] = {"level": level}
             return rule_index[rule_id]
 
         # 0. 確定性 AI 資安規則命中（不涉及模型）
@@ -701,12 +715,16 @@ class ReportGenerator:
                 desc = bi("未經驗證的假設（未套用跨模型驗證）", "Unverified hypothesis (cross-model verification not applied)") + f": {desc}"
             desc = clean_model_text(desc)
             uri = self._sarif_uri(f.file_path, root)
+            v1_wb_fp = sarif_finding_fingerprint(f, uri)
             result: Dict[str, object] = {
                 "ruleId": SARIF_RULE_WHITEBOX,
                 "ruleIndex": rule_index[SARIF_RULE_WHITEBOX],
                 "level": level,
                 "message": {"text": desc},
-                "partialFingerprints": {"vibeharness/v1": sarif_finding_fingerprint(f, uri)},
+                "partialFingerprints": {
+                    "vibeharness/v1": v1_wb_fp,
+                    "vibeharness/v2": fingerprint(v1_wb_fp, f.symbol_name or "", uri or ""),
+                },
                 "properties": {
                     "findingId": f.finding_id,
                     "severity": f.severity.value,
@@ -760,7 +778,7 @@ class ReportGenerator:
                 "message": {"text": clean_model_text(text)},
                 "partialFingerprints": {
                     "vibeharness/v1": v1_fp,
-                    "vibeharness/v2": fingerprint(v1_fp, r.test_id, uri or ""),
+                    "vibeharness/v2": fingerprint(v1_fp, uri or ""),
                 },
                 "properties": {"testId": r.test_id, "threatId": r.source_ref or "", **rule.properties,
                                "simulated": False},

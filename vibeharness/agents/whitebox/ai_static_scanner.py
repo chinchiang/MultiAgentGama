@@ -667,7 +667,13 @@ class AISecurityStaticScanner:
                 findings.extend(found)
                 components |= file_components
             else:
-                found, file_components = self._scan_js(path, text)
+                try:
+                    found, file_components = self._scan_js(path, text)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(bi(f"AI 安全規則無法分析 {path}（{type(e).__name__}），已略過",
+                                      f"The AI-security rules could not analyze {path} ({type(e).__name__}), skipped"))
+                    self.incomplete_files.append(path)
+                    continue
                 findings.extend(found)
                 components |= file_components
         self.ai_components = sorted(components)
@@ -765,25 +771,22 @@ class AISecurityStaticScanner:
         return out
 
     @staticmethod
-    def _js_without_comments(text: str) -> str:
-        """移除 JS/TS 單行與多行註解（保留字串字面值與換行，行號不變；#300）。
-        Strips JS/TS line and block comments while keeping string literals and line numbers intact (#300)."""
-        from vibeharness.core.js_lex import mask_js_source
-
-        masked = mask_js_source(text)
+    def _js_without_comments(text: str, masked: str) -> str:
+        """移除 JS/TS 單行與多行註解（保留單／雙引號字串內容供套件匯入比對，行號不變；#300、#315）。
+        Strips JS/TS line and block comments while keeping single/double-quoted string contents for package import
+        matching and preserving line numbers (#300, #315)."""
         out: List[str] = []
         i, n = 0, len(text)
         while i < n:
             ch = masked[i]
-            if ch in ("'", '"', "`"):
-                # 保留原始字串內容，避免遮蔽掉 import 套件名稱 ／ Keep original string contents for import matching
+            if ch in ("'", '"'):
                 quote = ch
                 out.append(text[i])
                 i += 1
-                while i < n:
+                while i < n and text[i] != "\n":
                     c = text[i]
                     out.append(c)
-                    if c == "\\" and i + 1 < n:
+                    if c == "\\" and i + 1 < n and text[i + 1] != "\n":
                         i += 1
                         out.append(text[i])
                     elif c == quote:
@@ -796,51 +799,76 @@ class AISecurityStaticScanner:
         return "".join(out)
 
     def _scan_js(self, path: str, text: str) -> Tuple[List[StaticFinding], Set[str]]:
-        """對 JS/TS 檔案偵測 AI 套件（忽略註解）並執行 VH-AI-005（未設輸出上限）與 VH-AI-006（輸出流入執行／SQL 匯點）（#300）。
+        """對 JS/TS 檔案偵測 AI 套件（忽略註解）並執行 VH-AI-005（未設輸出上限）與 VH-AI-006（輸出流入執行／SQL 匯點）（#300、#315）。
         Detects AI SDK imports in JS/TS files (ignoring comments) and runs VH-AI-005 (uncapped LLM calls) and
-        VH-AI-006 (model output reaching eval / exec / SQL sinks) (#300)."""
-        from vibeharness.core.js_lex import mask_js_source, match_delim
+        VH-AI-006 (model output reaching eval / exec / SQL sinks) (#300, #315)."""
+        from vibeharness.core.js_lex import JSX_EXTENSIONS, mask_js_source, match_delim
 
-        clean = self._js_without_comments(text)
+        masked = mask_js_source(text, jsx=path.lower().endswith(JSX_EXTENSIONS))
+        clean = self._js_without_comments(text, masked)
         components = set(_AI_JS_PACKAGE_RE.findall(clean))
         if not components:
             return [], set()
 
         findings: List[StaticFinding] = []
-        masked = mask_js_source(text)
         call_re = re.compile(
             r"\b(?:completions\.create|messages\.create|generateContent|generateText|streamText|responses\.create)\s*\("
         )
+        # 在遮罩後原始碼（字串已清空）上檢查輸出上限，拒絕 null/undefined/false/true/0/負數/空字串（#315）
+        # Check output caps on masked source (strings blanked), refusing null/undefined/false/true/0/negative/empty (#315)
         cap_re = re.compile(
             r"\b(?:max_tokens|maxTokens|max_output_tokens|maxOutputTokens|max_completion_tokens|maxCompletionTokens)"
-            r"\s*:\s*(?!null\b|undefined\b)"
+            r"\s*:\s*(?=\S)(?!(?:null|undefined|false|true)\b|-\s*\d|0+(?:\.0+)?\b|['\"`]\s*['\"`])"
         )
         for m in call_re.finditer(masked):
             open_idx = m.end() - 1
             close_idx = match_delim(masked, open_idx, "(", ")")
             if close_idx is None:
                 continue
-            args_text = clean[open_idx + 1:close_idx]
-            if "..." in args_text or cap_re.search(args_text):
+            args_masked = masked[open_idx + 1:close_idx]
+            if "..." in args_masked or cap_re.search(args_masked):
                 continue
             line_no = text.count("\n", 0, m.start()) + 1
             evidence = clean[m.start():min(close_idx + 1, m.start() + 120)].replace("\n", " ")
             findings.append(self._finding("VH-AI-005", path, line_no, evidence))
 
         taint_assign_re = re.compile(
-            r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?[^\n;]*"
-            r"(?:completions\.create|messages\.create|generateContent|generateText|responses\.create)\b"
+            r"\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]{1,200})\})\s*=\s*(?:await\s+)?[^;]{0,400}"
+            r"\b(?:completions\.create|messages\.create|generateContent|generateText|streamText|responses\.create)\b"
         )
-        tainted = {m.group(1) for m in taint_assign_re.finditer(masked)}
+        tainted: Set[str] = set()
+        for m in taint_assign_re.finditer(masked):
+            if m.group(1):
+                tainted.add(m.group(1))
+            elif m.group(2):
+                for part in m.group(2).split(","):
+                    part = part.strip().lstrip(".")
+                    if not part:
+                        continue
+                    # 支援解構別名 `{ text: out }` 與預設值 `{ text = "" }` ／ Support `{ text: out }` and `{ text = "" }`
+                    target = part.split(":", 1)[1] if ":" in part else part
+                    target = target.split("=", 1)[0].strip()
+                    if re.fullmatch(r"[A-Za-z_$][\w$]*", target):
+                        tainted.add(target)
         if tainted:
-            names = "|".join(re.escape(t) for t in sorted(tainted))
-            sink_re = re.compile(
-                rf"\b(?:eval|Function|exec|execSync|spawnSync)\s*\([^)]*\b(?:{names})\b"
-                rf"|\.query\s*\([^)]*\b(?:{names})\b"
+            name_re = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in sorted(tainted)) + r")\b")
+            # 獨立 eval/Function/exec/execSync/spawnSync（不誤配 RegExp.exec）或 .query(...) 第一引數（不誤配參數化 SQL）（#315）
+            # Standalone eval/Function/exec/execSync/spawnSync (not RegExp.exec) or .query() first arg (not parameterized SQL) (#315)
+            sink_head_re = re.compile(
+                r"(?:(?<![.\w$])(?:eval|Function|exec|execSync|spawnSync)|\.query)\s*\("
             )
-            for m in sink_re.finditer(clean):
-                line_no = text.count("\n", 0, m.start()) + 1
-                findings.append(self._finding("VH-AI-006", path, line_no, m.group(0)[:120].replace("\n", " ")))
+            for m in sink_head_re.finditer(masked):
+                open_idx = m.end() - 1
+                close_idx = match_delim(masked, open_idx, "(", ")")
+                if close_idx is None:
+                    continue
+                inner = masked[open_idx + 1:close_idx]
+                is_query = m.group(0).lstrip().startswith(".")
+                check_region = inner.split(",", 1)[0] if is_query else inner
+                if name_re.search(check_region):
+                    line_no = text.count("\n", 0, m.start()) + 1
+                    evidence = clean[m.start():min(close_idx + 1, m.start() + 120)].replace("\n", " ")
+                    findings.append(self._finding("VH-AI-006", path, line_no, evidence))
         return findings, components
 
     def _scan_python(self, path: str, text: str):
@@ -1247,7 +1275,17 @@ class AISecurityStaticScanner:
         `config=` / `generation_config=` containing one (a dict or call literal; a non-literal name gets
         the benefit of the doubt)."""
         def _non_null(expr: ast.expr) -> bool:
-            return not (isinstance(expr, ast.Constant) and expr.value is None)
+            if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub):
+                return False
+            if isinstance(expr, ast.Constant):
+                v = expr.value
+                if v is None or isinstance(v, bool):
+                    return False
+                if isinstance(v, (int, float)):
+                    return v > 0
+                if isinstance(v, str):
+                    return bool(v.strip())
+            return True
 
         for k in node.keywords:
             if k.arg is None or (k.arg in _OUTPUT_CAP_KWARGS and _non_null(k.value)):
