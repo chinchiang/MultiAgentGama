@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-04
+
 ### 新增
 
 - 新增架構決策紀錄 `docs/adr/0002-js-extraction-and-governance-boundaries.md`，定案 JS／TS 零相依詞法擷取與未來選用 `tree-sitter` 邊界、雙語文件與設計引用驗證、每週分組 Dependabot 更新及 `pytest>=8.4.0` 版本政策（#303）。
@@ -18,7 +20,7 @@
 
 - 將不受信任檔案的安全讀取原語（`read_untrusted_bytes`、`read_untrusted_file`、`MAX_REPORT_BYTES`）由 `vibeharness/core/jscoverage.py` 抽離至 `vibeharness/core/untrusted_io.py`（`jscoverage.py` 保留轉匯出），消除 `settings.py -> jscoverage.py` 的反向相依，並於 `VibeHarnessCommander.run_full_pipeline` 起始處重設單次執行狀態 `self.scope`。輸出不變（#299）。
 
-- 新增「強化建議」（GLOSSARY：Hardening recommendation；`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`；#229、#230）：黑箱測試以自己的斷言失敗、本來會算資安突破時，改由白箱驗證者（排除寫出那支測試的模型）投 `defect`、`hardening` 或 `unsure`；過半數投 `hardening` 才記為強化建議，不算資安突破，但判定結果至少是 `NEEDS_FIXES`，絕不會因此成為 `READY_TO_SHIP`。威脅的 STRIDE 分類是權限提升或資訊外洩，或 `owasp_mapping` 含 `injection`、`access control`、`authorization`、`BOLA`、`BFLA`、`BOPLA`（不分大小寫）時，不送去分類，直接維持資安突破（底線，#231）。有 `--baseline` 時，強化建議和資安突破一樣分成新的與已知問題，兩者共用同一個發現身分（`breach_key`）：基準裡的資安突破這次被降級成強化建議，或反過來，都是已知問題，不計入判定（#232）。Markdown 報告有自己的「強化建議（不是資安突破）」段落，列出每一個強化建議的測試、威脅、失敗訊息與每一票的理由；黑箱結果表把它標成「強化建議」，摘要表多一列（`--baseline` 時分出新的與已知的）；SARIF 以新規則 `vibeharness/blackbox-hardening`、`level: warning` 回報它，指紋與資安突破相同，衍生自模擬威脅的計入 `simulated_hardening_recommendations_omitted`；console 第 5 階段印出它的數量（#233）。`--estimate` 為每位分類的驗證者列一列情境呼叫，依兩個新假設 `failed_share`（0.3）與 `off_floor_share`（0.5）推出底線以外的失敗數，每次呼叫 15 支（#234）。**結束碼會變**：新的資安突破全都被分類為強化建議的執行，原本是 `BLOCKED_CRITICAL_RISK`（exit 2），現在是 `NEEDS_FIXES`（exit 1）；分類呼叫計入 `max_model_calls`。summary 新增 `blackbox_hardening_recommendations`，`--summary-json` 新增 `hardening_recommendations` 與 `new_hardening_recommendations`（summary 對應 `new_blackbox_hardening_recommendations`，#233），每個黑箱結果多了 `is_hardening_recommendation` 與 `hardening_votes`。
+- 新增「強化建議」（GLOSSARY：Hardening recommendation；`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`；#229、#230）：黑箱測試以自己的斷言失敗、本來會算資安突破時，改由白箱驗證者（排除寫出那支測試的模型）投 `defect`、`hardening` 或 `unsure`；過半數投 `hardening` 才記為強化建議，不算資安突破，但判定結果至少是 `NEEDS_FIXES`，絕不會因此成為 `READY_TO_SHIP`。威脅的 STRIDE 分類是權限提升或資訊外洩，或 `owasp_mapping` 含 `injection`、`access control`、`authorization`、`BOLA`、`BFLA`、`BOPLA`（不分大小寫）時，不送去分類，直接維持資安突破（底線，#231）。有 `--baseline` 時，強化建議和資安突破一樣分成新的與已知問題，兩者共用同一個發現身分（`breach_key`）：基準裡的資安突破這次被降級成強化建議時算已知問題，不計入判定（而基準裡的強化建議若升級為資安突破，絕不會被壓制，見 #285；#232）。Markdown 報告有自己的「強化建議（不是資安突破）」段落，列出每一個強化建議的測試、威脅、失敗訊息與每一票的理由；黑箱結果表把它標成「強化建議」，摘要表多一列（`--baseline` 時分出新的與已知的）；SARIF 以新規則 `vibeharness/blackbox-hardening`、`level: warning` 回報它，指紋與資安突破相同，衍生自模擬威脅的計入 `simulated_hardening_recommendations_omitted`；console 第 5 階段印出它的數量（#233）。`--estimate` 為每位分類的驗證者列一列情境呼叫，依兩個新假設 `failed_share`（0.3）與 `off_floor_share`（0.5）推出底線以外的失敗數，每次呼叫 15 支（#234）。**結束碼會變**：新的資安突破全都被分類為強化建議的執行，原本是 `BLOCKED_CRITICAL_RISK`（exit 2），現在是 `NEEDS_FIXES`（exit 1）；分類呼叫計入 `max_model_calls`。summary 新增 `blackbox_hardening_recommendations`，`--summary-json` 新增 `hardening_recommendations` 與 `new_hardening_recommendations`（summary 對應 `new_blackbox_hardening_recommendations`，#233），每個黑箱結果多了 `is_hardening_recommendation` 與 `hardening_votes`。
 - **破壞性**：JSON 報告的 `schema_version` 升為 `"3"`，summary 的計數一律取自證據計數，並採用同一套定義：沒有前綴的計數算全部，`new_` 計數只算決定判定的新項目，已知問題是 `baseline_suppressed` 清單（沒有 `--baseline` 時全部等於新的）。原本有 `--baseline` 時，`whitebox_tests_failed` 與 `blackbox_security_breaches` 只算新的，未分類失敗、未執行與規則命中卻算全部，console 第 3、5 階段印的總數也和同一次執行的 summary 對不上。
   - `whitebox_tests_failed`、`blackbox_security_breaches` 改為全部；新增 `new_whitebox_tests_failed`、`new_blackbox_security_breaches`，以及阻擋性規則命中的總數 `blocking_rule_hits`（與既有的 `new_blocking_rule_hits` 並列）。不是品質閘門產生的 summary，這三個欄位是 `null`。
   - `whitebox_tests_errored`／`blackbox_tests_errored` 改名為 `whitebox_tests_not_run`／`blackbox_tests_not_run`，值不變（它們也算 SKIPPED）。
@@ -771,7 +773,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.12.0...v0.13.0
