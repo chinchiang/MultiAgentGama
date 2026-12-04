@@ -276,3 +276,36 @@ def test_ask_batch_fans_out_agent_calls_with_no_reply_fallback_and_call_kind(scr
     assert [r.items for r in replies] == [(("b1", "ok"),), (), (("b2", "ok"),)]
     assert replies[1] is NO_REPLY
     assert len(gateway.invalid_calls) == 1 and gateway.invalid_calls[0].kind is CallKind.REVIEWER
+
+
+def test_heal_invalid_test_wraps_target_context_in_untrusted_channel(scripted):
+    """`heal_invalid_test` 收到目標上下文時應以 `Content.TARGET_CODE` 不可信區塊包裹並附上目標程式碼安全政策（#301）。
+    When `heal_invalid_test` receives target context, it wraps it in an untrusted `Content.TARGET_CODE` block and
+    attaches the untrusted target-code policy (#301)."""
+    from vibeharness.core.agent_call import HealSpec, heal_invalid_test
+
+    captured = []
+
+    def handler(request):
+        captured.append(request)
+        return "def test_fixed():\n    assert True\n"
+
+    transport = scripted({"whitebox_test_generator": handler})
+    gateway = _live(transport)
+    spec = HealSpec(
+        agent_id="whitebox_test_generator",
+        max_attempts=1,
+        logger=logging.getLogger("VibeHarness.TestHeal"),
+        python_rule="tests the target.",
+        js_rule="tests the target.",
+    )
+    fixed, problem = heal_invalid_test(
+        gateway, spec, "def broken(:", "SyntaxError",
+        subject=("測試", "test"), language="python",
+        context="Finding: BOLA\nImport: from app import get_user",
+    )
+    assert problem is None and "def test_fixed" in fixed
+    assert len(captured) == 1
+    by_role = {m["role"]: m["content"] for m in captured[0].messages}
+    assert "from app import get_user" in by_role["user"]
+    assert "<untrusted_target_code>" in by_role["system"].lower()

@@ -425,6 +425,36 @@ def test_a_bad_flag_is_reported_before_a_bad_config_file(monkeypatch, tmp_path, 
     assert message in err and "retry_invalid_output" not in err
 
 
+def test_cli_sandbox_flag_overrides_config(tmp_path):
+    """`--sandbox` 旗標可直接覆蓋設定檔中的沙盒提供者（#301）。
+    The `--sandbox` CLI flag overrides the sandbox provider from config (#301)."""
+    from vibeharness.core.settings import Overrides, load_settings
+
+    config = _write_config(tmp_path, "global:\n  sandbox_provider: local_subprocess\n")
+    settings = load_settings(config, origin="explicit", overrides=Overrides(sandbox_provider="docker"))
+    assert settings.sandbox.provider == "docker"
+    parser = cli._build_parser()
+    args = parser.parse_args(["--target", str(tmp_path), "--sandbox", "local_subprocess"])
+    assert args.sandbox == "local_subprocess"
+
+
+def test_cli_lang_flag_controls_bi_output():
+    """`--lang` 旗標透過 `set_output_language` 控制 `bi()` 輸出語言（#301）。
+    The `--lang` CLI flag controls `bi()` output language via `set_output_language` (#301)."""
+    from vibeharness.core.i18n import bi, get_output_language, set_output_language
+
+    try:
+        set_output_language("en")
+        assert get_output_language() == "en"
+        assert bi("中文", "English") == "English"
+        set_output_language("zh")
+        assert bi("中文", "English") == "中文"
+        set_output_language("bi")
+        assert bi("中文", "English") == "中文 ／ English"
+    finally:
+        set_output_language("bi")
+
+
 def test_estimate_skips_docker_and_output_writability_and_json_format_defaults_to_json_extension(monkeypatch, tmp_path):
     """`--estimate` 文字模式不檢查 `--output` 可寫性也不要求 Docker 可用；`--format json` 未指定 `--output` 時預設
     寫入 `vibe_harness_report.json`（#296）。

@@ -13,11 +13,33 @@ from typing import Optional, Tuple
 SEP = " ／ "
 
 _CJK_RE = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
+# 輸出語言設定（"bi" 雙語、"en" 純英文、"zh" 純中文；預設 "bi" 維持既有相容性，#301）
+# Output language setting ("bi" bilingual, "en" English only, "zh" Chinese only; default "bi" keeps compatibility, #301)
+_OUTPUT_LANG: str = "bi"
+
+
+def set_output_language(lang: str) -> None:
+    """設定 `bi()` 的輸出語言（`"bi"`、`"en"` 或 `"zh"`；#301）。
+    Sets the output language for `bi()` (`"bi"`, `"en"`, or `"zh"`; #301)."""
+    global _OUTPUT_LANG
+    if lang not in ("bi", "en", "zh"):
+        raise ValueError(f"unsupported output language: {lang!r} (expected 'bi', 'en' or 'zh')")
+    _OUTPUT_LANG = lang
+
+
+def get_output_language() -> str:
+    """取得目前的輸出語言（`"bi"`、`"en"` 或 `"zh"`；#301）。
+    Returns the current output language (`"bi"`, `"en"`, or `"zh"`; #301)."""
+    return _OUTPUT_LANG
 
 
 def bi(zh: str, en: str) -> str:
-    """把中文與英文組成一條雙語輸出字串。
-    Joins the Chinese and the English form of one output string."""
+    """把中文與英文組成一條雙語輸出字串（依 `--lang` 輸出雙語、純英文或純中文；#301）。
+    Joins the Chinese and the English form of one output string (or picks one per `--lang`; #301)."""
+    if _OUTPUT_LANG == "en":
+        return en
+    if _OUTPUT_LANG == "zh":
+        return zh
     return f"{zh}{SEP}{en}"
 
 

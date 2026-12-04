@@ -246,6 +246,7 @@ def heal_invalid_test(
     *,
     subject: Tuple[str, str],
     language: str,
+    context: Optional[str] = None,
 ) -> Tuple[str, Optional[str]]:
     """將未通過靜態檢查的測試程式碼與錯誤訊息透過不可信模型輸出通道請模型修復最多 `spec.max_attempts` 次。
     回傳 `(cleaned_code, problem)`（有效時 `problem` 為 `None`）；無法修復的程式碼原樣保留，絕不換成會通過的空測試。
@@ -280,10 +281,18 @@ def heal_invalid_test(
             )
             heal_system = "Fix JavaScript Test Code"
         untrusted_draft = f"Validation error: {en_only(current_problem)}\n\n{current_code}"
+        parts: List[Part] = [head]
+        channels: Tuple[Channel, ...] = (Channel.MODEL_OUTPUT,)
+        if context:
+            parts.append("Target context & import guidance:\n")
+            parts.append(Untrusted(Content.TARGET_CODE, context))
+            parts.append("\n\n")
+            channels = (Channel.TARGET_CODE, Channel.MODEL_OUTPUT)
+        parts.append(Untrusted(Content.GENERATED_TEST, untrusted_draft))
         reply = ask_text(
             gateway, spec.agent_id, system=(heal_system, ""),
-            prompt=[head, Untrusted(Content.GENERATED_TEST, untrusted_draft)],
-            kind=CallKind.HEAL, channels=(Channel.MODEL_OUTPUT,),
+            prompt=parts,
+            kind=CallKind.HEAL, channels=channels,
         )
         fixed, next_problem, _, _ = prepare_test_code(reply.text, language)
         if not fixed:

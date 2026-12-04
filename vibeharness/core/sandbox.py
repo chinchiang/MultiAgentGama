@@ -1479,6 +1479,12 @@ class NodeDockerSandbox(_NodeCoverageMixin, DockerSandbox):
         if custom_env:
             env.update(filter_custom_env(custom_env))
         cmd = self._docker_run_prefix(run_dir, base_dir, env)
+        # 若目標含有 node_modules，以唯讀 bind 掛載至 /sandbox/node_modules，讓容器內 ESM 測試可解析裸 specifier（#300）
+        # When the target has node_modules, mount it read-only at /sandbox/node_modules so ESM tests in /sandbox
+        # resolve bare specifiers (#300)
+        host_nm = os.path.join(os.path.abspath(base_dir), "node_modules")
+        if os.path.isdir(host_nm) and not os.path.islink(host_nm):
+            cmd += ["--mount", self._bind(host_nm, f"{CONTAINER_RUN_DIR}/node_modules", readonly=True)]
         cmd += [self.image, "timeout", "--kill-after=5", str(self._effective_timeout(timeout_seconds))]
         coverage = collect_coverage and self.js_coverage_problem() is None
         cmd += node_test_command("node", [f"{CONTAINER_RUN_DIR}/{f}" for f in filenames],

@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `AISecurityStaticScanner` 支援 JS/TS 的確定性 AI 安全規則偵測（`VH-AI-005` 無上限 LLM 呼叫、`VH-AI-006` 模型輸出流入 `eval`/`Function`/`exec`/`execSync`/`spawnSync`/`.query`），並以詞法遮罩忽略註解內的 AI 套件匯入；`NodeDockerSandbox` 會在目標專案含有 `node_modules` 時唯讀掛載至 `/sandbox/node_modules`，讓 Docker 容器內 ESM 測試能解析裸套件名稱（#300）。
+- 新增 CLI 旗標 `--sandbox {local_subprocess,docker}`（覆蓋沙盒提供者）與 `--lang {bi,en,zh}`（透過 `i18n.set_output_language` 控制 `bi()` 輸出語言），並讓 `heal_invalid_test` 接收經 `Content.TARGET_CODE` 不可信通道包裹的目標上下文與匯入指引（#301）。
+- 新增三個貼近實戰的範例（`docs/examples/ai_assistant_sample.py`、`docs/examples/js_order_service.mjs`、`docs/examples/http_api_sample.py`），並在 `README.md`／`README.en.md` 頂部補上 30 秒快速上手指令與目錄導覽（#302）。
+
 ### 變更
 
 - 將不受信任檔案的安全讀取原語（`read_untrusted_bytes`、`read_untrusted_file`、`MAX_REPORT_BYTES`）由 `vibeharness/core/jscoverage.py` 抽離至 `vibeharness/core/untrusted_io.py`（`jscoverage.py` 保留轉匯出），消除 `settings.py -> jscoverage.py` 的反向相依，並於 `VibeHarnessCommander.run_full_pipeline` 起始處重設單次執行狀態 `self.scope`。輸出不變（#299）。

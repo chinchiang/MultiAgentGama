@@ -714,6 +714,7 @@ class Overrides:
     changed_since: Optional[str] = None
     cache_dir: Optional[str] = None
     cache_only: bool = False
+    sandbox_provider: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -850,7 +851,8 @@ def load_settings(path: str, *, origin: Origin, overrides: Optional[Overrides] =
     agents: Dict[str, Any] = config.get("agents") or {}
 
     gateway = _gateway_settings(g, models, agents, overrides)
-    sandbox, node = _sandbox_settings(g)
+    sandbox_cfg = {**g, "sandbox_provider": overrides.sandbox_provider} if overrides.sandbox_provider is not None else g
+    sandbox, node = _sandbox_settings(sandbox_cfg)
     mutation = _mutation_settings(g, sandbox.per_test_timeout)
     scope = ScopeSettings(
         max_files=positive_int(g.get("max_files"), "max_files") or DEFAULT_MAX_FILES,
