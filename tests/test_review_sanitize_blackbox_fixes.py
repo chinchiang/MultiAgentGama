@@ -242,3 +242,18 @@ def test_ssrf_payload_urls_in_live_http_requests_are_allowed():
     ) == []
     # 直接連向非目標主機的請求仍被拒絕 ／ Direct requests to a non-target host are still refused
     assert check('requests.get("http://169.254.169.254/latest/meta-data/")', base) == ["http://169.254.169.254"]
+
+
+def test_hosts_outside_base_url_blocks_calls_inside_assert_and_payload_kwargs():
+    """斷言內或 payload keyword 引數內的非目標主機函式呼叫必須仍被攔截，但純資料／比對字面值仍放行（#313）。
+    Non-target host calls nested inside `assert` or payload kwargs must still be rejected, while plain data and
+    comparison literals remain allowed (#313)."""
+    from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
+
+    check = ThreatScenarioBuilder._hosts_outside_base_url
+    base = "http://localhost:8000"
+    assert check('assert requests.get("http://evil.example/p").status_code == 403', base) == ["http://evil.example"]
+    assert check(
+        'requests.post("http://localhost:8000/api", json=requests.get("http://evil.example/d").json())', base
+    ) == ["http://evil.example"]
+    assert check('assert "http://169.254.169.254" not in resp.text', base) == []

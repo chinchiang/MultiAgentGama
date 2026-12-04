@@ -158,15 +158,32 @@ class ThreatScenarioBuilder:
 
         def _visit(node: ast.AST, in_payload: bool) -> None:
             if isinstance(node, ast.Assert):
+                # 斷言訊息與純比對字面值不算請求目的地，但斷言內的函式呼叫仍須檢查（#313）
+                # Assertion messages and plain comparison literals are not request targets,
+                # but calls nested inside assertions must still be inspected (#313)
+                _visit(node.test, True)
                 return
             if isinstance(node, ast.keyword) and node.arg in cls._PAYLOAD_KWARGS:
+                _visit(node.value, True)
                 return
             if isinstance(node, ast.Call):
                 fn_name = node.func.attr if isinstance(node.func, ast.Attribute) else (
                     node.func.id if isinstance(node.func, ast.Name) else ""
                 )
                 if fn_name in cls._PAYLOAD_CALLS:
+                    for arg in node.args:
+                        _visit(arg, True)
+                    for kw in node.keywords:
+                        _visit(kw.value, True)
                     return
+                # 任何非序列化函式呼叫（例如斷言或 payload kwarg 內的 requests.get(...)）都回到嚴格檢查（#313）
+                # Any non-serializer call (e.g. requests.get(...) inside an assert or payload kwarg) resets to strict checking (#313)
+                _visit(node.func, False)
+                for arg in node.args:
+                    _visit(arg, False)
+                for kw in node.keywords:
+                    _visit(kw, False)
+                return
             if not in_payload and isinstance(node, ast.Constant) and isinstance(node.value, str):
                 texts.append(node.value)
                 return

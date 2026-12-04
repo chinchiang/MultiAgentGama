@@ -35,6 +35,9 @@
 
 ### 修正
 
+- GitHub Action 啟動器（`vibeharness/action_runner.py`）：將 `sandbox` 加入 `ACTION_OWNED_FLAGS`，拒絕 `extra-args` 傳入 `--sandbox` 靜默覆蓋 `inputs.sandbox`（#311）。
+- CLI `--sandbox` 旗標（`vibeharness/core/settings.py`、`vibeharness/cli.py`、`vibeharness/action_runner.py`）：覆蓋 `sandbox_provider` 時同步覆蓋 `sandbox_node_provider`，防止設定檔中的 `sandbox_node_provider: local_subprocess` 在 `--sandbox docker` 下靜默讓 JS/TS 測試留在主機執行；`--summary-json` 新增 `sandbox_node_provider`，且 `action_runner.warnings_for` 會在任一沙盒為 `local_subprocess` 時發出隔離警告（#312）。
+- Live HTTP 非目標主機檢查（`vibeharness/agents/blackbox/scenario_builder.py`）：`_non_payload_texts` 不再跳過 `ast.Assert` 與 payload keyword 引數內的函式呼叫子樹，確保 `assert requests.get("http://evil.com")` 與 `json=requests.get("http://evil.com").json()` 會被正確攔截，同時維持對純資料／比對字面值 SSRF payload 的放行（#313）。
 - SARIF 2.1.0 報告（`vibeharness/reports/report_generator.py`）補齊 `originalUriBaseIds`（`%SRCROOT%`）、`invocations`、所有規則的 `properties.tags` 與 `properties.security-severity`，並在不改動既有 `vibeharness/v1` 指紋的前提下新增不隨行號變動／不碰撞的 `vibeharness/v2` 指紋（#293）。
 - 模型傳輸接縫與閘道（`vibeharness/core/transport.py`、`vibeharness/core/llm_gateway.py`、`vibeharness/core/models.py`、`vibeharness/core/harness.py`、`vibeharness/reports/report_generator.py`）現在從 `response.usage` 擷取實際消耗的 `prompt_tokens`、`completion_tokens`、`reasoning_tokens` 與依設定單價算出的 `cost_usd`（快取命中不重複計費），並彙總至 `VibeHarnessSummary` 與 Markdown／JSON 報告（#294）。
 - 白箱去重器（`vibeharness/agents/whitebox/deduplicator.py`）將同義缺陷類別詞（如 `sqli`／`sql`、`none`／`null`、`bola`／`idor`、`disclosure`／`exposure`／`leak`）正規化至同一規範錨點，並於 `_similar` 一致檢查 `owasp_mapping` 相容性，減少不同模型用同義詞回報同一缺陷時的假拆分（#295）。

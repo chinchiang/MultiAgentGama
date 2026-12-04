@@ -48,6 +48,7 @@ ACTION_OWNED_FLAGS = {
     "format": "--format/-f (input: format)",
     "sarif": "--sarif (input: sarif)",
     "mutation": "--mutation/--no-mutation (input: mutation)",
+    "sandbox": "--sandbox (input: sandbox)",
 }
 
 
@@ -214,7 +215,10 @@ def warnings_for(rc: int, fail_on: str, summary: Optional[Dict[str, Any]]) -> Li
             "every model call was simulated: no provider key reached the action (e.g. a pull request from a fork "
             "gets no secrets), so this verdict is not model evidence; re-run it with the keys available",
         ))
-    if summary and summary.get("sandbox_provider") == "local_subprocess":
+    if summary and (
+        summary.get("sandbox_provider") == "local_subprocess"
+        or summary.get("sandbox_node_provider") == "local_subprocess"
+    ):
         warnings.append(bi(
             "測試以 local_subprocess 沙盒執行：它不是隔離邊界，產生的測試與受稽核的程式碼可以讀取 runner 使用者的檔案、"
             "使用網路；稽核不受信任的 PR 時請用 sandbox_provider: docker",
