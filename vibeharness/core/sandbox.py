@@ -16,7 +16,7 @@ from vibeharness.core.jscoverage import (
     LCOV_REPORT_NAME, JsLineCoverage, node_coverage_args, node_coverage_problem, read_lcov_file,
     strip_coverage_glob_warning,
 )
-from vibeharness.core.untrusted_io import MAX_REPORT_BYTES, read_untrusted_file
+from vibeharness.core.untrusted_io import MAX_REPORT_BYTES, _reparse_point, read_untrusted_file
 
 logger = logging.getLogger("VibeHarness.Sandbox")
 
@@ -1483,7 +1483,11 @@ class NodeDockerSandbox(_NodeCoverageMixin, DockerSandbox):
         # When the target has node_modules, mount it read-only at /sandbox/node_modules so ESM tests in /sandbox
         # resolve bare specifiers (#300)
         host_nm = os.path.join(os.path.abspath(base_dir), "node_modules")
-        if os.path.isdir(host_nm) and not os.path.islink(host_nm):
+        try:
+            nm_stat = os.lstat(host_nm)
+        except OSError:
+            nm_stat = None
+        if nm_stat is not None and os.path.isdir(host_nm) and not os.path.islink(host_nm) and not _reparse_point(nm_stat):
             cmd += ["--mount", self._bind(host_nm, f"{CONTAINER_RUN_DIR}/node_modules", readonly=True)]
         cmd += [self.image, "timeout", "--kill-after=5", str(self._effective_timeout(timeout_seconds))]
         coverage = collect_coverage and self.js_coverage_problem() is None

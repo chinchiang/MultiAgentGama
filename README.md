@@ -449,7 +449,7 @@ docker build -t vibeharness-sandbox:latest -f docker/sandbox.Dockerfile .
 docker build -t vibeharness-sandbox-node:latest -f docker/sandbox-node.Dockerfile .   # 目標含 JS/TS 時
 ```
 
-在 `vibeharness/config/agents_config.yaml` 設定 `sandbox_provider: "docker"`。可調整 `docker_image`、`docker_network`、`docker_memory`、`docker_cpus`、`docker_pids_limit`、`docker_bin`；JS/TS 測試的 Node 容器用 `docker_node_image`（`sandbox_node_provider` 預設跟隨 `sandbox_provider`，可單獨設為 `local_subprocess` 讓 JS 測試在本機 Node 執行）。
+在 `vibeharness/config/agents_config.yaml` 設定 `sandbox_provider: "docker"`，或直接於 CLI 傳入 `--sandbox docker`（亦支援 `--lang {bi,en,zh}` 切換輸出語言；更多實戰範例見 `docs/examples/`）。可調整 `docker_image`、`docker_network`、`docker_memory`、`docker_cpus`、`docker_pids_limit`、`docker_bin`；JS/TS 測試的 Node 容器用 `docker_node_image`（`sandbox_node_provider` 預設跟隨 `sandbox_provider`，可單獨設為 `local_subprocess` 讓 JS 測試在本機 Node 執行）。
 
 - 目標目錄以唯讀方式掛載到容器內的 `/work/<目錄名>`；生成測試中的主機絕對路徑會自動改寫為容器路徑。
 - 容器預設**沒有網路**，無法在執行時安裝套件。目標的相依套件需預先裝進專案專用映像，再把 `docker_image` 指向它。基底映像以 `nobody`（`USER 65534`）執行，安裝時要先切成 root、裝完再切回來：
@@ -540,7 +540,7 @@ Action 的 inputs（都可省略）：
 | `sandbox` | `local_subprocess` | `local_subprocess` 沿用設定檔的 `sandbox_provider`；`docker` 從 action 自帶的 `docker/*.Dockerfile` 建置兩個沙盒映像，並以設成 `sandbox_provider: docker` 與 `sandbox_node_provider: docker` 的設定檔覆本執行（底稿為內建設定檔，或 `extra-args` 裡 `--config` 指定的檔案；JS／TS 測試也在容器內執行），需要有 Docker 的 runner，例如 `ubuntu-latest` |
 | `mutation` | 空 | `true`／`false` 單次開關突變測試；留空沿用 `global.mutation_testing` |
 | `artifact-name` | `vibeharness-report` | 存放報告、SARIF 與崩潰時 `.partial.json` 的 artifact 名稱；同一次 workflow 執行內 artifact 名稱不可重複，矩陣或多次使用本 action 時要各自命名 |
-| `extra-args` | 空 | 額外的 CLI 參數，依 shell 的引號規則切字但不執行 shell（例如 `--exclude 'tests/*' --cache-dir ${{ runner.temp }}/vibeharness-cache`），並以 CLI 自己的解析器檢查；這裡的 `--config`（任何寫法，含 `-vc x` 與 `-vcx`）會取代內建設定檔；不執行稽核的旗標（`--estimate`、`--help`／`-h`、`--version`、`--init-config`、`--force`、`--summary-json`）、有專屬 input 的旗標（`--output`／`-o`、`--format`／`-f`、`--sarif`）與 CLI 無法解析的參數都以 exit 5 結束 |
+| `extra-args` | 空 | 額外的 CLI 參數，依 shell 的引號規則切字但不執行 shell（例如 `--exclude 'tests/*' --cache-dir ${{ runner.temp }}/vibeharness-cache`），並以 CLI 自己的解析器檢查；這裡的 `--config`（任何寫法，含 `-vc x` 與 `-vcx`）會取代內建設定檔；不執行稽核的旗標（`--estimate`、`--help`／`-h`、`--version`、`--init-config`、`--force`、`--summary-json`）、有專屬 input 的旗標（`--target`／`-t`、`--mode`／`-m`、`--max-model-calls`、`--max-files`、`--changed-since`、`--baseline`、`--output`／`-o`、`--format`／`-f`、`--sarif`、`--mutation`／`--no-mutation`、`--sandbox`）與 CLI 無法解析的參數都以 exit 5 結束 |
 | `python-version` | `3.12` | 要安裝的 Python 版本 |
 
 | Output | 意義 |

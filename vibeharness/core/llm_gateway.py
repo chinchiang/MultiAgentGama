@@ -308,25 +308,25 @@ class LLMGateway:
 
     @property
     def budget_exhausted_calls(self) -> List[AgentCallRecord]:
-        return budget_exhausted_calls(self.call_log)
+        return budget_exhausted_calls(self.snapshot_call_log())
 
     @property
     def cache_miss_calls(self) -> List[AgentCallRecord]:
-        return cache_miss_calls(self.call_log)
+        return cache_miss_calls(self.snapshot_call_log())
 
     @property
     def used_simulation(self) -> bool:
-        return bool(simulated_calls(self.call_log))
+        return bool(simulated_calls(self.snapshot_call_log()))
 
     @property
     def invalid_calls(self) -> List[AgentCallRecord]:
-        return invalid_calls(self.call_log)
+        return invalid_calls(self.snapshot_call_log())
 
     @property
     def retried_calls(self) -> List[AgentCallRecord]:
         """回答無法使用而被重新詢問的首次嘗試（會揭露，但不是證據缺口）。
         First attempts whose answer was unusable and that were re-asked (disclosed, not an evidence gap)."""
-        return [rec for rec in self.call_log if rec.mode == "retried"]
+        return [rec for rec in self.snapshot_call_log() if rec.mode == "retried"]
 
     def is_live_configured(self, model_alias: str) -> bool:
         """檢查所要求的模型是否具備憑證：其 API 金鑰，或 AWS 設定檔
@@ -679,7 +679,7 @@ class LLMGateway:
 
     @property
     def cached_calls(self) -> List[AgentCallRecord]:
-        return [rec for rec in self.call_log if rec.cached]
+        return [rec for rec in self.snapshot_call_log() if rec.cached]
 
     @property
     def models_config(self) -> Mapping[str, Any]:

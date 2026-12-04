@@ -304,3 +304,12 @@ def test_synonym_defect_class_anchors_merge_without_false_split(first, second):
     merged = deduplicate_findings([_finding("A", "Claude", first), _finding("B", "DeepSeek", second)])
     assert len(merged) == 1
     assert merged[0].corroborating_models == ["deepseek"]
+
+
+def test_redos_defect_class_anchor_matches_regardless_of_casing():
+    """`redos` 與 `ReDoS` 應產生相同的缺陷錨點集合，不因 `_stem` 裁去尾字 `s` 而成為死碼（#324）。
+    `redos` and `ReDoS` must produce the same defect anchor set instead of `_stem` stripping trailing `s` (#324)."""
+    from vibeharness.agents.whitebox.deduplicator import _anchors
+
+    assert "redos" in _anchors("Possible redos in email regex")
+    assert _anchors("Possible redos in regex") == _anchors("Possible ReDoS in regex")

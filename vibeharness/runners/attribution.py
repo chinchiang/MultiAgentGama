@@ -195,7 +195,8 @@ def parse_junit(junit_xml: Optional[str], language: str = "python", module: Opti
             elif child.tag == "system-err":
                 err += child.text or ""
         if is_file_case and outcome == "failure" and runner_stdout is not None:
-            details = f"{runner_stdout[:6000]}\n{details or ''}"
+            # 保留尾端輸出（Node 實際載入錯誤在末尾；#324） ／ Keep tail of stdout (Node's actual load error is at the end; #324)
+            details = f"{runner_stdout[-6000:]}\n{details or ''}"
         if is_file_case and outcome == "passed":
             grouped.setdefault(group, [])  # 檔案有執行，但裡面沒有 test()：沒有可計算的東西 ／ the file ran, but no test() inside it: nothing to count
             continue
@@ -706,7 +707,7 @@ class ModuleOutcome:
         parsed = (parse_junit(junit_xml, language) if language == "python"
                   else parse_junit(junit_xml, language, module=module, runner_stdout=stdout))
         if parsed is None:
-            return cls(exit_code=exit_code, stderr=stderr, parse_failed=True)
+            return cls(exit_code=exit_code, stdout=stdout, stderr=stderr, parse_failed=True)
         return cls(exit_code=exit_code, stdout=stdout, stderr=stderr, cases=parsed.get(module, []))
 
 

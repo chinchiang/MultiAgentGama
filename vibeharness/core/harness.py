@@ -582,7 +582,7 @@ class VibeHarnessCommander:
                     max_model_calls=self.gateway.max_model_calls, max_files=self.max_files,
                     max_file_bytes=self.max_file_bytes, mutation_min_score=self.settings.mutation.min_score,
                 ),
-                call_log=self.gateway.call_log,
+                call_log=self.gateway.snapshot_call_log(),
                 review=ReviewEvidence(
                     reviewers_configured=bool(self.multi_reviewer.reviewer_agents),
                     reviewer_models=distinct_reviewer_models,
@@ -678,7 +678,7 @@ class VibeHarnessCommander:
                 blackbox_tests_failed=len(tally.unclassified_failures.all),
                 blackbox_tests_not_run=len(tally.blackbox_not_run.all),
                 untested_threat_ids=list(tally.untested_threats.all),
-                agent_calls=sorted_call_log(self.gateway.call_log),
+                agent_calls=sorted_call_log(self.gateway.snapshot_call_log()),
                 inconclusive_reasons=inconclusive_reasons,
                 line_coverage_pct=cov_pct,
                 js_line_coverage_pct=js_cov_pct,

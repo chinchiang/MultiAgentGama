@@ -785,6 +785,7 @@ class ReportGenerator:
                 "originalUriBaseIds": {"%SRCROOT%": {"uri": root_uri}},
                 "invocations": [{
                     "executionSuccessful": summary.overall_status != "ERROR",
+                    **({"endTimeUtc": summary.run.generated_at} if summary.run and summary.run.generated_at else {}),
                     "properties": {
                         "overall_status": summary.overall_status,
                         **({"generated_at": summary.run.generated_at,

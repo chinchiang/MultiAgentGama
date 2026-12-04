@@ -79,7 +79,8 @@ def _anchors(title: str) -> Set[str]:
     identifiers (lowercased)."""
     found: Set[str] = set()
     for token in _IDENTIFIER_RE.findall(title):
-        stem = _stem(token.lower())
+        low = token.lower()
+        stem = low if low in _DEFECT_CLASS_TERMS else _stem(low)
         if stem in _DEFECT_CLASS_TERMS:
             found.add(_DEFECT_CLASS_CANONICAL.get(stem, stem))
             continue

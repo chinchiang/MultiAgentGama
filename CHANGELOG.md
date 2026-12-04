@@ -35,6 +35,12 @@
 
 ### 修正
 
+- 白箱跨模型辯論（`vibeharness/agents/whitebox/debater.py`）：獨立佐證投票改以 `model_for(...)` 比對實際底層模型，防止指向同一底層模型的不同別名自我佐證（#321）。
+- 強化建議分類（`vibeharness/agents/blackbox/hardening.py`）：確定性底線擴充 OWASP／ATLAS 編號與 `RCE`/`CSRF`/`XXE`/`SSTI`/`mass assignment`，`tests_by_id` 改以 `unique_test_ids` 對齊重複 ID，並對模擬威脅欄位套用 `prompt_text`（#322）。
+- 執行緒安全與沙盒／設定防護（`vibeharness/core/llm_gateway.py`、`vibeharness/core/harness.py`、`vibeharness/core/sandbox.py`、`vibeharness/core/settings.py`）：`LLMGateway` 各 property 與 `harness.py` 一律經 `snapshot_call_log()` 持鎖讀取；`NodeDockerSandbox` 掛載 `node_modules` 時同時拒絕 Windows 重新剖析點（NTFS junction）；`_DISCOVERED_COST_LIMIT_KEYS` 納入 `mutation_timeout_seconds`（#323）。
+- 執行器與去重邊界（`vibeharness/agents/whitebox/deduplicator.py`、`vibeharness/runners/test_executor.py`、`vibeharness/runners/attribution.py`）：修正 `"redos"` 詞幹裁切導致的死碼、修正 JS 批次重跑在 `batch_budget < per_test` 時餓死其餘模組，以及 JS 載入失敗改保留 `runner_stdout` 尾端 6000 字元（#324）。
+- 同步更新 `README.md`／`README.en.md` 補齊 `--sandbox`、`--lang`、`docs/examples/` 與完整 `ACTION_OWNED_FLAGS` 清單（#325）。
+- 次要修正（`vibeharness/agents/whitebox/_js_extractor.py`、`vibeharness/runners/attribution.py`、`vibeharness/reports/report_generator.py`）：修正 `_js_extractor` 函式宣告切片 `+ 9`、JUnit 解析失敗時保留 `stdout`，以及 SARIF `invocations[0]` 補上標準 `endTimeUtc`（#326）。
 - SARIF 2.1.0 報告（`vibeharness/reports/report_generator.py`）補齊 `originalUriBaseIds`（`%SRCROOT%`）、`invocations`、所有規則的 `properties.tags` 與 `properties.security-severity`，並在不改動既有 `vibeharness/v1` 指紋的前提下新增不隨行號變動／不碰撞的 `vibeharness/v2` 指紋（#293）。
 - 模型傳輸接縫與閘道（`vibeharness/core/transport.py`、`vibeharness/core/llm_gateway.py`、`vibeharness/core/models.py`、`vibeharness/core/harness.py`、`vibeharness/reports/report_generator.py`）現在從 `response.usage` 擷取實際消耗的 `prompt_tokens`、`completion_tokens`、`reasoning_tokens` 與依設定單價算出的 `cost_usd`（快取命中不重複計費），並彙總至 `VibeHarnessSummary` 與 Markdown／JSON 報告（#294）。
 - 白箱去重器（`vibeharness/agents/whitebox/deduplicator.py`）將同義缺陷類別詞（如 `sqli`／`sql`、`none`／`null`、`bola`／`idor`、`disclosure`／`exposure`／`leak`）正規化至同一規範錨點，並於 `_similar` 一致檢查 `owasp_mapping` 相容性，減少不同模型用同義詞回報同一缺陷時的假拆分（#295）。

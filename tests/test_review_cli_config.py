@@ -490,3 +490,13 @@ def test_positive_int_rejects_bool_and_float_before_zero_check(tmp_path, bad_val
     config = _write_config(tmp_path, f"global:\n  sandbox_memory_mb: {yaml_val}\n")
     with pytest.raises(ConfigError):
         load_settings(config, origin="explicit")
+
+
+def test_discovered_config_cannot_raise_mutation_timeout_seconds(tmp_path):
+    """自動發現的設定檔不得拉高 `mutation_timeout_seconds`（#323）。
+    A discovered config must not raise `mutation_timeout_seconds` (#323)."""
+    from vibeharness.core.settings import ConfigError, load_settings
+
+    cfg = _write_config(tmp_path, "global:\n  mutation_timeout_seconds: 9999\n")
+    with pytest.raises(ConfigError, match="mutation_timeout_seconds"):
+        load_settings(cfg, origin="discovered")
