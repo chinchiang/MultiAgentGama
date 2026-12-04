@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import subprocess
+import tempfile
 from dataclasses import replace
 from typing import Any, Dict, Optional, List, Tuple
 from rich.console import Console
@@ -87,12 +88,15 @@ class VibeHarnessCommander:
     """
 
     def __init__(self, config_path: str = DEFAULT_CONFIG_PATH, execution_mode: Optional[str] = None, *,
-                 settings: Optional[Settings] = None, transport: Optional[ModelTransport] = None):
+                 settings: Optional[Settings] = None, transport: Optional[ModelTransport] = None,
+                 require_sandbox: bool = True):
         """`settings` 是 load_settings 驗證過的設定；省略時以 `config_path`（視為指定的設定檔）與 `execution_mode` 載入。
-        `transport` 原樣交給閘道（模型呼叫的接縫，省略時是 LiteLLMTransport）。
+        `transport` 原樣交給閘道（模型呼叫的接縫，省略時是 LiteLLMTransport）。`require_sandbox=False` 給 `--estimate`
+        使用，不檢查 Docker／沙盒可用性（#296）。
         `settings` are the settings load_settings validated; when omitted they are loaded from `config_path` (as an
         Explicit config) and `execution_mode`. `transport` is handed to the gateway as is (the model-call seam;
-        LiteLLMTransport when omitted)."""
+        LiteLLMTransport when omitted). `require_sandbox=False` is for `--estimate`, skipping Docker / sandbox probes
+        (#296)."""
         # 即使 harness 作為函式庫使用，也要保護主控台輸出（vibeharness/cli.py 也會這麼做）
         # Protect console output even when the harness is used as a library (vibeharness/cli.py does this too)
         force_utf8_stdio()
@@ -101,7 +105,9 @@ class VibeHarnessCommander:
             settings = load_settings(config_path, origin="explicit", overrides=Overrides(execution_mode=execution_mode))
         self.settings = settings
         self.gateway = LLMGateway(settings=settings, transport=transport)
-        self.sandbox = self._build_sandbox(settings.sandbox)
+        self.sandbox = self._build_sandbox(settings.sandbox) if require_sandbox else LocalSubprocessSandbox(
+            timeout_seconds=settings.sandbox.timeout, memory_mb=settings.sandbox.memory_mb
+        )
         self.ast_extractor = ASTExtractor()
         self.static_scanner = AISecurityStaticScanner()
         self.multi_reviewer = HeterogeneousReviewerEnsemble(self.gateway)
@@ -429,6 +435,7 @@ class VibeHarnessCommander:
                 debate_result.confirmed_findings, symbols, root_dir=work_dir
             )
             wb_tests = wb_generated.tests
+            progress.update(phase=3, whitebox_tests=wb_tests)
             self.console.print(f"[+] {bi(f'已產生 [bold]{len(wb_tests)}[/bold] 個針對性的 Pytest 單元／邊界測試（含自我修復驗證）。', f'Generated [bold]{len(wb_tests)}[/bold] targeted Pytest unit/boundary tests (with self-healing validation).')}")
 
             wb_suite = self.executor.execute_test_suite(
@@ -442,7 +449,7 @@ class VibeHarnessCommander:
             # executor has logged why, and it is not an evidence gap (same as Python)
             js_cov_pct = wb_suite.js_coverage_pct
             wb_passed = sum(1 for r in wb_results if r.status == TestStatus.PASSED)
-            progress.update(phase=3, whitebox_tests=wb_tests, whitebox_results=wb_results)
+            progress.update(whitebox_results=wb_results)
             # 到這一步為止的證據計數：console 只讀「全部」 ／ The Evidence tally so far: the console reads only "all"
             wb_tally = tally_evidence(wb_results=wb_results)
             wb_failed, wb_not_run = len(wb_tally.whitebox_failures.all), len(wb_tally.whitebox_not_run.all)
@@ -515,6 +522,7 @@ class VibeHarnessCommander:
             bb_tests = self.scenario_builder.build_test_cases_from_threats(
                 threat_report.threats, base_url=base_url, symbols=symbols, root_dir=work_dir
             )
+            progress.update(phase=5, blackbox_tests=bb_tests)
             self.console.print(f"[+] {bi(f'已合成 [bold]{len(bb_tests)}[/bold] 個針對已識別威脅的黑箱攻擊腳本。', f'Synthesized [bold]{len(bb_tests)}[/bold] black-box attack scripts targeting identified threats.')}")
 
             bb_suite = self.executor.execute_test_suite(
@@ -522,6 +530,7 @@ class VibeHarnessCommander:
                 working_dir=work_dir,
                 collect_coverage=False
             )
+            progress.update(blackbox_results=bb_suite.results)
             # 本來會算資安突破的失敗交給驗證者分類；過半數投 hardening 的改記為強化建議（docs/adr/0001）
             # The failures that would be Breaches go to the verifiers; those a strict majority votes hardening become
             # Hardening recommendations (docs/adr/0001)
@@ -529,7 +538,7 @@ class VibeHarnessCommander:
                 bb_suite.results, bb_tests, threat_report.threats, symbols, work_dir
             )
             bb_passed = sum(1 for r in bb_results if r.status == TestStatus.PASSED)
-            progress.update(phase=5, blackbox_tests=bb_tests, blackbox_results=bb_results)
+            progress.update(blackbox_results=bb_results)
             bb_tally = tally_evidence(bb_tests=bb_tests, bb_results=bb_results, threats=threat_report.threats)
             bb_breaches = len(bb_tally.breaches.all)
             # 強化建議另外計數，降級的失敗不會悄悄從資安突破數裡消失（#233）
@@ -642,6 +651,13 @@ class VibeHarnessCommander:
                 mutation_enabled=self.mutation_testing,
                 mutation_source=self.mutation_source,
             )
+            calls_snapshot = self.gateway.snapshot_call_log()
+            live_usage_calls = [c for c in calls_snapshot if not c.cached]
+            actual_prompt_tokens = sum(c.prompt_tokens or 0 for c in live_usage_calls)
+            actual_completion_tokens = sum(c.completion_tokens or 0 for c in live_usage_calls)
+            actual_reasoning_tokens = sum(c.reasoning_tokens or 0 for c in live_usage_calls)
+            priced_costs = [c.cost_usd for c in live_usage_calls if c.cost_usd is not None]
+            actual_cost_usd = round(sum(priced_costs), 6) if priced_costs else None
             summary = VibeHarnessSummary(
                 overall_status=overall_status,
                 run=run_meta,
@@ -676,6 +692,10 @@ class VibeHarnessCommander:
                 new_blocking_rule_hits=len(tally.blocking_rule_hits.new),
                 baseline_path=self.baseline.path if self.baseline else None,
                 baseline_suppressed=known_problems,
+                actual_prompt_tokens=actual_prompt_tokens,
+                actual_completion_tokens=actual_completion_tokens,
+                actual_reasoning_tokens=actual_reasoning_tokens,
+                actual_cost_usd=actual_cost_usd,
             )
 
             # 輸出報告
@@ -745,13 +765,24 @@ class VibeHarnessCommander:
             "target_path": os.path.abspath(target_dir),
             "phase_reached": progress.get("phase", 0),
             "error": {"type": type(exc).__name__, "message": self.gateway._safe_reason(str(exc))},
-            "agent_calls": [rec.model_dump() for rec in sorted_call_log(self.gateway.call_log)],
+            "agent_calls": [rec.model_dump() for rec in sorted_call_log(self.gateway.snapshot_call_log())],
             **{key: dump(value) for key, value in progress.items() if key != "phase"},
         }
+        tmp_path: Optional[str] = None
         try:
-            with open(path, "w", encoding="utf-8") as f:
+            parent = os.path.dirname(os.path.abspath(path)) or "."
+            os.makedirs(parent, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=".partial-", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2, ensure_ascii=False, default=str)
+            os.replace(tmp_path, path)
+            tmp_path = None
         except OSError as e:
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
             logger.warning(bi(f"無法把部分報告寫入 {path}", f"Could not write the partial report to {path}") + f": {e}")
             return
         self.console.print(

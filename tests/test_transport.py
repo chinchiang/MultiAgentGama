@@ -124,3 +124,64 @@ def test_scripted_answers_by_agent_and_raises_like_a_provider(scripted):
     glm = gw.models_config["glm"]
     assert [r.model for r in transport.requests[1:]] == [glm["model"], glm["fallback_model"]]
     assert transport.prompts("whitebox_reviewer_glm") == [(transport.requests[1].messages[0]["content"], "u")] * 2
+
+
+def test_litellm_transport_and_gateway_track_actual_tokens_and_usd_cost(tmp_path, monkeypatch):
+    """`LiteLLMTransport` 擷取 `response.usage` 並經 `LLMGateway` 記錄實際 token 與 USD 花費，快取命中不重複計費（#294）。
+    `LiteLLMTransport` extracts `response.usage` and `LLMGateway` records actual tokens and USD spend without
+    double-counting cache hits (#294)."""
+    import types
+    import yaml
+    from vibeharness.core.llm_gateway import DEFAULT_CONFIG_PATH, LLMGateway
+    from vibeharness.core.transport import LiteLLMTransport, ModelReply, ModelRequest
+    from vibeharness.reports.report_generator import ReportGenerator
+    from vibeharness.core.models import MultiModelDebateResult, ThreatModelReport, VibeHarnessSummary
+
+    fake_resp = types.SimpleNamespace(
+        choices=[types.SimpleNamespace(message=types.SimpleNamespace(content='{"ok": true}'), finish_reason="stop")],
+        usage=types.SimpleNamespace(
+            prompt_tokens=1000, completion_tokens=500,
+            completion_tokens_details=types.SimpleNamespace(reasoning_tokens=100),
+        ),
+    )
+    monkeypatch.setattr("vibeharness.core.transport.litellm", types.SimpleNamespace(completion=lambda **kw: fake_resp))
+    reply = LiteLLMTransport().complete(ModelRequest("a", "claude", "m", [{"role": "user", "content": "hi"}], {}))
+    assert (reply.prompt_tokens, reply.completion_tokens, reply.reasoning_tokens) == (1000, 500, 100)
+
+    with open(DEFAULT_CONFIG_PATH, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    cfg["models"]["claude"]["price_per_million_input"] = 3.0
+    cfg["models"]["claude"]["price_per_million_output"] = 15.0
+    cfg_path = tmp_path / "priced.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    class _UsageTransport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            return ModelReply('{"ok": true}', "stop", prompt_tokens=1000, completion_tokens=500, reasoning_tokens=100)
+
+    gw = LLMGateway(str(cfg_path), execution_mode="live", transport=_UsageTransport())
+    gw.set_cache_dir(str(tmp_path / "cache"))
+    gw.generate("whitebox_reviewer_claude", "sys", "usr")
+    gw.generate("whitebox_reviewer_claude", "sys", "usr")  # 快取命中 ／ cache hit
+    live_rec, cached_rec = gw.call_log[0], gw.call_log[1]
+    assert (live_rec.prompt_tokens, live_rec.completion_tokens, live_rec.reasoning_tokens) == (1000, 500, 100)
+    assert live_rec.cost_usd == 0.0105
+    assert cached_rec.cached is True and cached_rec.prompt_tokens is None and cached_rec.cost_usd is None
+
+    md = ReportGenerator().generate_markdown_report(
+        summary=VibeHarnessSummary(
+            overall_status="READY_TO_SHIP", total_whitebox_findings=0, distinct_whitebox_findings=0,
+            confirmed_whitebox_bugs=0, whitebox_tests_generated=0, whitebox_tests_passed=0, whitebox_tests_failed=0,
+            total_threats_modeled=0, critical_threats_count=0,
+            blackbox_tests_executed=0, blackbox_tests_passed=0,
+            blackbox_security_breaches=0, actual_prompt_tokens=1000, actual_completion_tokens=500,
+            actual_reasoning_tokens=100, actual_cost_usd=0.0105,
+        ),
+        debate_result=MultiModelDebateResult(consensus_summary="c", arbitration_applied=True),
+        threat_model=ThreatModelReport(system_description="s"),
+        whitebox_results=[], blackbox_results=[], target_path=str(tmp_path),
+    )
+    assert "Actual model usage" in md and "1,000" in md and "$0.0105 USD" in md

@@ -187,3 +187,31 @@ def test_estimate_says_cache_only_spends_nothing(tmp_path):
     assert any("--cache-only" in w for w in est.warnings)
     assert not any("max_model_calls=1" in w for w in est.warnings)
     assert any("--cache-only" in line for line in estimate_lines(est))
+
+
+def test_response_cache_key_includes_json_output_normalizes_temperature_and_defers_dir_creation(tmp_path):
+    """`ResponseCache.key` 區分 `json_output` 並正規化 `0`／`0.0`；`load_settings` 不會在套用 `overrides.cache_dir`
+    前就建立設定檔裡的 `global.cache_dir`（#297）。
+    `ResponseCache.key` distinguishes `json_output` and normalizes `0` vs `0.0`; `load_settings` does not create
+    `global.cache_dir` on disk when overridden by `overrides.cache_dir` (#297)."""
+    import yaml
+    from vibeharness.core.llm_gateway import ResponseCache
+    from vibeharness.core.settings import Overrides, load_settings
+
+    info = {"model": "claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY"}
+    k_json = ResponseCache.key("claude", info, 0, 1024, "s", "u", json_output=True)
+    k_float = ResponseCache.key("claude", info, 0.0, 1024, "s", "u", json_output=True)
+    k_text = ResponseCache.key("claude", info, 0.0, 1024, "s", "u", json_output=False)
+    assert k_json == k_float
+    assert k_json != k_text
+
+    with open(CONFIG, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    old_cache = tmp_path / "old_cache"
+    new_cache = tmp_path / "new_cache"
+    cfg["global"]["cache_dir"] = str(old_cache)
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    load_settings(str(cfg_path), origin="explicit", overrides=Overrides(cache_dir=str(new_cache)))
+    assert not old_cache.exists()
+    assert new_cache.is_dir()

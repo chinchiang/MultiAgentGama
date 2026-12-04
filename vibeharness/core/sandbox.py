@@ -1093,7 +1093,7 @@ class DockerSandbox(LocalSubprocessSandbox):
             "--name", f"vibeharness-{uuid.uuid4().hex[:12]}",
             "--network", self.network,
             "--read-only", "--tmpfs", "/tmp:rw,nosuid,noexec,size=256m",
-            "--memory", self.memory, "--cpus", self.cpus, "--pids-limit", str(self.pids_limit),
+            "--memory", self.memory, "--memory-swap", self.memory, "--cpus", self.cpus, "--pids-limit", str(self.pids_limit),
             # 容器寫進可寫入 bind（即主機磁碟）的單一檔案與本機沙盒同樣以 64 MiB 為上限；不留 daemon 端的日誌
             # （預設的 json-file 會把容器的全部輸出另外寫到主機的 /var/lib/docker，沒有上限）。附加模式的
             # `docker run` 照樣把輸出串流給 CLI
@@ -1380,7 +1380,12 @@ class NodeSubprocessSandbox(_NodeCoverageMixin, LocalSubprocessSandbox):
         return cmd, base_dir, env
 
     def _limits(self, timeout: int) -> Dict[str, int]:
-        return {"cpu_seconds": int(timeout) + 10}
+        # V8 啟動時保留大片虛擬位址空間，不能套 RLIMIT_AS（改由 --max-old-space-size 限制），但保留 CPU 與 RLIMIT_NPROC（#290）
+        # V8 reserves large virtual address space on startup, so omit RLIMIT_AS (capped via --max-old-space-size),
+        # while keeping CPU and RLIMIT_NPROC (#290)
+        limits = super()._limits(timeout)
+        limits.pop("memory_bytes", None)
+        return limits
 
     def _extract_coverage_percent(self, stdout: str) -> Optional[float]:
         return None  # Node 沒有 pytest-cov 的表格；JS/TS 涵蓋率從 lcov 報告讀（見 _collect_coverage） ／ Node has no pytest-cov table; JS/TS coverage is read from the lcov report (see _collect_coverage)

@@ -34,12 +34,20 @@ CODE_CONTEXT_TOKENS = 8000
 TEST_CODE_TOKENS = 1500
 FAILURE_TOKENS = 300
 SYNTHESIZER_AGENT = "blackbox_test_synthesizer"
-# 確定性的底線（docs/adr/0001，#231）：這些 STRIDE 分類，以及 owasp_mapping 含這些關鍵字（不分大小寫）的威脅，
+THREAT_MODELER_AGENT = "blackbox_threat_modeler"
+# 確定性的底線（docs/adr/0001，#231、#284）：這些 STRIDE 分類，以及 owasp_mapping 含這些關鍵字（不分大小寫）的威脅，
 # 不送去分類，不論投票都維持資安突破
-# The deterministic floor (docs/adr/0001, #231): threats of these STRIDE categories, or whose owasp_mapping holds one
+# The deterministic floor (docs/adr/0001, #231, #284): threats of these STRIDE categories, or whose owasp_mapping holds one
 # of these keywords (any case), are never sent to classification and stay Breaches whatever the votes
-FLOOR_STRIDE = frozenset({STRIDECategory.ELEVATION_OF_PRIVILEGE, STRIDECategory.INFORMATION_DISCLOSURE})
-FLOOR_OWASP_KEYWORDS = ("injection", "access control", "authorization", "bola", "bfla", "bopla")
+FLOOR_STRIDE = frozenset({
+    STRIDECategory.ELEVATION_OF_PRIVILEGE,
+    STRIDECategory.INFORMATION_DISCLOSURE,
+    STRIDECategory.SPOOFING,
+})
+FLOOR_OWASP_KEYWORDS = (
+    "injection", "sqli", "access control", "authorization", "authentication",
+    "bola", "bfla", "bopla", "idor", "ssrf", "xss", "path traversal", "deserialization",
+)
 
 
 def on_the_floor(threat: Optional[ThreatItem]) -> bool:
@@ -76,13 +84,17 @@ class HardeningClassifier:
     Sends the black-box failures that would be Breaches to the verifiers for classification."""
 
     def __init__(self, gateway: LLMGateway, verifiers: Mapping[str, str]):
-        # 驗證者 agent_id -> 模型別名（白箱辯論者已去掉同一模型的重複）；排除攻擊合成用的模型，它不判斷自己寫的測試
+        # 驗證者 agent_id -> 模型別名（白箱辯論者已去掉同一模型的重複）；排除攻擊合成與威脅建模用的模型，
+        # 它們不判斷自己建出的威脅或寫出的測試（#284）
         # Verifier agent_id -> model alias (the white-box debater already dropped duplicates of one model); the
-        # attack synthesizer's model is left out, as it does not judge its own tests
+        # attack synthesizer's and threat modeler's models are left out, so neither judges its own threats or tests (#284)
         self.gateway = gateway
-        writer = gateway.settings.model_for(gateway.settings.alias_for(SYNTHESIZER_AGENT))
+        excluded = {
+            gateway.settings.model_for(gateway.settings.alias_for(SYNTHESIZER_AGENT)),
+            gateway.settings.model_for(gateway.settings.alias_for(THREAT_MODELER_AGENT)),
+        }
         self.verifiers: Dict[str, str] = {
-            agent_id: alias for agent_id, alias in verifiers.items() if gateway.settings.model_for(alias) != writer
+            agent_id: alias for agent_id, alias in verifiers.items() if gateway.settings.model_for(alias) not in excluded
         }
 
     def plan(self, failures: float) -> List[PlannedCalls]:
