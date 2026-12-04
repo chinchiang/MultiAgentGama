@@ -851,7 +851,10 @@ def load_settings(path: str, *, origin: Origin, overrides: Optional[Overrides] =
     agents: Dict[str, Any] = config.get("agents") or {}
 
     gateway = _gateway_settings(g, models, agents, overrides)
-    sandbox_cfg = {**g, "sandbox_provider": overrides.sandbox_provider} if overrides.sandbox_provider is not None else g
+    sandbox_cfg = (
+        {**g, "sandbox_provider": overrides.sandbox_provider, "sandbox_node_provider": overrides.sandbox_provider}
+        if overrides.sandbox_provider is not None else g
+    )
     sandbox, node = _sandbox_settings(sandbox_cfg)
     mutation = _mutation_settings(g, sandbox.per_test_timeout)
     scope = ScopeSettings(

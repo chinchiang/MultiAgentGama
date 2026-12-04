@@ -490,3 +490,19 @@ def test_positive_int_rejects_bool_and_float_before_zero_check(tmp_path, bad_val
     config = _write_config(tmp_path, f"global:\n  sandbox_memory_mb: {yaml_val}\n")
     with pytest.raises(ConfigError):
         load_settings(config, origin="explicit")
+
+
+def test_cli_sandbox_override_also_overrides_sandbox_node_provider(tmp_path):
+    """`--sandbox docker` 必須同時覆蓋 `sandbox_provider` 與 `sandbox_node_provider`，不可讓設定檔的
+    `sandbox_node_provider: local_subprocess` 靜默留在主機執行（#312）。
+    `--sandbox docker` must override both `sandbox_provider` and `sandbox_node_provider`, never letting a config's
+    `sandbox_node_provider: local_subprocess` silently stay on the host (#312)."""
+    from vibeharness.core.settings import Overrides, load_settings
+
+    cfg = _write_config(
+        tmp_path,
+        "global:\n  sandbox_provider: local_subprocess\n  sandbox_node_provider: local_subprocess\n",
+    )
+    settings = load_settings(cfg, origin="discovered", overrides=Overrides(sandbox_provider="docker"))
+    assert settings.sandbox.provider == "docker"
+    assert settings.node.provider == "docker"

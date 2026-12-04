@@ -483,3 +483,19 @@ def test_action_owned_flags_blocks_every_flag_emitted_by_action_yml():
         probe = [flag] if flag in ("--mutation", "--no-mutation") else [flag, "x"]
         _, errors = action_runner.check_extra_args(probe)
         assert errors, f"action.yml flag {flag} is not refused by ACTION_OWNED_FLAGS"
+
+
+def test_action_owned_flags_blocks_sandbox_and_warnings_cover_node_sandbox():
+    """`extra-args` 傳入 `--sandbox` 必須被 `ACTION_OWNED_FLAGS` 拒絕（#311），且 `warnings_for` 在僅 `sandbox_node_provider`
+    為 `local_subprocess` 時也要發出隔離警告（#312）。
+    `--sandbox` in `extra-args` must be refused by `ACTION_OWNED_FLAGS` (#311), and `warnings_for` must emit the
+    isolation warning when only `sandbox_node_provider` is `local_subprocess` (#312)."""
+    _, errors = action_runner.check_extra_args(["--sandbox", "local_subprocess"])
+    assert errors
+    _, eq_errors = action_runner.check_extra_args(["--sandbox=docker"])
+    assert eq_errors
+
+    warnings = action_runner.warnings_for(
+        0, "blocked", {"sandbox_provider": "docker", "sandbox_node_provider": "local_subprocess"}
+    )
+    assert any("local_subprocess" in w for w in warnings)
