@@ -315,5 +315,8 @@ def test_same_underlying_model_aliases_cannot_self_corroborate(scripted):
     cloned["claude_dup"] = {**dict(cloned["claude"]), "model": same_model}
     gateway.settings = replace(gateway.settings, models=cloned)
     f = _finding("A", "claude").model_copy(update={"corroborating_models": ["claude_dup"]})
-    result = MultiModelDebater(gateway).arbitrate([f])
+    debater = MultiModelDebater(gateway)
+    # 僅設定指向同一底層模型的驗證者，沒有外部驗證批次可派送 ／ Only a verifier sharing the same underlying model, so jobs is empty
+    debater.verifiers = {"whitebox_verifier_dup": "claude_dup"}
+    result = debater.arbitrate([f])
     assert result.arbitration_applied is False
