@@ -310,10 +310,11 @@ def _build_parser(inspection: bool = False) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--output", "-o",
-        default="vibe_harness_report.md",
+        default=None,
         help="稽核報告的輸出路徑：依 --format 寫 Markdown 或 JSON（--estimate --format json 時寫估算）；"
-             "預設 'vibe_harness_report.md' ／ Output path of the audit report, Markdown or JSON per --format (with "
-             "--estimate --format json, the estimate); default 'vibe_harness_report.md'"
+             "未指定時依 --format 預設 'vibe_harness_report.md' 或 'vibe_harness_report.json' ／ "
+             "Output path of the audit report, Markdown or JSON per --format (with "
+             "--estimate --format json, the estimate); defaults to 'vibe_harness_report.md' or 'vibe_harness_report.json' per --format"
     )
     parser.add_argument(
         "--desc", "-d",
@@ -584,7 +585,7 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             exclude=None if args.exclude is None else tuple(args.exclude),
             changed_since=args.changed_since or None, cache_dir=args.cache_dir or None, cache_only=bool(args.cache_only),
             sandbox_provider=args.sandbox,
-        ))
+        ), prepare_cache=False)
     except ConfigError as e:
         print(f"{bi('錯誤', 'Error')}: {bi('harness 設定問題', 'harness configuration problem')}: {e}", file=sys.stderr)
         sys.exit(USAGE_ERROR_EXIT_CODE)
@@ -606,9 +607,17 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             args.base_url = validate_base_url(args.base_url)
         except ValueError as e:
             parser.error(f"--base-url: {e}")
-    # 在為任何模型呼叫付費之前就失敗，而不是等整個流程跑完之後
-    # Fail before any model call is paid for, not after the whole pipeline ran
-    for flag, path in (("--output", args.output), ("--sarif", args.sarif), ("--summary-json", args.summary_json)):
+    # 未指定 --output 時依 --format 決定副檔名（#296） ／ Derive default --output extension from --format when omitted (#296)
+    output_path = args.output if args.output is not None else (
+        "vibe_harness_report.json" if args.format == "json" else "vibe_harness_report.md"
+    )
+    # 在為任何模型呼叫付費之前就失敗，而不是等整個流程跑完之後；--estimate 文字模式只印 stdout，不檢查輸出路徑（#296）
+    # Fail before any model call is paid for, not after the whole pipeline ran; --estimate text mode writes only to
+    # stdout and skips output-path writability checks (#296)
+    paths_to_check = (("--output", output_path),) if (args.estimate and args.format == "json") else (
+        () if args.estimate else (("--output", output_path), ("--sarif", args.sarif), ("--summary-json", args.summary_json))
+    )
+    for flag, path in paths_to_check:
         if path is not None and not _writable_location(path):
             parser.error(f"{flag}: " + bi(f"無法寫入 '{path}'（目錄不存在或不可寫入）",
                                            f"cannot write to '{path}' (directory missing or not writable)"))
@@ -616,15 +625,19 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         # 快取目錄不可在目標（或 Actions 的 checkout）之內，見 check_cache_dir_location
         # The cache directory must not be inside the target (or the Actions checkout), see check_cache_dir_location
         check_cache_dir_location(settings.gateway.cache_dir, target_path)
-        commander = VibeHarnessCommander(settings=settings)
+        if settings.gateway.cache_dir and not args.estimate:
+            from vibeharness.core import settings as _settings_mod
+            _settings_mod.prepare_cache_dir(settings.gateway.cache_dir)
+        commander = VibeHarnessCommander(settings=settings, require_sandbox=not args.estimate)
         # --cache-only 搭配 mock 模式的雙語警告已由 load_settings 收進 settings.warnings，
         # 並於上方啟動檢查階段統一印出（mock 模式根本不讀快取：--cache-only 不會有任何作用）。
         # The bilingual warning for --cache-only in mock mode is collected into settings.warnings by
         # load_settings and printed above during start-up checks (mock mode never reads the cache).
         # 因此這裡不再重複檢查與印出警告。
         # So it is no longer checked and printed a second time here.
-        # 載入基準線報告（若有指定 --baseline） ／ Load baseline report (when --baseline is given)
-        if args.baseline:
+        # 載入基準線報告（若有指定 --baseline；--estimate 不需要基準線，#296）
+        # Load baseline report (when --baseline is given; --estimate does not use a baseline, #296)
+        if args.baseline and not args.estimate:
             commander.baseline = load_baseline(args.baseline)
     except (ConfigError, ValueError, SandboxUnavailableError) as e:
         print(f"{bi('錯誤', 'Error')}: {bi('harness 設定問題', 'harness configuration problem')}: {e}", file=sys.stderr)
@@ -638,9 +651,9 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         try:
             estimate = estimate_run(commander, target_path)
             if args.format == "json":
-                with open(args.output, "w", encoding="utf-8") as f:
+                with open(output_path, "w", encoding="utf-8") as f:
                     f.write(estimate.model_dump_json(indent=2))
-                print(bi(f"估算已寫入 {args.output}", f"Estimate written to {args.output}"))
+                print(bi(f"估算已寫入 {output_path}", f"Estimate written to {output_path}"))
             else:
                 print("\n".join(estimate_lines(estimate)))
         except (ValueError, OSError) as e:
@@ -656,7 +669,7 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             target_dir=target_path,
             system_description=args.desc,
             base_url=args.base_url,
-            output_report_path=args.output,
+            output_report_path=output_path,
             output_format=args.format,
             output_sarif_path=args.sarif
         )

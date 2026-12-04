@@ -123,15 +123,17 @@ def _split_blocking(
         suppressed)
     whitebox_failures_split = _partition(wb_failures, dict(baseline.findings), KnownProblemKind.WHITEBOX_FAILURE,
                                          _wb_desc, suppressed)
-    # 共用次數（#232）：資安突破與強化建議從同一份 threat_keys 扣，基準裡的一筆只抵掉兩種合起來的一筆。資安突破先扣，強化
-    # 建議只能用剩下的次數，所以下面兩個 `_partition` 呼叫的順序就是規則：基準有 K 筆而這次兩種各有一些時，先抵掉資安突破
-    # Shared counts (#232): Breaches and Hardening recommendations draw on one threat_keys, so one Baseline occurrence
-    # offsets one item of the two together. Breaches draw first and Hardening recommendations get only what is left,
-    # so the order of the two `_partition` calls below is the rule: with K in the Baseline and some of each this run,
-    # the Breaches are offset first
-    threat_keys = dict(baseline.breaches)
-    breaches_split = _partition(breaches, threat_keys, KnownProblemKind.BREACH, _bb_desc, suppressed)
-    hardening_split = _partition(hardening, threat_keys, KnownProblemKind.HARDENING_RECOMMENDATION, _bb_desc,
+    # 資安突破只能由基準裡的資安突破抵扣，絕不能被強化建議壓下（#285）；強化建議可由基準裡剩下的資安突破次數
+    # 加上基準裡的強化建議次數抵扣，因此基準裡的一筆資安突破仍最多抵掉兩種合起來的一筆（#232）
+    # Breaches draw only on Baseline Breaches and are never suppressed by Hardening entries (#285); Hardening
+    # recommendations draw on any remaining Baseline Breach counts plus Baseline Hardening counts, so one Baseline
+    # Breach still offsets at most one of the two together (#232)
+    breach_keys = dict(baseline.breaches)
+    breaches_split = _partition(breaches, breach_keys, KnownProblemKind.BREACH, _bb_desc, suppressed)
+    hardening_keys = dict(breach_keys)
+    for k, count in baseline.hardening.items():
+        hardening_keys[k] = hardening_keys.get(k, 0) + count
+    hardening_split = _partition(hardening, hardening_keys, KnownProblemKind.HARDENING_RECOMMENDATION, _bb_desc,
                                  suppressed)
     return _BaselineSplit(blocking_rule_hits=blocking_rule_hits_split, whitebox_failures=whitebox_failures_split,
                           breaches=breaches_split, hardening_recommendations=hardening_split,

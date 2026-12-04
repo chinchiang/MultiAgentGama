@@ -617,3 +617,48 @@ def test_discovered_config_refuses_symlinks_oversized_files_and_resource_or_thre
     ) == 3
     ver_summary = json.loads(summary_json.read_text(encoding="utf-8"))
     assert [r for r in ver_summary["inconclusive_reasons"] if "Fewer than two distinct verifier models" in r]
+
+
+def test_partial_report_persists_tests_before_sandbox_and_hardening_crashes(tmp_path, monkeypatch):
+    """Phase 3 沙盒崩潰前已寫入 `whitebox_tests`，Phase 5 強化建議分類崩潰前已寫入 `blackbox_tests` 與
+    `blackbox_results`，且部分報告以原子方式寫入（#298）。
+    `partial.json` preserves `whitebox_tests` on a Phase 3 sandbox crash and `blackbox_tests` + `blackbox_results` on
+    a Phase 5 hardening crash, written atomically (#298)."""
+    from vibeharness.core.harness import VibeHarnessCommander
+    from vibeharness.core.models import TestExecutionResult, TestStatus
+
+    target = tmp_path / "app"
+    target.mkdir()
+    (target / "m.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+    # 1. Phase 3 沙盒崩潰時保留 whitebox_tests ／ Phase 3 sandbox crash keeps whitebox_tests
+    cmd1 = VibeHarnessCommander(execution_mode="mock")
+    monkeypatch.setattr(cmd1.executor, "execute_test_suite", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom-wb")))
+    out1 = tmp_path / "out1.md"
+    with pytest.raises(RuntimeError, match="boom-wb"):
+        cmd1.run_full_pipeline(str(target), output_report_path=str(out1))
+    p1 = json.loads((tmp_path / "out1.md.partial.json").read_text(encoding="utf-8"))
+    assert p1["phase_reached"] == 3 and len(p1["whitebox_tests"]) >= 1
+
+    # 2. Phase 5 hardening 分類崩潰時保留 blackbox_tests 與 blackbox_results ／ Phase 5 hardening crash keeps both
+    cmd2 = VibeHarnessCommander(execution_mode="mock")
+    fake_bb = TestExecutionResult(test_id="BB-1", test_type="blackbox_security", status=TestStatus.FAILED,
+                                  is_security_exploit_confirmed=True)
+    orig_exec = cmd2.executor.execute_test_suite
+
+    def exec_side_effect(tests, **kw):
+        if kw.get("collect_coverage") is False:
+            return type("S", (), {"results": [fake_bb], "python_coverage_pct": None, "js_coverage_pct": None,
+                                  "node_runtime": None})()
+        return orig_exec(tests, **kw)
+
+    monkeypatch.setattr(cmd2.executor, "execute_test_suite", exec_side_effect)
+    monkeypatch.setattr(
+        cmd2, "hardening_classifier",
+        lambda: type("H", (), {"classify": lambda self, *a, **kw: (_ for _ in ()).throw(RuntimeError("boom-h"))})(),
+    )
+    out2 = tmp_path / "out2.md"
+    with pytest.raises(RuntimeError, match="boom-h"):
+        cmd2.run_full_pipeline(str(target), output_report_path=str(out2))
+    p2 = json.loads((tmp_path / "out2.md.partial.json").read_text(encoding="utf-8"))
+    assert p2["phase_reached"] == 5 and "blackbox_tests" in p2 and len(p2["blackbox_results"]) == 1

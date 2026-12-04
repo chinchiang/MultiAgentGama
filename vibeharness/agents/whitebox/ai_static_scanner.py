@@ -871,7 +871,7 @@ class AISecurityStaticScanner:
                 self._tick()
                 if isinstance(node, ast.Call):
                     findings.extend(self._call_rules(path, node, aliases, imports_ai))
-                elif imports_ai and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                elif imports_ai and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)):
                     findings.extend(self._taint_rule(path, node, aliases))
         except _ScanBudgetExceeded:
             # 縱深防禦：病態的檔案只略過其餘的規則，已找到的命中保留，並讓呼叫端揭露分析不完整
@@ -1246,18 +1246,21 @@ class AISecurityStaticScanner:
         Whether the call carries an output cap: a direct max_tokens-style kwarg, `**kwargs`, or a
         `config=` / `generation_config=` containing one (a dict or call literal; a non-literal name gets
         the benefit of the doubt)."""
+        def _non_null(expr: ast.expr) -> bool:
+            return not (isinstance(expr, ast.Constant) and expr.value is None)
+
         for k in node.keywords:
-            if k.arg is None or k.arg in _OUTPUT_CAP_KWARGS:
+            if k.arg is None or (k.arg in _OUTPUT_CAP_KWARGS and _non_null(k.value)):
                 return True
             if k.arg not in _CONFIG_CAP_KWARGS:
                 continue
             value = k.value
             if isinstance(value, ast.Dict):
-                if any(key is None or (isinstance(key, ast.Constant) and key.value in _OUTPUT_CAP_KWARGS)
-                       for key in value.keys):
+                if any(key is None or (isinstance(key, ast.Constant) and key.value in _OUTPUT_CAP_KWARGS and _non_null(val))
+                       for key, val in zip(value.keys, value.values, strict=True)):
                     return True
             elif isinstance(value, ast.Call):
-                if any(kw.arg is None or kw.arg in _OUTPUT_CAP_KWARGS for kw in value.keywords):
+                if any(kw.arg is None or (kw.arg in _OUTPUT_CAP_KWARGS and _non_null(kw.value)) for kw in value.keywords):
                     return True
             elif not isinstance(value, ast.Constant):
                 return True
@@ -1980,7 +1983,7 @@ class AISecurityStaticScanner:
         stack = list(ast.iter_child_nodes(scope))
         while stack:
             n = stack.pop()
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             nodes.append(n)
             stack.extend(ast.iter_child_nodes(n))

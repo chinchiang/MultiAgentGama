@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, List, Literal, Mapping, NoReturn, Optional, Sequence, Tuple
 
 from vibeharness.core.i18n import bi
-from vibeharness.core.jscoverage import read_untrusted_bytes
+from vibeharness.core.untrusted_io import read_untrusted_bytes
 
 DEFAULT_CONFIG_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "agents_config.yaml"
@@ -627,12 +627,12 @@ def freeze(value: Any) -> Any:
 def positive_int(value: Any, key: str) -> Optional[int]:
     """選用的正整數設定；None/0 表示「未設定」。
     An optional positive integer setting; None/0 mean "not set"."""
-    if value is None or value == 0:
+    if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ConfigError(bi(f"global.{key} 必須是非負整數，目前為 {value!r}",
                              f"global.{key} must be a non-negative integer, got {value!r}"))
-    return value
+    return None if value == 0 else value
 
 
 def number(value: Any, key: str, minimum: float, maximum: Optional[float] = None, integer: bool = False) -> None:
@@ -832,7 +832,7 @@ class Settings:
 
 
 def load_settings(path: str, *, origin: Origin, overrides: Optional[Overrides] = None,
-                  reference_path: str = DEFAULT_CONFIG_PATH) -> Settings:
+                  reference_path: str = DEFAULT_CONFIG_PATH, prepare_cache: bool = True) -> Settings:
     """載入並驗證設定檔，套用 CLI 覆寫值。錯誤一律是 ConfigError（CLI 以 exit 5 結束）。各鍵依過去啟動時的順序驗證
     （閘道，然後是沙盒、Node、突變測試與檔案上限），所以同一個檔案裡有多個錯誤時，最先回報的錯誤不變。
     `discovered` 的設定檔先與 `reference_path`（內建設定檔）比較，見 discovered_config_violations。
@@ -891,7 +891,9 @@ def load_settings(path: str, *, origin: Origin, overrides: Optional[Overrides] =
     if overrides.changed_since:
         scope = replace(scope, changed_since=overrides.changed_since)
     if overrides.cache_dir:
-        gateway = replace(gateway, cache_dir=prepare_cache_dir(overrides.cache_dir))
+        gateway = replace(gateway, cache_dir=os.path.abspath(overrides.cache_dir))
+    if prepare_cache and gateway.cache_dir:
+        gateway = replace(gateway, cache_dir=prepare_cache_dir(gateway.cache_dir))
     if overrides.cache_only:
         if not gateway.cache_dir:
             raise ConfigError(bi("--cache-only 需要回應快取：請指定 --cache-dir 或設定 global.cache_dir",
@@ -930,7 +932,9 @@ def _gateway_settings(g: Dict[str, Any], models: Dict[str, Any], agents: Dict[st
     # null means the same as unset, the default (consistent with timeout_seconds, max_retries); only an explicit 0 disables
     retries = g.get("retry_invalid_output")
     retry_invalid_output = DEFAULT_RETRY_INVALID_OUTPUT if retries is None else retries
-    cache_dir = prepare_cache_dir(str(g["cache_dir"])) if g.get("cache_dir") else None
+    # 先保留路徑字串，等套用 overrides.cache_dir 與位置檢查後再建立目錄（#297）
+    # Keep the normalized path first; create the directory only after overrides.cache_dir and location checks (#297)
+    cache_dir = os.path.abspath(str(g["cache_dir"])) if g.get("cache_dir") else None
     _validate_endpoints(models)
     timeout_seconds = _setting_or_default(g, "timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
     number(timeout_seconds, "global.timeout_seconds", minimum=1)

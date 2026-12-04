@@ -879,3 +879,34 @@ def test_js_ai_import_in_comment_is_ignored(tmp_path):
     result = AISecurityStaticScanner().scan([str(js)], [])
     assert result.ai_components == ()
     assert result.findings == ()
+
+
+def test_vh_ai_006_scans_lambda_and_class_bodies_and_vh_ai_005_rejects_none_cap(tmp_path):
+    """`VH-AI-006` 必須掃描 `lambda` 與 `class` 主體；`VH-AI-005` 不得把 `max_tokens=None` 當成有效上限（#289）。
+    `VH-AI-006` must scan `lambda` expressions and `class` bodies; `VH-AI-005` must not treat `max_tokens=None` as a
+    valid output cap (#289)."""
+    _, hits_lambda = _scan(
+        tmp_path,
+        "import openai\n\ndef run(client):\n"
+        "    ans = client.chat.completions.create(model='gpt-4o', messages=[], max_tokens=100)\n"
+        "    cb = lambda: eval(ans.choices[0].message.content)\n"
+        "    return cb\n",
+    )
+    assert "VH-AI-006" in [h.rule_id for h in hits_lambda]
+
+    _, hits_class = _scan(
+        tmp_path,
+        "import openai\n\nclass Bad:\n"
+        "    client = openai.OpenAI()\n"
+        "    ans = client.chat.completions.create(model='gpt-4o', messages=[], max_tokens=100)\n"
+        "    out = eval(ans.choices[0].message.content)\n",
+    )
+    assert "VH-AI-006" in [h.rule_id for h in hits_class]
+
+    _, hits_none_cap = _scan(
+        tmp_path,
+        "import openai\n\ndef run(client):\n"
+        "    client.chat.completions.create(model='gpt-4o', messages=[], max_tokens=None)\n"
+        "    client.responses.create(model='gpt-4o', input='hi', config={'max_output_tokens': None})\n",
+    )
+    assert [h.rule_id for h in hits_none_cap] == ["VH-AI-005", "VH-AI-005"]

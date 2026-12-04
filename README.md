@@ -122,7 +122,7 @@ flowchart TD
    - 審查者少於兩個不同的模型（依解析後的 `models.<alias>.model` 字串計算，兩個別名指向同一個模型只算一個；缺口訊息會把它們併在一起，例如 `claude/claude_alt`）時列為證據缺口（判定不會是 `READY_TO_SHIP`；同一模型的「共識」只是一致性，不是佐證；OWASP LLM07:2026）。驗證者從不評審自己模型回報的發現，所以單一模型家族時沒有任何驗證票，發現不經過濾，報告的共識率與已確認數都標示為 N/A（發現列為未經驗證的假設）。
    - **交叉驗證（Cross-Model Verification）**：不設單一仲裁模型。每筆發現由「沒有回報它」的其他模型各自獨立判定 confirm／reject／unsure；不論有幾個驗證者條目或別名指向同一個模型，它都只投一票，驗證者也不會以另一個別名評審自家模型的發現。其他模型也回報了同一缺陷（去重合併時記錄；合併採 complete-linkage，泛泛的發現無法把兩個不同缺陷串在一起）則算一票確認，但單靠佐證永遠不算驗證：驗證者沒有投下任何真正的 confirm／reject 時，發現仍是未經驗證的假設。審查模型 ≥ 2 但獨立驗證模型 < 2（同樣依解析後的模型計算），或有非模擬發現卻缺乏有效的跨模型裁決（例如全部投 unsure）時，也會列為證據缺口（`NO_CROSS_VERIFICATION`，不會得到 `READY_TO_SHIP`）。只有否決票超過「被分派評審它的驗證者加上已佐證它的模型」的半數，發現才列為爭議（不生成測試），所以一張否決配上一張 unsure 或一個失敗的驗證批次仍會保留去測試；其餘情況中確認票多於否決票即確認，其他都列為未決，保留交給測試決定。共識率依實際票數計算。
 3. **黑箱強制威脅建模先行（Threat-Modeling First）**：拒絕盲目暴力測試，先依據 STRIDE（S 仿冒、T 竄改、R 否認、I 資訊洩漏、D 拒絕服務、E 越權）與 OWASP API Security Top 10 建立攻擊矩陣，再針對性生成攻擊測試。威脅建模的輸入是 `--desc`（或預設描述）、階段 1 擷取的路由與符號，以及確定性規則偵測到的 `ai_components`，不依賴白箱結果。與白箱審查相同，目標符號會分批送審（以 token 預算切分），確保每個符號都進入威脅模型的視野；各批產出的威脅合併並去重編號。
-4. **以執行結果為準的品質閘門**：模型發現與威脅僅是假設；只有實際執行的測試或確定性規則能讓閘門失敗或封鎖。黑箱測試只有以 `AssertionError`、裸 `assert` 或 `pytest.fail` 失敗才算確認突破（JS/TS 的 `node:test` 模組為 `ERR_ASSERTION`／`AssertionError`／失敗的 `expect(`）；但被問到的驗證者過半數認為它要求的是目標沒有承諾的防禦時（但威脅的 STRIDE 分類是權限提升或資訊外洩，或 `owasp_mapping` 含 `injection`、`access control`、`authorization`、`BOLA`、`BFLA`、`BOPLA`（不分大小寫）時，不送去分類，直接維持資安突破（底線，#231）），它改記為強化建議，不算資安突破，判定結果仍至少是 `NEEDS_FIXES`（`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。無斷言的空測試、無效的模型輸出（非 JSON／缺欄位，或審查、驗證、威脅建模的批次或攻擊合成在閘道之外崩潰，皆記錄為 `invalid`）、未測試的威脅、以及「失敗但未分類為 exploit」的黑箱攻擊測試，都列為證據缺口。
+4. **以執行結果為準的品質閘門**：模型發現與威脅僅是假設；只有實際執行的測試或確定性規則能讓閘門失敗或封鎖。黑箱測試只有以 `AssertionError`、裸 `assert` 或 `pytest.fail` 失敗才算確認突破（JS/TS 的 `node:test` 模組為 `ERR_ASSERTION`／`AssertionError`／失敗的 `expect(`）；但被問到的驗證者（排除攻擊合成與威脅建模使用的模型，#284）過半數認為它要求的是目標沒有承諾的防禦時（但威脅的 STRIDE 分類是權限提升、資訊外洩或仿冒，或 `owasp_mapping` 含 `injection`、`sqli`、`access control`、`authorization`、`authentication`、`BOLA`、`BFLA`、`BOPLA`、`IDOR`、`SSRF`、`XSS`、`path traversal`、`deserialization`（不分大小寫）時，不送去分類，直接維持資安突破（底線，#231、#284）），它改記為強化建議，不算資安突破，判定結果仍至少是 `NEEDS_FIXES`（`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。無斷言的空測試、無效的模型輸出（非 JSON／缺欄位，或審查、驗證、威脅建模的批次或攻擊合成在閘道之外崩潰，皆記錄為 `invalid`）、未測試的威脅、以及「失敗但未分類為 exploit」的黑箱攻擊測試，都列為證據缺口。
 5. **確定性 AI 安全規則（不經模型）**：在任何模型看到程式碼之前，先以 AST／文字規則掃描目標，結果無法被提示注入說服：
 
    | 規則 | 偵測內容 | 嚴重度 | 對應 |
@@ -232,6 +232,7 @@ MultiAgentGama/
 │   │   ├── tally.py                 # 證據計數：一次執行裡決定判定結果的項目依種類只算一次，各分成全部、新的與已知問題；唯一呼叫基準比對的地方
 │   │   ├── threat_symbols.py        # 威脅文字指向哪些符號：攻擊腳本依據的程式碼與資安突破的 SARIF 位置共用的比對規則
 │   │   ├── transport.py             # 模型呼叫接縫 ModelTransport；預設的 LiteLLMTransport 是唯一 import litellm 的地方
+│   │   ├── untrusted_io.py          # 不受信任檔案的安全讀取原語（read_untrusted_bytes／read_untrusted_file／MAX_REPORT_BYTES）
 │   │   ├── verdict.py               # 四種判定結果與其結束碼（不匯入第三方套件）
 │   │   └── votes.py                 # 白箱驗證者與強化建議分類器共用的投票機制：索引解析、可用票、回答形狀、票的對應與呼叫宣告
 │   ├── agents/

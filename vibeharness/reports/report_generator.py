@@ -24,7 +24,8 @@ from vibeharness.core.models import (
 )
 from vibeharness.core.baseline import annotate_report_payload
 from vibeharness.core.identity import (
-    is_unknown_location, sarif_breach_fingerprint, sarif_finding_fingerprint, sarif_static_fingerprint,
+    fingerprint, is_unknown_location, sarif_breach_fingerprint, sarif_finding_fingerprint,
+    sarif_static_fingerprint, static_key,
 )
 from vibeharness.core.i18n import bi
 from vibeharness.core.sanitize import clean_model_text, markdown_safe
@@ -365,6 +366,17 @@ class ReportGenerator:
         if summary.ai_components:
             md.append(f"**{bi('偵測到的 AI/LLM 元件', 'AI/LLM components detected')}**: {self._code_span(', '.join(summary.ai_components))} — "
                       f"{bi('威脅建模已套用 OWASP Top 10 for LLM Applications 2026', 'OWASP Top 10 for LLM Applications 2026 applied to threat modeling')}  ")
+        if summary.actual_prompt_tokens > 0 or summary.actual_completion_tokens > 0:
+            reasoning_note = (
+                f", {bi('推理', 'reasoning')} {summary.actual_reasoning_tokens:,}"
+                if summary.actual_reasoning_tokens > 0 else ""
+            )
+            cost_note = f" · **${summary.actual_cost_usd:.4f} USD**" if summary.actual_cost_usd is not None else ""
+            md.append(
+                f"**{bi('實際模型用量', 'Actual model usage')}**: "
+                f"{bi('提示', 'prompt')} `{summary.actual_prompt_tokens:,}`, "
+                f"{bi('輸出', 'completion')} `{summary.actual_completion_tokens:,}`{reasoning_note}{cost_note}  "
+            )
         md.append("")
         md.extend(self._static_section(summary.static_findings))
 
@@ -593,9 +605,21 @@ class ReportGenerator:
         rule_index: Dict[str, int] = {}
         results: List[Dict[str, object]] = []
 
-        def add_rule(rule_id: str, short: str, full: str, level: str, help_md: Optional[str] = None) -> int:
+        _SECURITY_SEVERITY = {
+            FindingSeverity.CRITICAL: "9.0",
+            FindingSeverity.HIGH: "7.5",
+            FindingSeverity.MEDIUM: "5.0",
+            FindingSeverity.LOW: "3.0",
+            FindingSeverity.INFO: "1.0",
+        }
+
+        def add_rule(rule_id: str, short: str, full: str, level: str, help_md: Optional[str] = None,
+                     tags: Optional[List[str]] = None, security_severity: Optional[str] = None) -> int:
             if rule_id not in rule_index:
                 rule_index[rule_id] = len(rules)
+                rule_props: Dict[str, object] = {"tags": ["security", *(tags or [])]}
+                if security_severity is not None:
+                    rule_props["security-severity"] = security_severity
                 rules.append({
                     "id": rule_id,
                     "name": rule_id,
@@ -605,6 +629,7 @@ class ReportGenerator:
                     # Code Scanning 會在警示頁面顯示 `help`；沒有它警示就沒有任何指引
                     # Code Scanning shows `help` on the alert page; without it the alert has no guidance
                     "help": {"text": re.sub(r"[*`]", "", help_md or full), "markdown": help_md or full},
+                    "properties": rule_props,
                 })
             return rule_index[rule_id]
 
@@ -613,21 +638,25 @@ class ReportGenerator:
         for sf in summary.static_findings:
             rule_id = SARIF_RULE_STATIC_PREFIX + sf.rule_id
             mappings = " · ".join(t for t in (sf.owasp_mapping, sf.atlas_mapping, sf.cwe) if t)
+            tags = [t for t in (sf.owasp_mapping, sf.atlas_mapping, sf.cwe) if t]
             idx = add_rule(
                 rule_id, sf.title, sf.remediation, self._sarif_level(sf.severity),
                 help_md=f"**{sf.title}**\n\n{sf.remediation}" + (f"\n\n{bi('對應', 'Mappings')}: {mappings}" if mappings else "")
                         + "\n\n" + bi("確定性規則（不涉及模型）：命中來自程式碼本身，不是模型的意見。",
                                         "Deterministic rule (no model involved): the hit is in the code itself, not a model's opinion."),
+                tags=tags,
+                security_severity=_SECURITY_SEVERITY.get(sf.severity, "5.0"),
             )
-            tags = [t for t in (sf.owasp_mapping, sf.atlas_mapping, sf.cwe) if t]
-            rules[idx].setdefault("properties", {"tags": ["security", *tags]})
             uri = self._sarif_uri(sf.file_path, root)
             static_result: Dict[str, object] = {
                 "ruleId": rule_id,
                 "ruleIndex": idx,
                 "level": self._sarif_level(sf.severity),
                 "message": {"text": f"{sf.title}: {clean_model_text(sf.evidence)}" if sf.evidence else sf.title},
-                "partialFingerprints": {"vibeharness/v1": sarif_static_fingerprint(sf, uri)},
+                "partialFingerprints": {
+                    "vibeharness/v1": sarif_static_fingerprint(sf, uri),
+                    "vibeharness/v2": static_key(sf, target_path),
+                },
                 "properties": {"severity": sf.severity.value, "owasp": sf.owasp_mapping or "",
                                "atlas": sf.atlas_mapping or "", "cwe": sf.cwe or "", "deterministic": True},
             }
@@ -647,6 +676,8 @@ class ReportGenerator:
                        "It is a hypothesis until a test exposes it: check the generated test and its outcome in the "
                        "Markdown / JSON report (`properties.findingId` names the finding), then fix the root cause the "
                        "message describes."),
+            tags=["whitebox"],
+            security_severity="6.0",
         )
         # 1. 已確認的白箱發現（檔案位置由 line_number 或符號表解析）
         # 1. Confirmed white-box findings (file locations resolved from line_number or the symbol table)
@@ -711,26 +742,34 @@ class ReportGenerator:
             if threat.is_simulated if threat else threat_model.is_simulated:
                 omitted[kind] += 1
                 continue
-            idx = add_rule(rule.rule_id, rule.short, rule.full, rule.level, help_md=rule.help_md)
+            idx = add_rule(
+                rule.rule_id, rule.short, rule.full, rule.level, help_md=rule.help_md,
+                tags=["blackbox", kind.value],
+                security_severity="9.0" if rule.level == "error" else "5.0",
+            )
             derived = f" ({bi('衍生自', 'derived from')} {r.source_ref}{': ' + threat.title if threat else ''})" if r.source_ref else ""
             text = (f"{rule.label} {r.test_id}{derived}: "
                     f"{r.failure_reason or bi('攻擊測試成功', 'the attack test succeeded')}")
+            target = target_symbol(symbols or [], threat) if threat else None
+            uri = self._sarif_uri(target.file_path, root) if target else None
+            v1_fp = sarif_breach_fingerprint(r, threat)
             entry: Dict[str, object] = {
                 "ruleId": rule.rule_id,
                 "ruleIndex": idx,
                 "level": rule.level,
                 "message": {"text": clean_model_text(text)},
-                "partialFingerprints": {"vibeharness/v1": sarif_breach_fingerprint(r, threat)},
+                "partialFingerprints": {
+                    "vibeharness/v1": v1_fp,
+                    "vibeharness/v2": fingerprint(v1_fp, r.test_id, uri or ""),
+                },
                 "properties": {"testId": r.test_id, "threatId": r.source_ref or "", **rule.properties,
                                "simulated": False},
             }
-            target = target_symbol(symbols or [], threat) if threat else None
-            if target:
-                uri = self._sarif_uri(target.file_path, root)
-                if uri:
-                    entry["locations"] = [self._location(uri, max(1, target.line_start))]
+            if target and uri:
+                entry["locations"] = [self._location(uri, max(1, target.line_start))]
             results.append(entry)
 
+        root_uri = pathlib.Path(root).resolve().as_uri().rstrip("/") + "/"
         payload = {
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             "version": "2.1.0",
@@ -743,6 +782,15 @@ class ReportGenerator:
                         "rules": rules,
                     }
                 },
+                "originalUriBaseIds": {"%SRCROOT%": {"uri": root_uri}},
+                "invocations": [{
+                    "executionSuccessful": summary.overall_status != "ERROR",
+                    "properties": {
+                        "overall_status": summary.overall_status,
+                        **({"generated_at": summary.run.generated_at,
+                            "execution_mode": summary.run.execution_mode} if summary.run else {}),
+                    },
+                }],
                 "results": results,
                 "properties": {
                     "overall_status": summary.overall_status,

@@ -464,3 +464,22 @@ def test_action_error_paths_always_write_outputs_and_summary_and_guard_sarif_upl
             doc = f.read()
         assert "steps.audit.outputs.sarif != ''" in doc, doc_name
         assert "${{ steps.audit.outputs.sarif }}" in doc, doc_name
+
+
+def test_action_owned_flags_blocks_every_flag_emitted_by_action_yml():
+    """`action.yml` 每個有專屬 input 的 CLI 旗標都必須在 `ACTION_OWNED_FLAGS` 裡被 `extra-args` 拒絕（#292）。
+    Every CLI flag emitted from a dedicated input in `action.yml` must be refused in `extra-args` via
+    `ACTION_OWNED_FLAGS` (#292)."""
+    for extra in (["--mode", "mock"], ["--target", "."], ["--max-model-calls", "1"], ["--max-files", "5"],
+                  ["--changed-since", "HEAD"], ["--baseline", "b.json"], ["--mutation"], ["--no-mutation"]):
+        _, errors = action_runner.check_extra_args(extra)
+        assert errors, f"expected {extra} to be refused by ACTION_OWNED_FLAGS"
+
+    import re as _re
+    audit_run = _step("audit")["run"]
+    emitted = set(_re.findall(r"(?:args=\(|args\+=\()(--[a-z0-9-]+)", audit_run))
+    assert emitted
+    for flag in sorted(emitted):
+        probe = [flag] if flag in ("--mutation", "--no-mutation") else [flag, "x"]
+        _, errors = action_runner.check_extra_args(probe)
+        assert errors, f"action.yml flag {flag} is not refused by ACTION_OWNED_FLAGS"

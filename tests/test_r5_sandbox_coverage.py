@@ -404,3 +404,27 @@ def test_real_docker_cli_keeps_working_under_the_cap(tmp_path):
     run = DockerSandbox(timeout_seconds=120).execute_pytest_files(
         {"test_vh_000.py": "def test_ok():\n    print('hello')\n    assert True\n"}, working_dir=str(target))
     assert run.exit_code == 0 and run.junit_xml and "test_ok" in run.junit_xml and OUTPUT_CAP_NOTE not in run.stderr, run.stdout + run.stderr
+
+
+def test_settings_does_not_import_jscoverage_and_untrusted_io_is_reexported():
+    """`settings.py` 不得反向匯入 `jscoverage`，安全讀取原語應獨立於 `untrusted_io` 並由 `jscoverage` 轉匯出（#299）。
+    `settings.py` must not depend on `jscoverage`; untrusted-file read primitives live in `untrusted_io` and are
+    re-exported by `jscoverage` (#299)."""
+    import ast
+    from pathlib import Path
+    from vibeharness.core import jscoverage, untrusted_io
+
+    assert jscoverage.read_untrusted_bytes is untrusted_io.read_untrusted_bytes
+    assert jscoverage.read_untrusted_file is untrusted_io.read_untrusted_file
+    assert jscoverage.MAX_REPORT_BYTES == untrusted_io.MAX_REPORT_BYTES
+
+    settings_src = Path("vibeharness/core/settings.py").read_text(encoding="utf-8")
+    tree = ast.parse(settings_src)
+    imported_modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imported_modules.add(node.module)
+        elif isinstance(node, ast.Import):
+            imported_modules.update(alias.name for alias in node.names)
+    assert "vibeharness.core.jscoverage" not in imported_modules
+    assert "vibeharness.core.untrusted_io" in imported_modules

@@ -248,6 +248,12 @@ class AgentCallRecord(BaseModel):
     # 這次呼叫的種類（代理宣告的）；直接呼叫 generate 而沒有給 kind 時為 None
     # This call's kind (as the agent declared it); None when generate is called directly without one
     kind: Optional[CallKind] = None
+    # 供應商實際回報的 token 與花費（快取命中或未回報時為 None，#294）
+    # Actual token usage and cost reported by the provider (None on cache hits or when omitted, #294)
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    reasoning_tokens: Optional[int] = None
+    cost_usd: Optional[float] = None
 
 
 class CappedHits(NamedTuple):
@@ -392,6 +398,12 @@ class VibeHarnessSummary(BaseModel):
     # in the verdict (the new_ counts leave them out)
     baseline_path: Optional[str] = None
     baseline_suppressed: List["BaselineSuppressedItem"] = Field(default_factory=list)
+    # 實際模型呼叫消耗的 token 與花費（不含快取命中；#294）
+    # Actual tokens and USD spend across live provider calls (excluding cache hits; #294)
+    actual_prompt_tokens: int = 0
+    actual_completion_tokens: int = 0
+    actual_reasoning_tokens: int = 0
+    actual_cost_usd: Optional[float] = None
 
 
 class KnownProblemKind(str, Enum):

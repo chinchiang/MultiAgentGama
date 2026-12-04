@@ -58,23 +58,28 @@ class ResponseCache:
 
     @staticmethod
     def key(model_alias: str, model_info: Mapping[str, Any], temperature: float, max_output_tokens: int,
-            system_prompt: str, user_prompt: str) -> str:
+            system_prompt: str, user_prompt: str, json_output: bool = True) -> str:
         """一個請求的快取鍵：把模型別名、模型設定（模型、fallback 模型、額外參數、端點身分）、溫度、閘道決定的
-        輸出 token 上限，以及兩段提示接在一起，整串算一次 sha256。
+        輸出 token 上限、是否要求 JSON 輸出（#297），以及兩段提示接在一起，整串算一次 sha256。
         The cache key of a request: the sha256 of the model alias, the model settings (model, fallback model, extra
-        parameters, endpoint identity), the temperature, the output-token limit the gateway resolves, and both
-        prompts."""
+        parameters, endpoint identity), the temperature, the output-token limit the gateway resolves, whether JSON
+        output is requested (#297), and both prompts."""
         # 端點身分（api_base、AWS 區域／設定檔、金鑰環境變數）也在鍵內：同一個模型字串
         # 指向另一個端點或帳號時，不得取用前一個端點的回答
         # The endpoint identity (api_base, AWS region / profile, key env var) is part of the key: the same
         # model string pointed at another endpoint or account must not be served the previous endpoint's answer
         endpoint = json.dumps({k: model_info.get(k) for k in _ENDPOINT_IDENTITY_KEYS}, sort_keys=True, default=str)
-        parts = "\x00".join([
-            model_alias, str(model_info.get("model")), str(model_info.get("fallback_model")), str(temperature),
-            str(max_output_tokens),
+        items = [
+            model_alias, str(model_info.get("model")), str(model_info.get("fallback_model")),
+            repr(float(temperature)), str(max_output_tokens),
             json.dumps(model_info.get("extra_params") or {}, sort_keys=True, default=str), endpoint,
             system_prompt, user_prompt,
-        ])
+        ]
+        # 預設 json_output=True 維持既有快取鍵不變；純文字呼叫（json_output=False）另加區隔避免碰撞（#297）
+        # Default json_output=True keeps existing cache keys intact; plain-text calls add a tag to avoid collisions (#297)
+        if not json_output:
+            items.append("json_output=False")
+        parts = "\x00".join(items)
         return hashlib.sha256(parts.encode("utf-8")).hexdigest()
 
     def lookup(self, cache_key: str) -> Optional[Dict[str, Any]]:
@@ -260,6 +265,7 @@ class LLMGateway:
         self.max_concurrent_calls = self.settings.max_concurrent_calls
         self.live_calls_attempted = 0
         self._budget_lock = threading.Lock()
+        self._log_lock = threading.Lock()
         self.retry_invalid_output = self.settings.retry_invalid_output
         # 以模型 + 提示為鍵、存放可用線上回答的磁碟快取：以相同設定重新執行相同目標
         # 不需任何花費，且得到相同的回答。None 表示停用。
@@ -396,7 +402,7 @@ class LLMGateway:
         attempt = 0
         if fallback_reason is None:
             cache_key = self.cache.key(model_alias, model_info, temperature, self._max_output_tokens(model_info),
-                                       system_prompt, user_prompt)
+                                       system_prompt, user_prompt, json_output=json_output)
             cached = self.cache.lookup(cache_key)
             if cached is None and self.cache_only:
                 # 不呼叫網路、不扣預算；之後與預算用盡相同：live 拋出 LLMGatewayError，hybrid 改用模擬
@@ -422,6 +428,9 @@ class LLMGateway:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt_text}
                 ]
+                prompt_tokens: Optional[int] = None
+                completion_tokens: Optional[int] = None
+                reasoning_tokens: Optional[int] = None
                 try:
                     if cached is not None and attempt == 0:
                         raw_text, model_name = cached["raw_text"], str(cached.get("model") or model_name)
@@ -429,8 +438,10 @@ class LLMGateway:
                         logger.info(bi(f"[{agent_id}] 回答取自回應快取（{model_name}）",
                                        f"[{agent_id}] answer served from the response cache ({model_name})"))
                     else:
-                        raw_text, model_name, finish_reason = self._complete(agent_id, model_alias, model_info, primary_model,
-                                                                             messages, temperature, kind)
+                        (raw_text, model_name, finish_reason,
+                         prompt_tokens, completion_tokens, reasoning_tokens) = self._complete(
+                            agent_id, model_alias, model_info, primary_model, messages, temperature, kind
+                        )
                 except Exception as e:
                     fallback_reason = f"{bi('線上呼叫失敗', 'live invocation failed')}: {self._safe_reason(str(e))}"
                     if self.execution_mode == "live":
@@ -449,17 +460,22 @@ class LLMGateway:
                     logger.error(bi(f"JSON 解析錯誤：無法擷取有效的 JSON。原始內容：{shown}",
                                     f"JSON parsing error: could not extract valid JSON. Raw content: {shown}"))
                 problem = check_output(result, schema) if json_output else None
+                call_cost = self._call_cost_usd(model_info, prompt_tokens, completion_tokens)
                 if problem is None and result is not None:
                     from_cache = cached is not None and attempt == 0
                     if not from_cache:
                         reask_key = None if attempt == 0 else self.cache.key(
                             model_alias, model_info, temperature, self._max_output_tokens(model_info),
-                            system_prompt, prompt_text)
+                            system_prompt, prompt_text, json_output=json_output)
                         self.cache.store(cache_key, agent_id=agent_id, model=model_name,
                                          raw_text=raw_text, finish_reason=finish_reason,
                                          prompt_sha256=prompt_hash, reask_key=reask_key)
                     self._record(agent_id, model_alias, model_name, "live", prompt_sha256=prompt_hash,
-                                 cached=from_cache, attempt=attempt, kind=kind)
+                                 cached=from_cache, attempt=attempt, kind=kind,
+                                 prompt_tokens=None if from_cache else prompt_tokens,
+                                 completion_tokens=None if from_cache else completion_tokens,
+                                 reasoning_tokens=None if from_cache else reasoning_tokens,
+                                 cost_usd=None if from_cache else call_cost)
                     if not json_output:
                         return ModelAnswer(mode="live", model=model_name, text=raw_text, cached=from_cache)
                     return ModelAnswer(mode="live", model=model_name, data=result, cached=from_cache)
@@ -485,17 +501,26 @@ class LLMGateway:
                 booked = mark_cached(reason) if cached is not None and attempt == 0 else reason
                 # --cache-only 絕不重新詢問：重新詢問是網路呼叫
                 # --cache-only never re-asks: a re-ask is a network call
-                if (not self.cache_only and json_output and attempt < self.retry_invalid_output
-                        and self._reserve_live_call()):
-                    self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
-                                 attempt=attempt, kind=kind)
-                    attempt += 1
-                    logger.warning(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出（{booked}）；重新詢問（{attempt}/{self.retry_invalid_output}）",
-                                      f"[{agent_id}] {model_name} returned unusable output ({booked}); re-asking ({attempt}/{self.retry_invalid_output})"))
-                    # 提示維持英文：只有原因的英文部分會送達模型
-                    # The prompt stays English: only the English half of the reason reaches the model
-                    prompt_text = user_prompt + _RETRY_SUFFIX.format(reason=en_only(reason))
-                    continue
+                if not self.cache_only and json_output and attempt < self.retry_invalid_output:
+                    if self._reserve_live_call():
+                        self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
+                                     attempt=attempt, kind=kind)
+                        attempt += 1
+                        logger.warning(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出（{booked}）；重新詢問（{attempt}/{self.retry_invalid_output}）",
+                                          f"[{agent_id}] {model_name} returned unusable output ({booked}); re-asking ({attempt}/{self.retry_invalid_output})"))
+                        # 提示維持英文：只有原因的英文部分會送達模型
+                        # The prompt stays English: only the English half of the reason reaches the model
+                        prompt_text = user_prompt + _RETRY_SUFFIX.format(reason=en_only(reason))
+                        continue
+                    logger.error(bi(f"[{agent_id}] {model_name} 重新詢問時呼叫預算已用盡（先前的失敗：{booked}）",
+                                    f"[{agent_id}] {model_name} exhausted call budget before re-ask (prior failure: {booked})"))
+                    self._record(agent_id, model_alias, model_name, "invalid", BUDGET_EXHAUSTED_REASON,
+                                 prompt_sha256=prompt_hash, attempt=attempt, kind=kind)
+                    if self.execution_mode == "live":
+                        raise LLMGatewayError(
+                            f"[{agent_id}] {bi(f'無法以 {model_name} 執行線上模式', f'cannot run live with {model_name}')}: {BUDGET_EXHAUSTED_REASON}"
+                        )
+                    return ModelAnswer(mode="invalid", model=model_name, reason=BUDGET_EXHAUSTED_REASON)
                 logger.error(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出：{booked}",
                                 f"[{agent_id}] {model_name} returned unusable output: {booked}"))
                 self._record(agent_id, model_alias, model_name, "invalid", booked, prompt_sha256=prompt_hash,
@@ -580,7 +605,8 @@ class LLMGateway:
                 reply = self.transport.complete(ModelRequest(
                     agent_id=agent_id, model_alias=model_alias, model=candidate, messages=messages, params=dict(kwargs),
                     kind=kind))
-                return reply.text, candidate, reply.finish_reason
+                return (reply.text, candidate, reply.finish_reason,
+                        reply.prompt_tokens, reply.completion_tokens, reply.reasoning_tokens)
             except Exception as e:
                 last_error = e
                 logger.warning(bi(f"模型 {candidate} 失敗：{self._safe_reason(str(e))}",
@@ -617,16 +643,39 @@ class LLMGateway:
         model_name = model_info.get("model") or f"(no model configured for alias '{model_alias}')"
         self._record(agent_id, model_alias, model_name, "invalid", f"{REASON_CALL_CRASHED}: {reason}", kind=kind)
 
+    @staticmethod
+    def _call_cost_usd(model_info: Mapping[str, Any], prompt_tokens: Optional[int],
+                       completion_tokens: Optional[int]) -> Optional[float]:
+        """依模型單價與實際 token 計算單次呼叫花費（美元）；缺少單價或 token 資訊時為 None（#294）。
+        Computes one call's USD cost from model pricing and actual tokens; None when pricing or usage is absent (#294)."""
+        in_price = model_info.get("price_per_million_input")
+        out_price = model_info.get("price_per_million_output")
+        if in_price is None or out_price is None or prompt_tokens is None or completion_tokens is None:
+            return None
+        return round((prompt_tokens * float(in_price) + completion_tokens * float(out_price)) / 1_000_000, 6)
+
+    def snapshot_call_log(self) -> List[AgentCallRecord]:
+        """在鎖內複製一份目前的呼叫紀錄，供多執行緒環境安全讀取（#297）。
+        Returns a thread-safe shallow copy of the current call log under `_log_lock` (#297)."""
+        with self._log_lock:
+            return list(self.call_log)
+
     def _record(
         self, agent_id: str, model_alias: str, model_name: str, mode: str,
         reason: Optional[str] = None, prompt_sha256: Optional[str] = None, cached: bool = False, attempt: int = 0,
-        kind: Optional[CallKind] = None,
+        kind: Optional[CallKind] = None, prompt_tokens: Optional[int] = None,
+        completion_tokens: Optional[int] = None, reasoning_tokens: Optional[int] = None,
+        cost_usd: Optional[float] = None,
     ):
-        self.call_log.append(AgentCallRecord(
+        record = AgentCallRecord(
             agent_id=agent_id, model_alias=model_alias, model_name=model_name, mode=mode,
             reason=self._safe_reason(reason) if reason is not None else None,
-            prompt_sha256=prompt_sha256, cached=cached, attempt=attempt, kind=kind
-        ))
+            prompt_sha256=prompt_sha256, cached=cached, attempt=attempt, kind=kind,
+            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+            reasoning_tokens=reasoning_tokens, cost_usd=cost_usd,
+        )
+        with self._log_lock:
+            self.call_log.append(record)
 
     @property
     def cached_calls(self) -> List[AgentCallRecord]:

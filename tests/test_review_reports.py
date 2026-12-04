@@ -326,3 +326,44 @@ def test_the_poc_test_function_line_stays_one_comment_line():
     assert "test_a[x" in line and "os.system" in line
     assert not any(ln.startswith("import os") for ln in poc.splitlines())
     assert "\x1b" not in poc
+
+
+def test_sarif_includes_uri_base_ids_invocations_security_severity_and_v2_fingerprints(tmp_path):
+    """SARIF 2.1.0 必須包含 `originalUriBaseIds`、`invocations`、核心規則的 `security-severity`／`tags`，
+    以及不隨行號或威脅碰撞的 `vibeharness/v2` 指紋（#293）。
+    SARIF 2.1.0 must include `originalUriBaseIds`, `invocations`, `security-severity` / `tags` on core rules, and
+    line-independent / collision-free `vibeharness/v2` fingerprints (#293)."""
+    from vibeharness.core.models import (
+        FindingSeverity, StaticFinding, STRIDECategory, TestExecutionResult, TestStatus, ThreatItem, ThreatModelReport,
+    )
+    from vibeharness.reports.report_generator import ReportGenerator
+
+    app = tmp_path / "app.py"
+    app.write_text("x = 1\n", encoding="utf-8")
+    hit = StaticFinding(rule_id="VH-AI-001", title="t", severity=FindingSeverity.HIGH, file_path=str(app),
+                        line_number=1, evidence="e", remediation="r", cwe="CWE-494")
+    threat = ThreatItem(threat_id="THREAT-01", stride_category=STRIDECategory.SPOOFING, title="Auth bypass",
+                        description="d", asset_at_risk="a", attack_vector="login", trust_boundary_crossed="b",
+                        severity=FindingSeverity.HIGH, attack_scenario="s", test_verification_goal="g")
+    bb1 = TestExecutionResult(test_id="BB-1", test_type="blackbox_security", status=TestStatus.FAILED,
+                              is_security_exploit_confirmed=True, source_ref="THREAT-01")
+    bb2 = TestExecutionResult(test_id="BB-2", test_type="blackbox_security", status=TestStatus.FAILED,
+                              is_security_exploit_confirmed=True, source_ref="THREAT-01")
+    sarif = json.loads(ReportGenerator().generate_sarif_report(
+        summary=_summary(static_findings=[hit]),
+        debate_result=MultiModelDebateResult(consensus_summary="c", arbitration_applied=True),
+        threat_model=ThreatModelReport(system_description="s", threats=[threat]),
+        whitebox_results=[],
+        blackbox_results=[bb1, bb2],
+        target_path=str(tmp_path),
+    ))
+    run = sarif["runs"][0]
+    assert "%SRCROOT%" in run["originalUriBaseIds"]
+    assert run["invocations"][0]["executionSuccessful"] is True
+    for rule in run["tool"]["driver"]["rules"]:
+        assert "security" in rule["properties"]["tags"]
+        assert "security-severity" in rule["properties"]
+    breach_fps = [r["partialFingerprints"]["vibeharness/v2"] for r in run["results"] if r["ruleId"] == "vibeharness/blackbox-breach"]
+    assert len(set(breach_fps)) == 2
+    static_res = next(r for r in run["results"] if r["ruleId"].endswith("VH-AI-001"))
+    assert "vibeharness/v2" in static_res["partialFingerprints"]
