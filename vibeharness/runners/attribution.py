@@ -176,13 +176,18 @@ def parse_junit(junit_xml: Optional[str], language: str = "python", module: Opti
 
     parents = {child: parent for parent in root.iter() for child in parent}
     for tc in root.iter("testcase"):
-        match = re.search(r"test_vh_\d+", tc.get("classname") or "") or re.search(r"test_vh_\d+", tc.get("name") or "")
-        node = tc
-        while match is None and node in parents:
-            node = parents[node]
-            if node.tag == "testsuite":
-                match = re.search(r"test_vh_\d+", node.get("name") or "")
-        group = match.group(0) if match else module
+        if module is not None:
+            # 逐模組執行時呼叫端已知權威模組名稱（如 JS/TS 單模組執行），不得被 test() 描述中的 test_vh_\d+ 蓋掉（#343）
+            # When running a single module, the caller's module name is authoritative and must not be overridden by test() text (#343)
+            group: Optional[str] = module
+        else:
+            match = re.search(r"test_vh_\d+", tc.get("classname") or "") or re.search(r"test_vh_\d+", tc.get("name") or "")
+            node = tc
+            while match is None and node in parents:
+                node = parents[node]
+                if node.tag == "testsuite":
+                    match = re.search(r"test_vh_\d+", node.get("name") or "")
+            group = match.group(0) if match else None
         if not group:
             continue
         is_file_case = language != "python" and bool(_JS_FILE_CASE_RE.fullmatch(os.path.basename(tc.get("name") or "")))

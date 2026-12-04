@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Round 3 P3 polish (`llm_gateway.py`, `report_generator.py`, `attribution.py`, `mutation.py`, `sandbox.py`, `i18n.py`): sanitized raw model text logged on JSON parse failure via `_safe_reason`; percent-encoded relative SARIF URIs and clamped static-finding `startLine` to `>= 1`; kept the authoritative `module` parameter in `parse_junit` during per-module runs; mapped `realpath(work_dir)` in `mutation.py` path rewriting; added `DYLD_*`, `LD_AUDIT`, and `PYTHONPATH` to `_CUSTOM_ENV_DENY_RE`; switched `i18n` `_ZH_TO_EN` cache eviction from full `.clear()` to FIFO single-entry eviction (#343).
+
 ## [0.16.0] - 2026-12-04
 
 ### Added

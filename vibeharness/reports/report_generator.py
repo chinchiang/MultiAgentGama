@@ -675,7 +675,7 @@ class ReportGenerator:
                                "atlas": sf.atlas_mapping or "", "cwe": sf.cwe or "", "deterministic": True},
             }
             if uri:
-                static_result["locations"] = [self._location(uri, sf.line_number)]
+                static_result["locations"] = [self._location(uri, max(1, sf.line_number))]
             results.append(static_result)
 
         add_rule(
@@ -925,13 +925,13 @@ class ReportGenerator:
                 # 在 %SRCROOT% 之外：絕不輸出 `..` 片段，改用絕對 file:// URI
                 # Outside %SRCROOT%: never emit `..` segments, use an absolute file:// URI instead
                 return pathlib.Path(path).resolve().as_uri()
-            return rel
+            return urllib.parse.quote(rel, safe="/-._~")
         # 模型回報的相對路徑：`..` 片段絕不能跳出 %SRCROOT%，跳出就省略位置
         # A model-reported relative path: `..` segments must never escape %SRCROOT%; if they do, the location is omitted
         norm = posixpath.normpath(path.replace("\\", "/"))
         if norm in (".", "..") or norm.startswith("../") or norm.startswith("/"):
             return None
-        return norm
+        return urllib.parse.quote(norm, safe="/-._~")
 
     @staticmethod
     def _sarif_uri_windows(path: str, target_path: str) -> Optional[str]:
@@ -945,7 +945,7 @@ class ReportGenerator:
             norm = ntpath.normpath(path).replace("\\", "/")
             if norm in (".", "..") or norm.startswith(("../", "/")):
                 return None
-            return norm
+            return urllib.parse.quote(norm, safe="/-._~")
         absolute = "file:///" + urllib.parse.quote(ntpath.normpath(path).replace("\\", "/"), safe="/:")
         base = target_path or ""
         if not _WINDOWS_DRIVE_RE.match(base) or path[0].lower() != base[0].lower():
@@ -956,7 +956,7 @@ class ReportGenerator:
             return absolute
         if rel == ".." or rel.startswith("../"):
             return absolute
-        return rel
+        return urllib.parse.quote(rel, safe="/-._~")
 
     @staticmethod
     def _resolve_line(finding: ReviewFinding, symbols: Optional[List[CodeSymbol]]) -> int:

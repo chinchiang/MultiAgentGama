@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修正
+
+- 第三輪 P3 細節修正（`llm_gateway.py`、`report_generator.py`、`attribution.py`、`mutation.py`、`sandbox.py`、`i18n.py`）：JSON 解析失敗日誌經 `_safe_reason` 消毒；SARIF 相對 URI 進行百分比編碼並保護靜態命中 `startLine >= 1`；`parse_junit` 在逐模組執行時保留權威 `module` 名稱；`mutation.py` 同時改寫 `realpath(work_dir)`；`_CUSTOM_ENV_DENY_RE` 增列 `DYLD_*`、`LD_AUDIT`、`PYTHONPATH`；`i18n` 的 `_ZH_TO_EN` 快取改為 FIFO 單筆淘汰而非整表清空（#343）。
+
 ## [0.16.0] - 2026-12-04
 
 ### 新增
