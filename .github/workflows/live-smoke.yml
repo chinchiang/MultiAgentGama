@@ -76,7 +76,7 @@ jobs:
           set +e
           python main.py --target "$VH_TARGET" --mode "$VH_MODE" \
             --max-model-calls "$VH_MAX_CALLS" --max-files 10 \
-            --output live-report.md --sarif live-report.sarif --cache-dir .vibeharness-cache
+            --output live-report.md --sarif live-report.sarif --cache-dir "$RUNNER_TEMP/vibeharness-cache"
           rc=$?
           set -e
           echo "exit code: $rc"
@@ -92,7 +92,7 @@ jobs:
           # they are simulated and the JSON is still written, instead of aborting with exit 4 in live mode
           python main.py --target "$VH_TARGET" --mode hybrid --cache-only \
             --max-files 10 --format json --output live-report.json \
-            --cache-dir .vibeharness-cache || true
+            --cache-dir "$RUNNER_TEMP/vibeharness-cache" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

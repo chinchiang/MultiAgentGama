@@ -1013,3 +1013,70 @@ def test_r3_p2_git_verdict_dedupe_report_and_hardening(tmp_path):
         whitebox_results=[], blackbox_results=[bb_res], blackbox_tests=[bb_test], target_path=str(tmp_path),
     )
     assert f"<summary><code>BB-T1</code> — {OUTCOME_HARDENING}</summary>" in md
+def test_codecheck_rejects_importlib_bypasses():
+    """codecheck 必須擋下裸名／別名 importlib 呼叫、非字面關鍵字引數、當值傳遞，以及 import_module 載入能力／拒絕模組（#338）。
+    codecheck must refuse bare / aliased importlib calls, non-literal kwargs, passing import_module as a value,
+    and import_module loading refused / capability modules (#338)."""
+    bad_snippets = [
+        'from importlib import import_module\ndef test_x():\n    import_module("p" + "ip")\n    assert True\n',
+        'from importlib import import_module as im\ndef test_x():\n    im("p" + "ip")\n    assert True\n',
+        'from importlib.util import spec_from_file_location\ndef test_x():\n    dyn = "x"\n    spec_from_file_location(dyn, "x.py")\n    assert True\n',
+        'import importlib\ndef test_x():\n    importlib.import_module("subprocess").run(["id"])\n    assert True\n',
+        'import importlib\ndef test_x():\n    importlib.import_module("os")\n    assert True\n',
+        'import importlib\ndef test_x():\n    dyn = "os"\n    importlib.import_module(".", package=dyn)\n    assert True\n',
+        'import importlib\ndef test_x():\n    importlib.import_module(".path", package="os")\n    assert True\n',
+        'from importlib import import_module\ndef test_x():\n    f = import_module\n    f("my_target")\n    assert True\n',
+    ]
+    for code in bad_snippets:
+        ok, reason = check_test_code(code)
+        assert not ok, f"codecheck unexpectedly allowed: {code!r}"
+        assert reason
+    ok_good, reason_good = check_test_code(
+        'import importlib\ndef test_ok():\n    mod = importlib.import_module("my_target_module")\n    assert mod is not None\n'
+    )
+    assert ok_good and reason_good is None
+
+
+def test_js_vh_ai_006_template_literals_derived_taint_and_member_sinks(tmp_path):
+    """JS/TS VH-AI-006 必須偵測樣板字串插值、衍生變數傳遞與 child_process/cp/vm/db.execute 成員匯點，且不誤報參數化查詢與 RegExp.exec（#338）。
+    JS/TS VH-AI-006 must detect template-literal interpolations, derived-variable propagation, and member sinks
+    (child_process/cp/vm/db.execute) while ignoring parameterized queries and RegExp.exec (#338)."""
+    js = tmp_path / "agent.ts"
+    js.write_text(
+        'import OpenAI from "openai";\n'
+        'import * as child_process from "child_process";\n'
+        'import * as cp from "child_process";\n'
+        'import * as vm from "vm";\n'
+        "export async function run(client: OpenAI, db: any, re: RegExp) {\n"
+        '  const completion = await client.chat.completions.create({ model: "gpt-4o", messages: [], max_tokens: 100 });\n'
+        "  const code = completion.choices[0].message.content;\n"
+        "  const cmd = code.trim();\n"
+        "  db.query(`SELECT * FROM t WHERE x = '${code}'`);\n"
+        "  child_process.exec(`sh -c ${cmd}`);\n"
+        "  cp.execSync(cmd);\n"
+        "  vm.runInNewContext(code);\n"
+        "  db.execute(`DELETE FROM t WHERE id = ${cmd}`);\n"
+        "  re.exec(code);\n"
+        "  db.query(`SELECT * FROM t WHERE x = $1`, [code]);\n"
+        '  db.execute("SELECT * FROM t WHERE id = ?", [cmd]);\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    res = AISecurityStaticScanner().scan([str(js)], [])
+    vh006_lines = [f.line_number for f in res.findings if f.rule_id == "VH-AI-006"]
+    assert vh006_lines == [9, 10, 11, 12, 13]
+
+
+def test_js_scanner_respects_time_cap_and_handles_unclosed_parens(tmp_path, monkeypatch):
+    """JS/TS 靜態掃描在大量未閉合括號時保持線性時間，且超過單檔時間上限時記入 incomplete_files（#338）。
+    JS/TS static scanning stays linear on many unclosed parentheses and records incomplete_files on timeout (#338)."""
+    from vibeharness.agents.whitebox import ai_static_scanner
+
+    js = tmp_path / "unclosed.js"
+    js.write_text('import OpenAI from "openai";\n' + "completions.create(\n" * 400, encoding="utf-8")
+    res = AISecurityStaticScanner().scan([str(js)], [])
+    assert res.incomplete_files == ()
+
+    monkeypatch.setattr(ai_static_scanner, "_MAX_SCAN_SECONDS_PER_FILE", -1.0)
+    res_timeout = AISecurityStaticScanner().scan([str(js)], [])
+    assert str(js) in res_timeout.incomplete_files
