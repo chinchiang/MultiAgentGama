@@ -309,6 +309,9 @@ class VibeHarnessCommander:
         if output_format not in ("md", "json"):
             raise ValueError(bi(f"未知的 output_format '{output_format}'（應為 'md' 或 'json'）",
                                 f"Unknown output_format '{output_format}' (expected 'md' or 'json')"))
+        # 每次執行前重設單次執行狀態，確保同一個 Commander 實例可重複呼叫（#299）
+        # Reset per-run state before each invocation so one Commander instance is cleanly reentrant (#299)
+        self.scope = None
         # 函式庫呼叫端（set_cache_dir、global.cache_dir）不經過 CLI 的檢查：在這裡對真正要稽核的目標再查一次
         # Library callers (set_cache_dir, global.cache_dir) skip the CLI's check: check again here against the target
         # actually audited

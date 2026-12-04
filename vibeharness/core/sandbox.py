@@ -13,9 +13,10 @@ from typing import Dict, Optional, Protocol, Sequence, Tuple, List, Any, Union
 
 from vibeharness.core.i18n import bi
 from vibeharness.core.jscoverage import (
-    LCOV_REPORT_NAME, MAX_REPORT_BYTES, JsLineCoverage, node_coverage_args, node_coverage_problem, read_lcov_file,
-    read_untrusted_file, strip_coverage_glob_warning,
+    LCOV_REPORT_NAME, JsLineCoverage, node_coverage_args, node_coverage_problem, read_lcov_file,
+    strip_coverage_glob_warning,
 )
+from vibeharness.core.untrusted_io import MAX_REPORT_BYTES, read_untrusted_file
 
 logger = logging.getLogger("VibeHarness.Sandbox")
 

@@ -229,6 +229,7 @@ MultiAgentGama/
 │   │   ├── tally.py                 # 證據計數：一次執行裡決定判定結果的項目依種類只算一次，各分成全部、新的與已知問題；唯一呼叫基準比對的地方
 │   │   ├── threat_symbols.py        # 威脅文字指向哪些符號：攻擊腳本依據的程式碼與資安突破的 SARIF 位置共用的比對規則
 │   │   ├── transport.py             # 模型呼叫接縫 ModelTransport；預設的 LiteLLMTransport 是唯一 import litellm 的地方
+│   │   ├── untrusted_io.py          # 不受信任檔案的安全讀取原語（read_untrusted_bytes／read_untrusted_file／MAX_REPORT_BYTES）
 │   │   ├── verdict.py               # 四種判定結果與其結束碼（不匯入第三方套件）
 │   │   └── votes.py                 # 白箱驗證者與強化建議分類器共用的投票機制：索引解析、可用票、回答形狀、票的對應與呼叫宣告
 │   ├── agents/
