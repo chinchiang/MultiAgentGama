@@ -226,7 +226,9 @@ MultiAgentGama/
 │   │   ├── jscoverage.py            # JS/TS line coverage: Node coverage flags, lcov parsing, union across modules
 │   │   ├── mutation.py              # Optional mutation testing (Python)
 │   │   ├── sanitize.py              # Trust-boundary hygiene: invisible chars, secret redaction, untrusted-code / model-output channels, output sanitizing
-│   │   ├── sandbox.py               # Sandboxes: local subprocess (not a security boundary) and Docker containers; a Node flavour of each (node --test); choosing and probing the Node runtime
+│   │   ├── _sandbox_docker.py       # Docker container sandbox implementation (re-exported publicly from sandbox.py)
+│   │   ├── _sandbox_node.py         # Node (JS/TS) local / Docker sandboxes and runtime detection (re-exported from sandbox.py)
+│   │   ├── sandbox.py               # Public sandbox facade and local subprocess sandbox (re-exports Docker and Node sandboxes)
 │   │   ├── settings.py              # Settings: the config file loaded, defaulted and validated once (Discovered config policy, CLI overrides)
 │   │   ├── stdio.py                 # Console-stream guard: stdout / stderr can write the bilingual output (shared by the CLI, the Action and the harness)
 │   │   ├── tally.py                 # Evidence tally: what decides a run's Verdict, counted once by kind, each split into all, new and Known problems; the only caller of the baseline comparison
@@ -239,6 +241,8 @@ MultiAgentGama/
 │   │   ├── __init__.py
 │   │   ├── whitebox/
 │   │   │   ├── __init__.py
+│   │   │   ├── _cli_taint_tables.py # Command-line interpreter, wrapper and runner option tables (used by VH-AI-006)
+│   │   │   ├── _js_ai_scanner.py    # Deterministic JS/TS AI-security scan (VH-AI-005 / 006; called by ai_static_scanner.py)
 │   │   │   ├── _js_extractor.py     # Per-file JS/TS declaration and HTTP route extractor (extract_js_ts_symbols, discarding scratch state on return)
 │   │   │   ├── ast_extractor.py     # Directory scope walk and symbol extraction (AST for Python; JS/TS delegated to js_lex.py and _js_extractor.py)
 │   │   │   ├── ai_static_scanner.py # Deterministic AI-security rules VH-AI-001..009 (no model involved)

@@ -226,7 +226,9 @@ MultiAgentGama/
 │   │   ├── jscoverage.py            # JS/TS 行涵蓋率：Node 涵蓋率旗標、lcov 解析、跨模組聯集
 │   │   ├── mutation.py              # 選用的突變測試（Python）
 │   │   ├── sanitize.py              # 信任邊界：去隱形字元、遮蔽密鑰、不受信任程式碼／模型輸出通道、報告消毒
-│   │   ├── sandbox.py               # 沙盒：本機子程序（非安全邊界）與 Docker 容器；Node 版本各一（node --test）；Node 執行環境的選擇與版本偵測
+│   │   ├── _sandbox_docker.py       # Docker 容器沙盒實作（由 sandbox.py 公開再匯出）
+│   │   ├── _sandbox_node.py         # Node（JS/TS）本機／Docker 沙盒與執行環境偵測（由 sandbox.py 公開再匯出）
+│   │   ├── sandbox.py               # 沙盒公開介面與本機子程序沙盒（再匯出 Docker 與 Node 沙盒）
 │   │   ├── settings.py              # 設定：設定檔只載入、套用預設值並驗證一次（探索到的設定檔政策、CLI 覆寫值）
 │   │   ├── stdio.py                 # 主控台串流防護：讓 stdout／stderr 寫得出雙語輸出（CLI、Action、harness 共用）
 │   │   ├── tally.py                 # 證據計數：一次執行裡決定判定結果的項目依種類只算一次，各分成全部、新的與已知問題；唯一呼叫基準比對的地方
@@ -239,6 +241,8 @@ MultiAgentGama/
 │   │   ├── __init__.py
 │   │   ├── whitebox/
 │   │   │   ├── __init__.py
+│   │   │   ├── _cli_taint_tables.py # 命令列直譯器、包裝器與執行器的污染分析選項表（供 VH-AI-006 使用）
+│   │   │   ├── _js_ai_scanner.py    # JS/TS 確定性 AI 安全掃描（VH-AI-005／006；由 ai_static_scanner.py 呼叫）
 │   │   │   ├── _js_extractor.py     # 單一檔案的 JS/TS 宣告與 HTTP 路由擷取（extract_js_ts_symbols，呼叫後即釋放暫存狀態）
 │   │   │   ├── ast_extractor.py     # 目錄範圍走訪與符號擷取（Python 用 AST；JS/TS 委派 js_lex.py 與 _js_extractor.py）
 │   │   │   ├── ai_static_scanner.py # 確定性 AI 安全規則 VH-AI-001～009（不經模型）
