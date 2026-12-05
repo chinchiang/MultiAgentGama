@@ -65,7 +65,7 @@ CLI 啟動時可用 `--config <路徑>` 改用其他設定檔、`--mode` 覆蓋 
 | :--- | :--- | :--- |
 | `model` | ✅ | [litellm model string](https://docs.litellm.ai/docs/providers)，例如 `"claude-sonnet-5-5"`、`"zai/glm-5.3"`、`"gemini/gemini-3.8-flash"`。建議用帶版本的 id 而非會漂移的別名（例如用 `deepseek/deepseek-v4-pro` 而非 `deepseek-chat`），供應商端換模型時才會反映在報告上。缺少或為空字串時啟動即 `ConfigError`（exit 5）；前後空白會被去掉（`fallback_model` 也一樣） |
 | `api_key_env` | live 模式必填 | 存放 API 金鑰的環境變數名稱；金鑰會明確傳給 litellm，因此即使 litellm 預設的環境變數名與 `api_key_env` 不同也能驗證。缺此欄位時 live 呼叫會擲出 `LLMGatewayError` |
-| `fallback_model` | 選填 | 主模型在 `max_retries` 次重試後仍失敗時，改試這個 litellm model string **一次**；報告會記錄實際使用的模型。須為非空字串或 `null`，否則啟動即 `ConfigError`（exit 5） 同一備援模型對每筆發現最多有一張獨立票；快取命中沿用原回答的模型身分。 |
+| `fallback_model` | 選填 | 主模型在 `max_retries` 次重試後仍失敗時，改試這個 litellm model string **一次**；報告會記錄實際使用的模型。須為非空字串或 `null`，否則啟動即 `ConfigError`（exit 5） 同一備援模型對每筆發現最多有一張獨立票；快取命中沿用原回答的模型身分。同一驗證者別名若在不同批次由兩個模型回答，品質閘門會計入兩者。 |
 | `api_base` | 選填 | 自訂 API 端點（例如自架的 OpenAI 相容閘道 `https://llm-gateway.example.com/v1`，或本機 Ollama 的 `http://localhost:11434`）。**必須是 `https://`**（`base_url` 不會被讀取，寫了啟動即 `ConfigError`，請改用 `api_base`）；`http://` 只允許迴路位址（`localhost`／`127.0.0.1`／`::1`），其他一律在啟動時報 `ConfigError`（exit 5）。目標原始碼會送往這些端點，因此只接受明確允許的端點（OWASP LLM04:2026 供應鏈） |
 | `aws_profile_name`／`aws_region_name` | 選填 | 以 AWS 憑證鏈驗證的模型（例如 `bedrock/...`）改用這兩欄取代 `api_key_env`：使用指定的 AWS profile（含 SSO）與區域；設定 profile 即視為具備 live 憑證。`aws_region_name` 只有與 `aws_profile_name` 一起設定時才會傳給 litellm（單獨設定時除了列入快取 key 之外不起作用） |
 | `price_per_million_input`／`price_per_million_output` | 選填 | 每百萬 token 的價格（美元，非負數）；兩者都設定時 `--estimate` 會算出該模型的估計花費，否則只列 token 數。程式本身不會用它控管成本（請用 `max_model_calls`） 備援呼叫依實際回答模型與相符端點設定的單價計費。費率缺漏或不一致時，該次費用記為未知。 |
