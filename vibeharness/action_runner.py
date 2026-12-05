@@ -284,8 +284,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         rc = run_cli(argv + ["--summary-json", summary_path])
     finally:
-        # 只上傳通過驗證且在這次稽核中建立的部分報告，中斷時也要登記。
-        # Register only a partial report created by this audit, including when the audit is interrupted.
+        # 登記稽核期間出現的一般檔案，中斷時同樣檢查；這裡不追蹤寫入者。
+        # Register a regular file that appeared during the audit, including on interruption. The writer is unknown.
         if partial_was_absent and not os.path.islink(partial) and _written(partial):
             _append(os.environ.get("GITHUB_OUTPUT"), f"partial={partial}\n")
     sys.stdout.flush()
