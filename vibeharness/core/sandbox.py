@@ -102,7 +102,11 @@ class Sandbox(Protocol):
 # Keys in custom_env that are never forwarded, however they are spelled (uppercase or not):
 # credentials (the allowlist already keeps host secrets out, but callers could pass their own)
 # and injection vectors a generated test could abuse to escape into a shell on import.
-_CUSTOM_ENV_DENY_RE = re.compile(r"(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|^BASH_ENV$|^ENV$|^LD_PRELOAD$|^LD_LIBRARY_PATH$|^PYTHONINSPECT$|^PYTHONSTARTUP$|^NODE_OPTIONS$|^NODE_REPL_EXTERNAL_MODULE$)", re.IGNORECASE)
+_CUSTOM_ENV_DENY_RE = re.compile(
+    r"(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|^BASH_ENV$|^ENV$|^LD_PRELOAD$|^LD_LIBRARY_PATH$|^LD_AUDIT$|"
+    r"^DYLD_|^PYTHONPATH$|^PYTHONINSPECT$|^PYTHONSTARTUP$|^NODE_OPTIONS$|^NODE_REPL_EXTERNAL_MODULE$)",
+    re.IGNORECASE,
+)
 
 
 def filter_custom_env(custom_env: Optional[Dict[str, str]]) -> Dict[str, str]:

@@ -12,6 +12,7 @@
 - 每個建模威脅至少要有一筆對應的黑箱結果是 PASSED 或 FAILED，才算已受測。 Python 探針收到產生器時會回報 SKIPPED，因為產生器本體尚未執行。
 - 完整報告、SARIF、JSON 摘要與保留的部分報告路徑須指向不同檔案；路徑衝突會在稽核開始前以結束碼 5 結束。
 - 備援呼叫依實際回答模型與相符端點設定的單價計費。費率缺漏或不一致時，該次費用記為未知。 空白的純文字回答列為無效，不寫入快取；既有的空白項目視為快取未命中。
+- 第三輪 P3 細節修正（`llm_gateway.py`、`report_generator.py`、`attribution.py`、`mutation.py`、`sandbox.py`、`i18n.py`）：JSON 解析失敗日誌經 `_safe_reason` 消毒；SARIF 相對 URI 進行百分比編碼並保護靜態命中 `startLine >= 1`；`parse_junit` 在逐模組執行時保留權威 `module` 名稱；`mutation.py` 同時改寫 `realpath(work_dir)`；`_CUSTOM_ENV_DENY_RE` 增列 `DYLD_*`、`LD_AUDIT`、`PYTHONPATH`；`i18n` 的 `_ZH_TO_EN` 快取改為 FIFO 單筆淘汰而非整表清空（#343）。
 
 ## [0.16.0] - 2026-12-04
 
