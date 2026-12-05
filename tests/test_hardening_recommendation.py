@@ -535,3 +535,47 @@ def test_duplicate_threat_floor_blocks_in_both_batch_orders(clean_live_run, monk
         decisions.append((summary.overall_status, summary.blackbox_security_breaches,
                           summary.blackbox_hardening_recommendations))
     assert decisions == [("BLOCKED_CRITICAL_RISK", 1, 0)] * 2
+
+
+@pytest.mark.parametrize("fallback_authored_threat", [False, True], ids=["shared-verifier", "threat-author"])
+def test_hardening_majority_counts_independent_fallback_votes_among_all_asked(
+        clean_live_run, tmp_path, fallback_authored_threat):
+    from threading import Lock
+
+    fallback = "shared-test-model"
+    routed = {"glm", "gemini"}
+    if fallback_authored_threat:
+        routed.add("claude")
+    failed_primaries = set()
+    lock = Lock()
+    vote_hardening = _responder(lambda alias, test_id: "hardening")
+
+    def configure(cfg):
+        for alias in routed:
+            cfg["models"][alias]["fallback_model"] = fallback
+
+    def answer(system, user):
+        alias = None
+        if "independent black-box failure classifier" in system:
+            alias = re.search(r"\(model: ([^)]+)\)", system).group(1)
+        elif "Threat Modeling Specialist" in system and fallback_authored_threat:
+            alias = "claude"
+        with lock:
+            if alias in routed and alias not in failed_primaries:
+                failed_primaries.add(alias)
+                raise RuntimeError("primary unavailable")
+        return vote_hardening(system, user)
+
+    summary = clean_live_run(config=configure, responder=answer, report="votes.json", output_format="json")
+    assert failed_primaries == routed
+    assert sorted((c.model_alias, c.model_name, c.mode) for c in _hardening_calls(summary)) == [
+        ("gemini", fallback, "live"), ("glm", fallback, "live")]
+    if fallback_authored_threat:
+        assert any(c.agent_id == "blackbox_threat_modeler" and c.mode == "live" and c.model_name == fallback
+                   for c in summary.agent_calls)
+    payload = json.loads((tmp_path / "votes.json").read_text(encoding="utf-8"))
+    result, = payload["blackbox_test_results"]
+    votes = [(v["model_name"], v["verdict"]) for v in result["hardening_votes"]]
+    assert votes == ([] if fallback_authored_threat else [(fallback, "hardening")])
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK"
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
