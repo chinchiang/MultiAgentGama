@@ -354,7 +354,7 @@ class WhiteboxTestGenerator:
                 "    keyword = {p.name: None for p in params if p.kind is p.KEYWORD_ONLY}\n"
                 "    try:\n"
                 "        result = fn(*[None] * len(positional), **keyword)\n"
-                "        if inspect.isgenerator(result):\n"
+                "        if inspect.isgenerator(result) and inspect.getgeneratorstate(result) == inspect.GEN_CREATED:\n"
                 "            import pytest\n"
                 f"            pytest.skip({bi('產生器尚未迭代', 'Generator body was not exercised')!r})\n"
                 "    except (TypeError, KeyError, AttributeError, IndexError) as exc:\n"

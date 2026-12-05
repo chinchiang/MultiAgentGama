@@ -14,6 +14,8 @@ import math
 import os
 import re
 import stat
+import tempfile
+import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, FrozenSet, List, Literal, Mapping, NoReturn, Optional, Sequence, Tuple
@@ -1241,6 +1243,35 @@ def _cache_only_warnings(gateway: GatewaySettings) -> Tuple[str, ...]:
     return ()
 
 
+def _same_output_file(first: str, second: str) -> bool:
+    if first == second:
+        return True
+    try:
+        return os.path.samefile(first, second)
+    except FileNotFoundError:
+        pass
+    parent, name = os.path.split(first)
+    other_parent, other_name = os.path.split(second)
+    if unicodedata.normalize("NFD", name).casefold() != unicodedata.normalize("NFD", other_name).casefold():
+        return False
+    try:
+        if not os.path.samefile(parent, other_parent):
+            return False
+    except FileNotFoundError:
+        return False
+    if name == other_name:
+        return True
+    # 在相同目錄下測試這兩種拼法，保留尚未建立的輸出路徑。
+    # Test both spellings on the destination volume without creating either requested output.
+    with tempfile.TemporaryDirectory(dir=parent) as probe:
+        with open(os.path.join(probe, name), "xb"):
+            pass
+        try:
+            return os.path.samefile(os.path.join(probe, name), os.path.join(probe, other_name))
+        except FileNotFoundError:
+            return False
+
+
 def check_output_paths(report: Optional[str], sarif: Optional[str], summary: Optional[str] = None) -> None:
     """稽核產物須寫入不同檔案，包括當機時的部分報告。
     Audit artifacts need distinct destinations, including the partial report written on a crash."""
@@ -1250,12 +1281,13 @@ def check_output_paths(report: Optional[str], sarif: Optional[str], summary: Opt
     for flag, path in paths.items():
         if not path:
             continue
-        resolved = os.path.normcase(os.path.realpath(path))
+        resolved = os.path.realpath(path)
         for previous, other in seen.items():
             try:
-                same = os.path.samefile(resolved, other)
-            except OSError:
-                same = resolved == other
+                same = _same_output_file(resolved, other)
+            except OSError as exc:
+                raise ValueError(bi(f"無法比對 {previous} 與 {flag} 的輸出路徑",
+                                    f"Cannot compare output paths for {previous} and {flag}")) from exc
             if same:
                 raise ValueError(bi(f"{previous} 與 {flag} 指向同一個輸出檔案",
                                     f"{previous} and {flag} refer to the same output file"))

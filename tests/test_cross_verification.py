@@ -354,3 +354,32 @@ def test_shared_fallback_votes_once_and_cannot_reject_its_own_finding(tmp_path, 
     kept_votes = {f.title: sorted(v.verdict for v in f.verification_votes) for f in result.confirmed_findings}
     assert kept_votes == {"Missing sum check": ["confirm", "reject"], "Incorrect default value": ["confirm", "confirm"]}
     assert result.disputed_findings == []
+
+
+def test_gate_counts_both_models_when_one_verifier_alias_switches_between_batches(clean_live_run, monkeypatch):
+    from threading import Event
+    from clean_live import respond
+
+    switched = Event()
+    monkeypatch.setattr(MultiModelDebater, "FINDINGS_PER_CALL", 1)
+
+    def configure(cfg):
+        for agent in list(cfg["agents"]):
+            if agent.startswith("whitebox_verifier_") and agent != "whitebox_verifier_deepseek":
+                del cfg["agents"][agent]
+
+    def answer(system, user):
+        text = respond(system, user)
+        if "white-box AI code auditor" in system and "(Claude)" in system:
+            original, = json.loads(text)["findings"]
+            second = dict(original, title="Operand types lack validation", description="Unexpected operand type",
+                          root_cause="Incorrect type handling", symbol_name="subtract")
+            return json.dumps({"findings": [original, second]})
+        if "code-review verifier" in system and "Title: Operand types lack validation" in user and not switched.is_set():
+            switched.set()
+            raise RuntimeError("primary unavailable for this batch")
+        return text
+
+    summary = clean_live_run(config=configure, responder=answer, files={"other.py": "def subtract(a, b):\n    return a - b\n"})
+    assert switched.is_set()
+    assert summary.overall_status == "READY_TO_SHIP", summary.inconclusive_reasons

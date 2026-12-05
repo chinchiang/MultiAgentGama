@@ -547,3 +547,15 @@ def test_none_probe_cannot_pass_an_unstarted_generator(tmp_path):
     result, = TestSuiteExecutor(LocalSubprocessSandbox(60)).execute_test_suite(probes, str(tmp_path)).results
     assert result.status == "SKIPPED"
     assert "Generator body was not exercised" in result.failure_reason
+
+
+def test_none_probe_counts_a_generator_advanced_by_its_factory(tmp_path):
+    from vibeharness.core.sandbox import LocalSubprocessSandbox
+    from vibeharness.runners.test_executor import TestSuiteExecutor
+
+    source = ("def stream(value):\n    def values():\n        yield value\n"
+              "    result = values()\n    next(result)\n    return result\n")
+    symbols = _symbols(tmp_path, "stream.py", source)
+    probes = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="mock")).build_offline_probes(symbols)
+    result, = TestSuiteExecutor(LocalSubprocessSandbox(60)).execute_test_suite(probes, str(tmp_path)).results
+    assert result.status == "PASSED"

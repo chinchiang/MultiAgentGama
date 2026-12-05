@@ -694,13 +694,16 @@ class VibeHarnessCommander:
         )
         calls = self.gateway.snapshot_call_log()
 
-        def routed_labels(aliases: List[str], kind: str) -> List[str]:
+        def routed_models(aliases: List[str], kind: str) -> Dict[str, set[str]]:
             groups: Dict[str, set[str]] = {}
             for alias in aliases:
                 names = {c.model_name for c in calls if c.kind == kind and c.mode == "live" and c.model_alias == alias}
                 for name in names or {self.settings.gateway.model_for(alias)}:
                     groups.setdefault(name, set()).add(alias)
-            return sorted("/".join(sorted(group)) for group in groups.values())
+            return groups
+
+        reviewer_groups = routed_models(reviewer_models, "reviewer")
+        verifier_groups = routed_models(sorted(set(self.debater.verifiers.values())), "verifier")
 
         gate = evaluate(GateEvidence(
             threat_report=threat_report,
@@ -712,8 +715,8 @@ class VibeHarnessCommander:
             call_log=calls,
             review=ReviewEvidence(
                 reviewers_configured=bool(self.multi_reviewer.reviewer_agents),
-                reviewer_models=routed_labels(reviewer_models, "reviewer"),
-                verifier_models=routed_labels(sorted(set(self.debater.verifiers.values())), "verifier"),
+                reviewer_models=sorted("/".join(sorted(group)) for group in reviewer_groups.values()),
+                verifier_models=sorted(verifier_groups),
                 arbitration_applied=debate_result.arbitration_applied,
                 confirmed_findings=debate_result.confirmed_findings,
                 findings_without_model_tests=wb_generated.findings_without_model_tests,

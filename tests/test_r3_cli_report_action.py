@@ -616,3 +616,38 @@ def test_output_collision_resolves_filesystem_aliases(tmp_path, monkeypatch, ali
         pytest.skip(str(exc))
     monkeypatch.setattr(cli, "VibeHarnessCommander", lambda **kw: pytest.fail("audit started"))
     assert _run_cli(monkeypatch, "--target", str(tmp_path), "--output", str(path), "--sarif", str(alias)) == 5
+
+
+def test_new_output_names_on_a_case_insensitive_volume(tmp_path, monkeypatch):
+    from vibeharness.core.settings import check_output_paths
+
+    stat = os.stat
+
+    def case_insensitive_stat(path, *args, **kwargs):
+        try:
+            return stat(path, *args, **kwargs)
+        except FileNotFoundError:
+            parent, name = os.path.split(os.fspath(path))
+            for entry in os.listdir(parent):
+                if entry.casefold() == name.casefold():
+                    return stat(os.path.join(parent, entry), *args, **kwargs)
+            raise
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", case_insensitive_stat)
+        with pytest.raises(ValueError, match="same output file"):
+            check_output_paths(str(tmp_path / "Report.json"), str(tmp_path / "report.json"))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_new_output_names_follow_the_volume_case_rules(tmp_path):
+    from vibeharness.core.settings import check_output_paths
+
+    (tmp_path / "Control").touch()
+    paths = (str(tmp_path / "Report.json"), str(tmp_path / "report.json"))
+    if (tmp_path / "control").exists():
+        with pytest.raises(ValueError, match="same output file"):
+            check_output_paths(*paths)
+    else:
+        check_output_paths(*paths)
+    assert [path.name for path in tmp_path.iterdir()] == ["Control"]
