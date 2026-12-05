@@ -219,7 +219,8 @@ def test_match_symbol_prefers_exact_and_never_guesses_for_unnamed_findings(tmp_p
     # 完全相同的名稱優先於短名字尾：「Cart.total」不得比對到錯誤的 .total
     # Exact name beats short-name suffix: "Cart.total" must not match the wrong .total
     assert match("Cart.total", batch).name == "Cart.total"
-    assert match("total", batch).name == "Cart.total"  # 第一個字尾相符者，已記載的行為 ／ first suffix match, documented behaviour
+    # 兩個字尾相符者是有歧義的：保持未解析，不挑第一個（#349） ／ two suffix matches are ambiguous: unresolved, not the first (#349)
+    assert match("total", batch) is None
     # 未命名的發現保持未解析，而不是釘在批次的第一個符號上
     # An unnamed finding is left unresolved instead of being pinned to the batch's first symbol
     assert match(None, batch) is None

@@ -30,6 +30,7 @@ from vibeharness.core.identity import (
 from vibeharness.core.i18n import bi
 from vibeharness.core.sanitize import clean_model_text, markdown_safe
 from vibeharness.core.threat_symbols import target_symbol
+from vibeharness.core.codecontext import symbol_for_finding
 
 # Windows 磁碟機路徑（"C:\..."）即使在 POSIX 主機上也算絕對路徑，讓
 # 在 Windows 產生的 SARIF 交給 Linux CI runner 重新處理時，相對化結果一致。
@@ -960,17 +961,14 @@ class ReportGenerator:
 
     @staticmethod
     def _resolve_line(finding: ReviewFinding, symbols: Optional[List[CodeSymbol]]) -> int:
+        """發現的 SARIF 行號：它自己的行號，否則 `symbol_for_finding` 對到的符號的起始行（與驗證者、測試產生器同一條
+        規則，#349），都沒有時是 1。
+        A finding's SARIF line: its own line number, else the start line of the symbol `symbol_for_finding` resolves
+        (the same rule as the verifier and the test generator, #349), else 1."""
         if finding.line_number:
             return max(1, int(finding.line_number))
-        if finding.symbol_name:
-            candidates = [s for s in (symbols or []) if s.name == finding.symbol_name]
-            if candidates:
-                if finding.file_path:
-                    stem = os.path.basename(finding.file_path)
-                    same_file = [s for s in candidates if os.path.basename(s.file_path) == stem]
-                    candidates = same_file or candidates
-                return max(1, candidates[0].line_start)
-        return 1
+        symbol = symbol_for_finding(finding, symbols or [])
+        return max(1, symbol.line_start) if symbol else 1
 
 
     @staticmethod

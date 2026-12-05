@@ -148,15 +148,11 @@ class WhiteboxTestGenerator:
         generated_tests: List[GeneratedTest] = []
         without_model_tests: List[str] = []
         unresolved: List[str] = []
-        # 探針代替的是有位置的發現所指的程式碼，所以只有它們缺模型測試時才建（未知位置的發現不探測，#349）
-        # Probes stand in for the code a located finding refers to, so only such a finding without a model test builds
-        # them (a finding with an Unknown location probes nothing, #349)
-        needs_probes = False
         for idx, finding in enumerate(findings):
             if idx not in located:
-                logger.warning(bi(f"發現 {finding.finding_id} 對不上目標裡的任何符號（未知位置）；不產生模型測試。",
+                logger.warning(bi(f"發現 {finding.finding_id} 對不上目標裡的任何符號（未知位置）；不產生模型測試，改用目標推導的探測。",
                                   f"Finding {finding.finding_id} does not resolve to any target symbol (Unknown location); "
-                                  "no model test is generated."))
+                                  "no model test is generated, target-derived probes are used instead."))
                 unresolved.append(finding.finding_id)
                 continue
             tests, has_valid_test = next(outcomes)
@@ -165,9 +161,11 @@ class WhiteboxTestGenerator:
                 logger.warning(bi(f"發現 {finding.finding_id} 沒有可執行的模型產生測試；將改用目標推導的探測。",
                                   f"No executable model-generated test for finding {finding.finding_id}; will use target-derived probes."))
                 without_model_tests.append(finding.finding_id)
-                needs_probes = True
 
-        if needs_probes:
+        # 有發現沒拿到模型測試時（包括未知位置的發現；模擬模式的發現都是這種）改用目標推導的探測
+        # Target-derived probes stand in when a finding got no model test (findings with an Unknown location included;
+        # every finding in Simulated output is one)
+        if without_model_tests or unresolved:
             generated_tests.extend(self.build_offline_probes(symbols, root))
 
         return GeneratedTests(tests=generated_tests, findings_without_model_tests=without_model_tests,

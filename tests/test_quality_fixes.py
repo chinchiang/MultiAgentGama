@@ -90,7 +90,10 @@ def test_null_fields_from_the_test_generator_fall_back_to_the_finding(fake_live,
     from vibeharness.agents.whitebox.test_generator import WhiteboxTestGenerator
     fake_live(lambda s, u: json.dumps({"code": "def test_x():\n    assert True\n", **_NULL_FIELDS}))
     gen = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="live"))
-    tests = gen.generate_tests_for_findings([_finding()], [], root_dir=str(tmp_path)).tests
+    # 發現要有位置才會呼叫測試產生器（#349） ／ only a finding with a location calls the test generator (#349)
+    (tmp_path / "app.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+    tests = gen.generate_tests_for_findings([_finding(file_path=str(tmp_path / "app.py"))], [],
+                                            root_dir=str(tmp_path)).tests
     assert [t.test_type for t in tests] == ["whitebox_unit"]
     assert tests[0].title == "None crash"
     assert tests[0].rationale == "call f(None)"
@@ -103,7 +106,10 @@ def test_non_string_test_code_is_ignored_not_fatal(fake_live, tmp_path):
     from vibeharness.agents.whitebox.test_generator import WhiteboxTestGenerator
     fake_live(lambda s, u: json.dumps({"tests": [{"code": ["not", "a", "string"]}, {"code": None}]}))
     gen = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="live"))
-    generated = gen.generate_tests_for_findings([_finding()], [], root_dir=str(tmp_path))
+    # 發現要有位置才會呼叫測試產生器（#349） ／ only a finding with a location calls the test generator (#349)
+    (tmp_path / "app.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+    generated = gen.generate_tests_for_findings([_finding(file_path=str(tmp_path / "app.py"))], [],
+                                                root_dir=str(tmp_path))
     assert generated.tests == []
     assert generated.findings_without_model_tests == ["WB-CLA-01"]
 

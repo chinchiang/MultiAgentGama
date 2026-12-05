@@ -248,9 +248,9 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
     if unresolved_findings:
         kind_zh, kind_en = ("已確認", "confirmed") if review.arbitration_applied else ("未經驗證", "unverified")
         gap(GapCode.UNRESOLVED_FINDINGS, bi(
-            f"{len(unresolved_findings)} 筆{kind_zh}的發現對不上目標裡的任何符號，沒有可以測試的程式碼，所以沒有產生測試",
-            f"{len(unresolved_findings)} {kind_en} finding(s) did not resolve to any target symbol, so no code could "
-            f"be tested and no test was generated"
+            f"{len(unresolved_findings)} 筆{kind_zh}的發現對不上目標裡的任何符號，所以沒有為它們產生模型測試",
+            f"{len(unresolved_findings)} {kind_en} finding(s) did not resolve to any target symbol, so no "
+            f"model-generated test was written for them"
         ) + f": {', '.join(unresolved_findings)}")
     integrity_hits = [f for f in evidence.static_findings if f.affects_review_integrity]
     if integrity_hits:
