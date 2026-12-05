@@ -354,13 +354,24 @@ class WhiteboxTestGenerator:
                 "    keyword = {p.name: None for p in params if p.kind is p.KEYWORD_ONLY}\n"
                 "    try:\n"
                 "        result = fn(*[None] * len(positional), **keyword)\n"
-                "        if inspect.isgenerator(result) and inspect.getgeneratorstate(result) == inspect.GEN_CREATED:\n"
-                "            import pytest\n"
-                f"            pytest.skip({bi('產生器尚未迭代', 'Generator body was not exercised')!r})\n"
                 "    except (TypeError, KeyError, AttributeError, IndexError) as exc:\n"
                 f"        raise AssertionError(f'{sym.name}() crashed with unhandled {{type(exc).__name__}} on None inputs: {{exc}}')\n"
                 "    except Exception:\n"
                 "        pass  # Explicit rejection is treated as a defended boundary\n"
+                "    else:\n"
+                "        fresh = inspect.isgenerator(result) and inspect.getgeneratorstate(result) == inspect.GEN_CREATED\n"
+                "        if inspect.isasyncgen(result):\n"
+                "            if hasattr(inspect, 'getasyncgenstate'):\n"
+                "                fresh = inspect.getasyncgenstate(result) == inspect.AGEN_CREATED\n"
+                "            else:\n"
+                # Python 3.11 的新產生器停在建立它的指令；閉包的該指令不一定位於位移 0。
+                # In Python 3.11 a fresh generator is parked at its creation opcode, which can follow closure setup.
+                "                import dis\n"
+                "                frame = result.ag_frame\n"
+                "                fresh = frame is not None and result.ag_code.co_code[frame.f_lasti] == dis.opmap['RETURN_GENERATOR']\n"
+                "        if fresh:\n"
+                "            import pytest\n"
+                f"            pytest.skip({bi('產生器尚未迭代', 'Generator body was not exercised')!r})\n"
             )
             probes.append(GeneratedTest(
                 test_id=f"WB-PROBE-{probe_no:02d}",

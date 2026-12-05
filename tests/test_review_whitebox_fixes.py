@@ -559,3 +559,19 @@ def test_none_probe_counts_a_generator_advanced_by_its_factory(tmp_path):
     probes = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="mock")).build_offline_probes(symbols)
     result, = TestSuiteExecutor(LocalSubprocessSandbox(60)).execute_test_suite(probes, str(tmp_path)).results
     assert result.status == "PASSED"
+
+
+@pytest.mark.parametrize(("advance", "expected"), [(False, "SKIPPED"), (True, "PASSED")])
+def test_none_probe_distinguishes_fresh_and_started_async_generators(tmp_path, advance, expected):
+    from vibeharness.core.sandbox import LocalSubprocessSandbox
+    from vibeharness.runners.test_executor import TestSuiteExecutor
+
+    source = ("def stream(value):\n    async def values():\n        yield value\n    result = values()\n")
+    if advance:
+        source += "    try:\n        anext(result).send(None)\n    except StopIteration:\n        pass\n"
+    symbols = _symbols(tmp_path, "stream.py", source + "    return result\n")
+    probes = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="mock")).build_offline_probes(symbols)
+    result, = TestSuiteExecutor(LocalSubprocessSandbox(60)).execute_test_suite(probes, str(tmp_path)).results
+    assert result.status == expected
+    if expected == "SKIPPED":
+        assert "Generator body was not exercised" in result.failure_reason

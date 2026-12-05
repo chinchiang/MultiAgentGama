@@ -279,7 +279,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         return USAGE_ERROR_EXIT_CODE
     # 放在最後：argparse 取最後一個，extra-args 裡的 --summary-json 不會蓋掉它
     # Last: argparse keeps the last one, so a --summary-json in extra-args cannot override it
-    rc = run_cli(argv + ["--summary-json", summary_path])
+    partial = f"{output}.partial.json"
+    partial_was_absent = bool(output) and not os.path.lexists(partial)
+    try:
+        rc = run_cli(argv + ["--summary-json", summary_path])
+    finally:
+        # 只上傳通過驗證且在這次稽核中建立的部分報告，中斷時也要登記。
+        # Register only a partial report created by this audit, including when the audit is interrupted.
+        if partial_was_absent and not os.path.islink(partial) and _written(partial):
+            _append(os.environ.get("GITHUB_OUTPUT"), f"partial={partial}\n")
     sys.stdout.flush()
     sys.stderr.flush()
     summary = _read_summary(summary_path)

@@ -130,7 +130,7 @@ def test_action_report_output_and_artifact_use_the_derived_name():
     action = _action()
     assert action["outputs"]["report"]["value"] == "${{ steps.audit.outputs.report }}"
     upload = next(s for s in action["runs"]["steps"] if "upload-artifact" in str(s.get("uses", "")))
-    assert "${{ steps.prep.outputs.output }}.partial.json" in upload["with"]["path"]
+    assert "${{ steps.audit.outputs.partial }}" in upload["with"]["path"]
     assert _step("audit")["env"]["VH_OUTPUT"] == "${{ steps.prep.outputs.output }}"
 
 
