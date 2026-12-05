@@ -209,9 +209,10 @@ def test_summary_json_reports_the_verdict_and_whether_every_call_was_simulated(m
     assert data["execution_mode"] == "mock" and data["all_simulated"] is True
     assert data["sandbox_provider"] == "local_subprocess"
     assert data["model_calls"]["total"] == data["model_calls"]["simulated"] > 0 and data["model_calls"]["live"] == 0
-    # 6. 沒有套用跨模型驗證：證據缺口說「未經驗證」，不是「已確認」
-    # 6. Cross-model verification was not applied: the evidence gap says "unverified", not "confirmed"
-    gap = next(r for r in data["inconclusive_reasons"] if "no usable model-generated test" in r)
+    # 6. 沒有套用跨模型驗證：證據缺口說「未經驗證」，不是「已確認」。模擬的發現沒有符號，所以是對不上符號的缺口（#349）
+    # 6. Cross-model verification was not applied: the evidence gap says "unverified", not "confirmed". Simulated
+    # findings name no symbol, so it is the unresolved-findings gap (#349)
+    gap = next(r for r in data["inconclusive_reasons"] if "did not resolve to any target symbol" in r)
     assert "unverified finding(s)" in gap and "未經驗證" in gap and "confirmed finding(s)" not in gap
 
 

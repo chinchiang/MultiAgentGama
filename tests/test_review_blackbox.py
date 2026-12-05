@@ -339,7 +339,7 @@ def test_threat_modeler_and_generators_keep_target_routes_and_names_inside_sanit
         symbol_name=bad_sym.name, severity=FindingSeverity.HIGH, title="t", description="d",
         root_cause="r", suspected_vibe_flaw="v", suggested_test_scenario="s",
     )
-    parts = WhiteboxTestGenerator._code_context(finding, [bad_sym], str(tmp_path), str(py_mod))
+    parts = WhiteboxTestGenerator._code_context(finding, [bad_sym], str(tmp_path))
     header_part = parts[0]
     assert isinstance(header_part, str)
     assert "\u3164" not in header_part and "<U+3164>" in header_part
