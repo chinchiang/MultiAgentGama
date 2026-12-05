@@ -96,11 +96,11 @@ class MultiModelDebater:
         return sum(n for reporter, n in findings_by_alias.items() if self._rules_on(alias, reporter))
 
     def _rules_on(self, alias: str, reporter_alias: str) -> bool:
-        """模型別名 `alias` 的驗證者會不會裁決 `reporter_alias` 回報的發現：絕不裁決自家模型的發現。「自家」依實際的
-        模型判斷，指向同一模型的另一個別名也不裁決。計畫與 arbitrate 都以此為準（arbitrate 另外略過已佐證的發現）。
-        Whether the verifier of model alias `alias` rules on findings reported by `reporter_alias`: never on its
-        own model's. "Own" goes by the actual model, so another alias pointing at the same model does not rule either.
-        The plan and arbitrate both go by it (arbitrate also skips the findings already corroborated)."""
+        """規劃呼叫數時，比較驗證者與回報者別名所設定的模型，排除同一模型的發現。
+        執行時，arbitrate 依每筆發現的作者與佐證模型分派工作，再核對實際回答者的投票資格。
+        Used only in planning to exclude findings whose reporter alias has the verifier's configured model.
+        At run time, arbitrate assigns work using the author and corroborating models of each finding
+        and checks the responding model before counting its vote."""
         model_for = self.gateway.settings.model_for
         return model_for(alias) != model_for(reporter_alias)
 
