@@ -66,6 +66,23 @@ def test_a_python_test_still_reads_target_files_by_relative_path(tmp_path):
     assert run.exit_code == 0, run.stdout + run.stderr
 
 
+
+def test_the_sandbox_output_names_the_real_target_not_the_copy(tmp_path):
+    """失敗測試印出的模組路徑出現在 pytest 的 stdout：它要指向真正的目標，不是暫存副本。
+    A failing test's printed module path shows up in pytest's stdout: it must name the real target, not the copy."""
+    target = _target(tmp_path)
+    code = ("import app\n\n\n"
+            "def test_prints_its_module():\n"
+            "    print('MODULE=' + app.__file__)\n"
+            "    assert False\n")
+
+    run = LocalSubprocessSandbox(timeout_seconds=60).execute_pytest_files(
+        {"test_vh_prints.py": code}, working_dir=str(target))
+
+    assert "MODULE=" in run.stdout, run.stdout[-2000:]  # 前提：輸出裡有印出的路徑 ／ premise: the path was printed
+    assert "vibe_target_" not in run.stdout, run.stdout[-2000:]
+    assert "MODULE=" + str(target / "app.py") in run.stdout, run.stdout[-2000:]
+
 # --- Node 本機沙盒 ／ Node local sandbox -----------------------------------------------------------
 
 _DESTRUCTIVE_JS = (
