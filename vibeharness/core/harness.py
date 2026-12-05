@@ -25,7 +25,7 @@ from vibeharness.core.models import (
 from vibeharness.core.llm_gateway import LLMGateway, DEFAULT_CONFIG_PATH
 from vibeharness.core.sandbox import (
     LocalSubprocessSandbox, DockerSandbox, DEFAULT_DOCKER_IMAGE as DEFAULT_DOCKER_IMAGE, build_node_sandbox,
-    shadowed_runner_modules,
+    check_target_copy_size, shadowed_runner_modules,
 )
 from vibeharness.core.baseline import Baseline
 from vibeharness.core.gate import (
@@ -322,6 +322,11 @@ class VibeHarnessCommander:
         # Library callers (set_cache_dir, global.cache_dir) skip the CLI's check: check again here against the target
         # actually audited
         check_cache_dir_location(self.gateway.cache_dir, target_dir)
+        # 本機沙盒在目標的暫存副本裡執行測試：太大的目標在任何模型呼叫之前就以用法錯誤結束（#351）
+        # The local sandboxes run tests in a throwaway copy of the target: a target too large for it ends as a usage
+        # error before any model call (#351)
+        check_target_copy_size(self.work_dir_for(target_dir), self.settings.sandbox.max_copy_mb,
+                               providers=(self.sandbox_provider, self.sandbox_node_provider))
         reviewer_models = self.multi_reviewer.distinct_models
         # 多樣性依實際的模型計算：指向同一模型的別名只算一個（見 GatewaySettings.distinct_model_labels）
         # Diversity counts actual models: aliases pointing at one model count once (see

@@ -8,7 +8,7 @@ import shutil  # noqa: F401  # 供呼叫端與測試透過 sandbox.shutil 修補
 import signal
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Protocol, Tuple, List
+from typing import Any, Dict, Optional, Protocol, Sequence, Tuple, List
 
 from vibeharness.core.i18n import bi
 from vibeharness.core.jscoverage import JsLineCoverage
@@ -383,22 +383,113 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True) -> List[
     return sorted(found)
 
 
+def check_target_copy_size(work_dir: str, max_copy_mb: int, providers: Sequence[str]) -> None:
+    """稽核開始前的檢查（#351）：`providers`（Python 與 Node 沙盒）有任一是 local_subprocess 時，每次執行都會複製
+    目標，所以複本（略過的項目與 `_copy_target` 相同）超過 `max_copy_mb` 就以 ConfigError（exit 5）結束，不會跑到
+    一半、也不會退回在目標裡原地執行。都用 docker 時不需要副本，不檢查。
+    The pre-audit check (#351): when either of `providers` (the Python and the Node sandbox) is local_subprocess, every
+    run copies the target, so a copy (leaving out what `_copy_target` leaves out) over `max_copy_mb` ends with a
+    ConfigError (exit 5) instead of failing midway or falling back to running inside the target. With docker for
+    both no copy is made and nothing is checked."""
+    if "local_subprocess" not in providers:
+        return
+    from vibeharness.core.mutation import _copy_size
+    from vibeharness.core.settings import ConfigError
+    limit = max(1, max_copy_mb) * 1024 * 1024
+    if _copy_size(work_dir, limit) > limit:
+        raise ConfigError(bi(
+            f"目標（略過 SKIPPED_DIRS 後）超過本機沙盒的複本上限 {max_copy_mb} MB：本機沙盒在目標的暫存副本裡執行測試；"
+            "請調高 global.sandbox_max_copy_mb，或改用 --sandbox docker",
+            f"the target (after SKIPPED_DIRS) exceeds the local sandbox's {max_copy_mb} MB copy cap: the local sandbox "
+            "runs tests in a throwaway copy of the target; raise global.sandbox_max_copy_mb or use --sandbox docker"))
+
+
+def copy_path_mapping(base_dir: str, exec_dir: str, windows: Optional[bool] = None) -> List[Tuple[str, str]]:
+    """測試程式碼裡要改寫成副本的路徑（給 rewrite_host_paths）：目標（以及它的 realpath）對到副本；目標本身是套件
+    （有 `__init__.py`）時，父目錄也對到副本的父目錄，因為 header 與匯入說明都把父目錄放上 sys.path，否則
+    `from shop.app import x` 會經由真正的父目錄載入真正的套件。Windows 上副本路徑用正斜線：它會被換進跳脫過的字串
+    （repr 形式）與 file URL，反斜線在那裡會變成 `\\U` 之類的跳脫（#351）。
+    The paths in test code to rewrite to the copy (for rewrite_host_paths): the target (and its realpath) to the copy;
+    when the target is itself a package (has `__init__.py`), its parent to the copy's parent as well, because the header
+    and the import instructions put the parent on sys.path, and `from shop.app import x` would otherwise load the real
+    package through the real parent. On Windows the copy's path uses forward slashes: it is dropped into repr-escaped
+    strings and file URLs, where backslashes would become escapes such as `\\U` (#351)."""
+    windows = sys.platform == "win32" if windows is None else windows
+    dest = exec_dir.replace("\\", "/") if windows else exec_dir
+    dest_parent = dest.rsplit("/", 1)[0] if windows else os.path.dirname(exec_dir)
+    sources = [base_dir]
+    if os.path.exists(base_dir) and os.path.realpath(base_dir) != base_dir:
+        sources.append(os.path.realpath(base_dir))
+    mapping = [(source, dest) for source in sources]
+    if os.path.isfile(os.path.join(base_dir, "__init__.py")):
+        mapping += [(os.path.dirname(source), dest_parent) for source in sources]
+    return mapping
+
+
+def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str, windows: Optional[bool] = None) -> str:
+    """把輸出裡副本的路徑（`<任何寫法>/<copy_root 的名稱>/<name>`）換回真正的目標 `base_dir`，路徑尾端保留原本的分隔符
+    （#351）。只比對隨機的副本目錄名稱與目標名稱，前面接什麼都算：Windows 上同一個暫存目錄可能寫成 8.3 短檔名
+    （`RUNNER~1`）、混用分隔符或跳脫過的反斜線，比對完整路徑會漏掉它們。Windows 上路徑尾端的單一 `/` 換成 `\\`：
+    測試程式碼裡的副本路徑用正斜線（copy_path_mapping），`__file__` 因此是 `C:/…/app/app.py`，真正目標的路徑卻是
+    `C:\\…\\app\\app.py`；`file://` URL 保留 `/`。
+    Replaces copy paths in the output (`<any spelling>/<copy_root's name>/<name>`) with the real target `base_dir`, the
+    tail keeping its own separators (#351). Only the random copy directory's name and the target's name are matched,
+    whatever comes before them: on Windows one temp directory may be spelled with an 8.3 short name (`RUNNER~1`),
+    mixed separators or escaped backslashes, which matching the full path would miss. On Windows a single `/` in the
+    tail becomes `\\`: the copy's path in test code uses forward slashes (copy_path_mapping), so `__file__` comes back
+    as `C:/…/app/app.py`, while the real target's path is `C:\\…\\app\\app.py`; a `file://` URL keeps its `/`."""
+    if not text:
+        return text
+    sep = r"(?:\\\\|\\|/)"
+    token = re.escape(re.split(r"[\\/]", copy_root.rstrip("/\\"))[-1])
+    # 路徑從磁碟機代號（前面不接英數字）或分隔符開始，由「分隔符＋一段名稱」組成，所以貼在前面的文字（`MODULE=`）
+    # 不會被吃掉；前面是 file:// 時換成 URL 形式的真正目標
+    # A path starts at a drive letter (not after a letter or digit) or a separator and is made of "separator +
+    # segment", so text right before it (`MODULE=`) is kept; after file:// the real target goes in as a URL path
+    pattern = re.compile(
+        r"(?P<url>file://)?(?P<path>(?:(?<![A-Za-z0-9])[A-Za-z]:)?(?:" + sep + r"[^\s'\"()<>|,;=\\/]*)*?" + sep
+        + token + sep + "+" + re.escape(name) + r")(?![A-Za-z0-9_.-])"
+        + r"(?P<tail>(?:" + sep + r"[^\s'\"()<>|,;=\\/:]+)*)",
+        re.IGNORECASE,
+    )
+    windows = sys.platform == "win32" if windows is None else windows
+    url_path = base_dir.replace("\\", "/")
+    if not url_path.startswith("/"):
+        url_path = "/" + url_path
+
+    def replace(match: "re.Match[str]") -> str:
+        tail = match.group("tail")
+        if match.group("url"):
+            return "file://" + url_path + tail
+        if windows:
+            tail = re.sub(r"(?<!/)/(?!/)", lambda _m: "\\", tail)
+        return base_dir + tail
+    return pattern.sub(replace, text)
+
+
+def _copy_name(base_dir: str) -> str:
+    """目標副本的目錄名稱：與目標相同，讓套件形式的目標（目標目錄本身是套件）照樣以原名匯入。
+    The target copy's directory name: the target's own, so a package target (the target directory is itself a
+    package) is still imported under its name."""
+    return os.path.basename(base_dir.rstrip("/\\")) or "target"
+
+
 class LocalSubprocessSandbox:
     """
     用來執行測試腳本與動態酬載的子行程沙盒。
     提供行程隔離、允許清單式的環境變數（不含 API 金鑰或憑證）、
     會砍掉整個行程樹的逾時強制、逐一測試的 JUnit XML 回報，
     以及自動蒐集程式碼涵蓋率。
-    產生的測試檔與涵蓋率資料放在用完即丟的暫存目錄裡，
-    絕不會放進目標程式碼庫。
+    產生的測試檔與涵蓋率資料放在用完即丟的暫存目錄裡，絕不會放進目標程式碼庫；
+    測試在目標的暫存副本裡執行，相對路徑的寫入與刪除只會落在副本（#351）。
     注意：這不是資安邊界。產生的程式碼仍以目前使用者的身分執行，且擁有
     檔案系統與網路存取；不受信任的目標請改用 DockerSandbox（sandbox_provider: docker）。
     Subprocess sandbox for executing test scripts and dynamic payloads.
     Provides process isolation, an allowlisted environment (no API keys or credentials),
     timeout enforcement that kills the whole process tree, per-test JUnit XML reporting,
     and automatic code coverage collection.
-    Generated test files and coverage data are kept in a throwaway temp directory,
-    never inside the target codebase.
+    Generated test files and coverage data are kept in a throwaway temp directory, never inside the target
+    codebase; tests run in a throwaway copy of the target, so relative-path writes and deletes land in the copy (#351).
     NOTE: this is NOT a security boundary. Generated code still runs as the current user with
     filesystem and network access; use DockerSandbox (sandbox_provider: docker) for untrusted targets.
     """
@@ -451,9 +542,13 @@ class LocalSubprocessSandbox:
         base_dir = os.path.abspath(working_dir or os.getcwd())
 
         run_dir = tempfile.mkdtemp(prefix="vibe_sandbox_")
-        for filename, code in files.items():
-            with open(os.path.join(run_dir, filename), "w", encoding="utf-8") as f:
-                f.write(self._prepare_code(code, base_dir))
+        # 測試在目標的暫存副本裡執行（容器沙盒改用唯讀掛載，回傳 None）：測試程式碼裡真正目標的路徑改寫成副本，
+        # 輸出裡副本的路徑再改寫回真正的目標（#351）
+        # Tests run in a throwaway copy of the target (container sandboxes use their read-only mount and return None):
+        # the real target's paths in the test code are rewritten to the copy, and the copy's paths in the output back
+        # to the real target (#351)
+        copy_root: Optional[str] = None
+        exec_dir = base_dir
         junit_path = os.path.join(run_dir, "junit.xml")
 
         start_time = time.time()
@@ -461,8 +556,23 @@ class LocalSubprocessSandbox:
             harden_harness_process()
         cmd: Optional[List[str]] = None
         try:
+            # 複製與寫入都在 try 裡：任何一步失敗或被中斷，finally 都會刪掉執行目錄與副本
+            # Copying and writing both happen inside the try: whichever step fails or is interrupted, the finally
+            # removes the run directory and the copy
+            copy_root = self._copy_target(base_dir, exclude=[run_dir])
+            to_copy: List[Tuple[str, str]] = []
+            if copy_root is not None:
+                exec_dir = os.path.join(copy_root, _copy_name(base_dir))
+                to_copy = copy_path_mapping(base_dir, exec_dir)
+            for filename, code in files.items():
+                with open(os.path.join(run_dir, filename), "w", encoding="utf-8") as f:
+                    f.write(self._prepare_code(rewrite_host_paths(code, to_copy), exec_dir))
+            if coverage_target and to_copy:
+                coverage_target = rewrite_host_paths(os.path.abspath(coverage_target), to_copy)
+            # 執行時間不含複製 ／ the run's duration leaves the copy out
+            start_time = time.time()
             cmd, cwd, env = self._build_command(
-                run_dir, list(files), base_dir, collect_coverage, coverage_target, custom_env, timeout
+                run_dir, list(files), exec_dir, collect_coverage, coverage_target, custom_env, timeout
             )
             try:
                 returncode, stdout, stderr = self._run(
@@ -477,6 +587,9 @@ class LocalSubprocessSandbox:
             duration = time.time() - start_time
             if collect_coverage:
                 stderr = self._clean_coverage_stderr(stderr)
+            if copy_root is not None:
+                stdout = map_copy_paths_back(stdout, copy_root, _copy_name(base_dir), base_dir)
+                stderr = map_copy_paths_back(stderr, copy_root, _copy_name(base_dir), base_dir)
             if returncode is None:
                 self._after_timeout(cmd)
                 return SandboxRun(TIMEOUT_EXIT_CODE, stdout, (
@@ -489,7 +602,7 @@ class LocalSubprocessSandbox:
                 return SandboxRun(EXECUTION_FAILURE_EXIT_CODE, stdout, stderr, duration)
 
             coverage_percent, js_coverage = self._collect_coverage(
-                run_dir, stdout, base_dir, coverage_target
+                run_dir, stdout, exec_dir, coverage_target
             ) if collect_coverage else (None, None)
             # 被測程式碼可以把 junit.xml 換成 symlink、FIFO 或巨大的檔案：安全地讀回，拒絕時把原因放在 stderr 最前面
             # （「沙盒沒有產生報告」的原因只顯示 stderr 的開頭）
@@ -499,12 +612,46 @@ class LocalSubprocessSandbox:
             junit_xml, refusal = read_untrusted_file(junit_path, MAX_REPORT_BYTES)
             if refusal:
                 stderr = f"{refusal}\n{stderr}" if stderr else refusal
+            if junit_xml is not None and copy_root is not None:
+                junit_xml = map_copy_paths_back(junit_xml, copy_root, _copy_name(base_dir), base_dir)
             return SandboxRun(returncode, stdout, stderr, duration, coverage_percent, junit_xml, js_coverage)
         except Exception as e:
             duration = time.time() - start_time
             return SandboxRun(EXECUTION_FAILURE_EXIT_CODE, "", f"Execution failed: {str(e)}", duration)
         finally:
             shutil.rmtree(run_dir, ignore_errors=True)
+            if copy_root is not None:
+                shutil.rmtree(copy_root, ignore_errors=True)
+
+    def _copy_target(self, base_dir: str, exclude: Sequence[str] = ()) -> Optional[str]:
+        """把目標複製進一個新的暫存目錄（`<暫存目錄>/<目標名稱>`），回傳暫存目錄；測試的相對路徑寫入與刪除只會落在
+        複本（#351）。略過的項目與突變測試的複本相同（`_copy_ignore`：SKIPPED_DIRS、點開頭的目錄、指向目錄的連結、
+        不安全的檔案），目標的 node_modules 以連結接回，讓 Node 照舊解析得到。複本大小由 harness 在稽核開始前以
+        `sandbox_max_copy_mb` 檢查。`exclude` 是不複製的目錄（這次執行的執行目錄）。
+        Copies the target into a fresh temp directory (`<temp dir>/<target name>`) and returns the temp directory; a
+        test's relative-path writes and deletes land in the copy only (#351). What is left out matches the mutation
+        copy (`_copy_ignore`: SKIPPED_DIRS, dot directories, links to directories, unsafe files); the target's
+        node_modules is linked back so Node still resolves it. The harness checks the copy size against
+        `sandbox_max_copy_mb` before the audit. `exclude` lists directories not to copy (this run's run directory)."""
+        from vibeharness.core.mutation import _copy_ignore
+        copy_root = tempfile.mkdtemp(prefix="vibe_target_")
+        try:
+            copy_dir = os.path.join(copy_root, _copy_name(base_dir))
+            skipped = _copy_ignore(os.path.realpath(base_dir))
+            # 暫存目錄可能在目標底下（TMPDIR 指進目標）：副本與執行目錄本身不複製，否則 copytree 會把自己複製進自己
+            # The temp directory may sit under the target (TMPDIR pointing into it): the copy and the run directories
+            # themselves are not copied, or copytree would copy itself into itself
+            own = {os.path.realpath(copy_root), *(os.path.realpath(d) for d in exclude)}
+
+            def ignore(directory: str, names: List[str]) -> List[str]:
+                return skipped(directory, names) + [
+                    n for n in names if os.path.realpath(os.path.join(directory, n)) in own]
+            shutil.copytree(base_dir, copy_dir, ignore=ignore)
+            link_node_modules(copy_dir, base_dir)
+        except BaseException:
+            shutil.rmtree(copy_root, ignore_errors=True)
+            raise
+        return copy_root
 
     def _effective_timeout(self, timeout_seconds: Optional[int]) -> int:
         """這次執行實際的逾時（秒）：沒給或非正數（設定驗證交給 harness）時退回沙盒自己的批次預算，

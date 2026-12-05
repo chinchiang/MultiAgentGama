@@ -92,7 +92,11 @@ def test_sandbox_home_is_the_per_run_directory_and_pytest_still_runs(tmp_path):
 
 @posix_only
 def test_child_holding_stdout_does_not_turn_a_pass_into_a_timeout_and_is_killed(tmp_path):
+    # pid 檔放在目標以外：指向目標內部的路徑會改寫進暫存副本，執行完就刪掉（#351）
+    # The pid file lives outside the target: a path into the target is rewritten into the throwaway copy (#351)
     pid_file = tmp_path / "child.pid"
+    target = tmp_path / "target"
+    target.mkdir()
     code = (
         "import subprocess, sys\n"
         "def test_spawns_server():\n"
@@ -102,7 +106,7 @@ def test_child_holding_stdout_does_not_turn_a_pass_into_a_timeout_and_is_killed(
     )
     start = time.monotonic()
     run = LocalSubprocessSandbox(timeout_seconds=30).execute_pytest_files(
-        {"test_server.py": code}, working_dir=str(tmp_path)
+        {"test_server.py": code}, working_dir=str(target)
     )
     elapsed = time.monotonic() - start
     assert run.exit_code == 0, run.stdout[-2000:] + run.stderr[-2000:]

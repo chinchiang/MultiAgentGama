@@ -50,6 +50,7 @@ global:
                                   # --max-old-space-size instead) for the pytest process tree, besides a CPU-time cap of the
                                   # batch budget + 10 s and a per-file size cap; 0 disables the memory cap only (the CPU and
                                   # file-size caps stay). Not a security boundary
+  sandbox_max_copy_mb: 200        # 僅 local_subprocess：每次執行所用的目標暫存副本上限（略過 SKIPPED_DIRS 後），超過就在稽核前以 exit 5 結束 ／ local_subprocess only: cap of the throwaway target copy each run uses (after SKIPPED_DIRS); above it the run stops with exit 5 before the audit
   # 突變測試（選用）：對已通過的白箱測試所涵蓋的函式做確定性的小改動，檢查測試會不會失敗；不呼叫模型。
   # CLI 的 --mutation／--no-mutation 優先於 mutation_testing；分數低於 mutation_min_score、被上限截斷或沒有結論時加證據缺口（不影響 NEEDS_FIXES）
   # Mutation testing (optional): applies small deterministic changes to the functions the passing white-box tests cover and

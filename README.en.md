@@ -365,6 +365,7 @@ MultiAgentGama/
 │   ├── test_review_sanitize.py         # Credential formats, invisible characters, injection markers, channel tags
 │   ├── test_review_sanitize_blackbox_fixes.py # Placeholder credentials, VH-AI-008/009 precision, port check, aborting calls
 │   ├── test_review_whitebox_fixes.py   # Routes, nested Python definitions, scanner rules, severity, untrusted finding text
+│   ├── test_sandbox_target_copy.py     # Local sandboxes run tests in a throwaway target copy: relative writes leave the target unchanged, reads work, output paths map back, the copy cap stops before the audit (#351)
 │   ├── test_sdist_script.py            # test_sdist.py: pytest runs in the extracted sdist with VIBEHARNESS_SDIST, a failed build stops, `..` paths are refused
 │   ├── test_settings.py                # Settings through load_settings: every key's null / 0 rule, validation order, Discovered config policy, overrides
 │   ├── test_shared_marks.py            # The shared Node markers fail, skip or run as the rule says, and assert_only_gap still shows both Verdicts when it fails
