@@ -110,6 +110,28 @@ def test_a_short_name_two_methods_end_with_stays_an_unknown_location(scripted, t
     assert {f.file_path for f in findings} == {UNKNOWN_FILE}
 
 
+
+def test_one_file_spelled_relative_and_absolute_is_not_an_ambiguous_name(scripted, tmp_path, monkeypatch):
+    """同一個檔案的相對與絕對寫法是同一個檔案：回報的名稱照樣解析，不算歧義（與 symbol_for_finding 同一條規則，#349）。
+    One file spelled relative and absolute is one file: the reported name still resolves and is not ambiguous (the
+    same rule as symbol_for_finding, #349)."""
+    from vibeharness.agents.whitebox.multi_reviewer import HeterogeneousReviewerEnsemble
+    from vibeharness.core.models import CodeSymbol
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text("def handler(req):\n    return req\n", encoding="utf-8")
+
+    def sym(path):
+        return CodeSymbol(name="handler", symbol_type="function", file_path=path, line_start=1, line_end=2,
+                          signature="handler(req)", source_code="def handler(req):\n    return req\n")
+    symbols = [sym("app.py"), sym(str(tmp_path / "app.py"))]
+    transport = scripted({"whitebox_reviewer_*": {"findings": [
+        {"symbol_name": "handler", "severity": "HIGH", "title": "t", "description": "d"}]}})
+    findings = HeterogeneousReviewerEnsemble(LLMGateway(CONFIG, execution_mode="live", transport=transport)).review_symbols(
+        symbols, root_dir=str(tmp_path))
+    assert findings and UNKNOWN_FILE not in {f.file_path for f in findings}, "one file's two spellings were ambiguous"
+
+
 # --- 驗證者與測試產生器看到同一段程式碼 ／ The verifier and the test generator see the same code ----------
 
 def test_the_verifier_and_the_test_generator_show_the_same_code_for_each_finding(fake_live, tmp_path):

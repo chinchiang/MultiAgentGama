@@ -272,7 +272,9 @@ class HeterogeneousReviewerEnsemble:
             [s for s in qualified if len(s.name) == longest],
         )
         for hits in rules:
-            if len({(s.file_path, s.name) for s in hits}) > 1:
+            # 同一個檔案的不同寫法（相對／絕對）不算歧義，與 symbol_for_finding 一樣先轉成絕對路徑
+            # Two spellings of one file (relative / absolute) are not ambiguous: made absolute first, as in symbol_for_finding
+            if len({(os.path.abspath(s.file_path), s.name) for s in hits}) > 1:
                 where = ", ".join(sorted({f"{os.path.basename(s.file_path)}:{s.name}" for s in hits}))
                 logger.warning(bi(f"回報的符號名稱 '{log_safe(wanted[:80])}' 有歧義（{where}）；發現保持未知位置",
                                   f"Reported symbol name '{log_safe(wanted[:80])}' is ambiguous ({where}); "

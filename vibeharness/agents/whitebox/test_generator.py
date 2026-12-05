@@ -150,9 +150,9 @@ class WhiteboxTestGenerator:
         unresolved: List[str] = []
         for idx, finding in enumerate(findings):
             if idx not in located:
-                logger.warning(bi(f"發現 {finding.finding_id} 對不上目標裡的任何符號（未知位置）；不產生模型測試，改用目標推導的探測。",
+                logger.warning(bi(f"發現 {finding.finding_id} 對不上目標裡的任何符號（未知位置）；不產生模型測試。",
                                   f"Finding {finding.finding_id} does not resolve to any target symbol (Unknown location); "
-                                  "no model test is generated, target-derived probes are used instead."))
+                                  "no model test is generated."))
                 unresolved.append(finding.finding_id)
                 continue
             tests, has_valid_test = next(outcomes)

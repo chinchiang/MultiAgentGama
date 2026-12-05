@@ -321,8 +321,8 @@ class MultiModelDebater:
             return []
         # 與測試產生器同一條規則（symbol_for_finding，#349）；照符號的順序列出，每個符號只列一次
         # The same rule as the test generator (symbol_for_finding, #349); listed in symbol order, each symbol once
-        wanted = {id(sym) for sym in (symbol_for_finding(findings[i], symbols) for i in idxs) if sym is not None}
-        relevant = [s for s in symbols if id(s) in wanted]
+        matched_ids = {id(sym) for sym in (symbol_for_finding(findings[i], symbols) for i in idxs) if sym is not None}
+        relevant = [s for s in symbols if id(s) in matched_ids]
         if not relevant:
             return []
         root = target_root(root_dir, relevant[0].file_path)
