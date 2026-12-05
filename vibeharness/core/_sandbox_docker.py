@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import uuid
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from vibeharness.core import sandbox as _sandbox
 from vibeharness.core.i18n import bi
@@ -160,6 +160,11 @@ class DockerSandbox(_sandbox.LocalSubprocessSandbox):
 
     def _prepare_code(self, code: str, base_dir: str) -> str:
         return rewrite_host_paths(code, self._path_mapping(base_dir))
+
+    def _copy_target(self, base_dir: str, exclude: Sequence[str] = ()) -> Optional[str]:
+        # 容器以唯讀掛載目標並以它為工作目錄：寫入會失敗，不需要副本（#351）
+        # The container mounts the target read-only as its working directory: writes fail, so no copy is needed (#351)
+        return None
 
     @staticmethod
     def _csv_mount_field(key: str, value: str) -> str:

@@ -8,7 +8,7 @@ import shutil  # noqa: F401  # 供呼叫端與測試透過 sandbox.shutil 修補
 import signal
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Protocol, Tuple, List
+from typing import Any, Dict, Optional, Protocol, Sequence, Tuple, List
 
 from vibeharness.core.i18n import bi
 from vibeharness.core.jscoverage import JsLineCoverage
@@ -383,22 +383,50 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True) -> List[
     return sorted(found)
 
 
+def check_target_copy_size(work_dir: str, max_copy_mb: int, providers: Sequence[str]) -> None:
+    """稽核開始前的檢查（#351）：`providers`（Python 與 Node 沙盒）有任一是 local_subprocess 時，每次執行都會複製
+    目標，所以複本（略過的項目與 `_copy_target` 相同）超過 `max_copy_mb` 就以 ConfigError（exit 5）結束，不會跑到
+    一半、也不會退回在目標裡原地執行。都用 docker 時不需要副本，不檢查。
+    The pre-audit check (#351): when either of `providers` (the Python and the Node sandbox) is local_subprocess, every
+    run copies the target, so a copy (leaving out what `_copy_target` leaves out) over `max_copy_mb` ends with a
+    ConfigError (exit 5) instead of failing midway or falling back to running inside the target. With docker for
+    both no copy is made and nothing is checked."""
+    if "local_subprocess" not in providers:
+        return
+    from vibeharness.core.mutation import _copy_size
+    from vibeharness.core.settings import ConfigError
+    limit = max(1, max_copy_mb) * 1024 * 1024
+    if _copy_size(work_dir, limit) > limit:
+        raise ConfigError(bi(
+            f"目標（略過 SKIPPED_DIRS 後）超過本機沙盒的複本上限 {max_copy_mb} MB：本機沙盒在目標的暫存副本裡執行測試；"
+            "請調高 global.sandbox_max_copy_mb，或改用 --sandbox docker",
+            f"the target (after SKIPPED_DIRS) exceeds the local sandbox's {max_copy_mb} MB copy cap: the local sandbox "
+            "runs tests in a throwaway copy of the target; raise global.sandbox_max_copy_mb or use --sandbox docker"))
+
+
+def _copy_name(base_dir: str) -> str:
+    """目標副本的目錄名稱：與目標相同，讓套件形式的目標（目標目錄本身是套件）照樣以原名匯入。
+    The target copy's directory name: the target's own, so a package target (the target directory is itself a
+    package) is still imported under its name."""
+    return os.path.basename(base_dir.rstrip("/\\")) or "target"
+
+
 class LocalSubprocessSandbox:
     """
     用來執行測試腳本與動態酬載的子行程沙盒。
     提供行程隔離、允許清單式的環境變數（不含 API 金鑰或憑證）、
     會砍掉整個行程樹的逾時強制、逐一測試的 JUnit XML 回報，
     以及自動蒐集程式碼涵蓋率。
-    產生的測試檔與涵蓋率資料放在用完即丟的暫存目錄裡，
-    絕不會放進目標程式碼庫。
+    產生的測試檔與涵蓋率資料放在用完即丟的暫存目錄裡，絕不會放進目標程式碼庫；
+    測試在目標的暫存副本裡執行，相對路徑的寫入與刪除只會落在副本（#351）。
     注意：這不是資安邊界。產生的程式碼仍以目前使用者的身分執行，且擁有
     檔案系統與網路存取；不受信任的目標請改用 DockerSandbox（sandbox_provider: docker）。
     Subprocess sandbox for executing test scripts and dynamic payloads.
     Provides process isolation, an allowlisted environment (no API keys or credentials),
     timeout enforcement that kills the whole process tree, per-test JUnit XML reporting,
     and automatic code coverage collection.
-    Generated test files and coverage data are kept in a throwaway temp directory,
-    never inside the target codebase.
+    Generated test files and coverage data are kept in a throwaway temp directory, never inside the target
+    codebase; tests run in a throwaway copy of the target, so relative-path writes and deletes land in the copy (#351).
     NOTE: this is NOT a security boundary. Generated code still runs as the current user with
     filesystem and network access; use DockerSandbox (sandbox_provider: docker) for untrusted targets.
     """
@@ -451,9 +479,29 @@ class LocalSubprocessSandbox:
         base_dir = os.path.abspath(working_dir or os.getcwd())
 
         run_dir = tempfile.mkdtemp(prefix="vibe_sandbox_")
+        # 測試在目標的暫存副本裡執行（容器沙盒改用唯讀掛載，回傳 None）：測試程式碼裡真正目標的路徑改寫成副本，
+        # 輸出裡副本的路徑再改寫回真正的目標（#351）
+        # Tests run in a throwaway copy of the target (container sandboxes use their read-only mount and return None):
+        # the real target's paths in the test code are rewritten to the copy, and the copy's paths in the output back
+        # to the real target (#351)
+        copy_root: Optional[str] = None
+        exec_dir = base_dir
+        to_copy: List[Tuple[str, str]] = []
+        try:
+            copy_root = self._copy_target(base_dir, exclude=[run_dir])
+        except Exception as e:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            return SandboxRun(EXECUTION_FAILURE_EXIT_CODE, "", f"Execution failed: could not copy the target: {e}", 0.0)
+        if copy_root is not None:
+            exec_dir = os.path.join(copy_root, _copy_name(base_dir))
+            to_copy = [(base_dir, exec_dir)]
+            if os.path.realpath(base_dir) != base_dir:
+                to_copy.append((os.path.realpath(base_dir), exec_dir))
         for filename, code in files.items():
             with open(os.path.join(run_dir, filename), "w", encoding="utf-8") as f:
-                f.write(self._prepare_code(code, base_dir))
+                f.write(self._prepare_code(rewrite_host_paths(code, to_copy), exec_dir))
+        if coverage_target and to_copy:
+            coverage_target = rewrite_host_paths(os.path.abspath(coverage_target), to_copy)
         junit_path = os.path.join(run_dir, "junit.xml")
 
         start_time = time.time()
@@ -462,7 +510,7 @@ class LocalSubprocessSandbox:
         cmd: Optional[List[str]] = None
         try:
             cmd, cwd, env = self._build_command(
-                run_dir, list(files), base_dir, collect_coverage, coverage_target, custom_env, timeout
+                run_dir, list(files), exec_dir, collect_coverage, coverage_target, custom_env, timeout
             )
             try:
                 returncode, stdout, stderr = self._run(
@@ -477,6 +525,8 @@ class LocalSubprocessSandbox:
             duration = time.time() - start_time
             if collect_coverage:
                 stderr = self._clean_coverage_stderr(stderr)
+            from_copy = [(exec_dir, base_dir)] if copy_root is not None else []
+            stdout, stderr = rewrite_host_paths(stdout, from_copy), rewrite_host_paths(stderr, from_copy)
             if returncode is None:
                 self._after_timeout(cmd)
                 return SandboxRun(TIMEOUT_EXIT_CODE, stdout, (
@@ -489,7 +539,7 @@ class LocalSubprocessSandbox:
                 return SandboxRun(EXECUTION_FAILURE_EXIT_CODE, stdout, stderr, duration)
 
             coverage_percent, js_coverage = self._collect_coverage(
-                run_dir, stdout, base_dir, coverage_target
+                run_dir, stdout, exec_dir, coverage_target
             ) if collect_coverage else (None, None)
             # 被測程式碼可以把 junit.xml 換成 symlink、FIFO 或巨大的檔案：安全地讀回，拒絕時把原因放在 stderr 最前面
             # （「沙盒沒有產生報告」的原因只顯示 stderr 的開頭）
@@ -499,12 +549,46 @@ class LocalSubprocessSandbox:
             junit_xml, refusal = read_untrusted_file(junit_path, MAX_REPORT_BYTES)
             if refusal:
                 stderr = f"{refusal}\n{stderr}" if stderr else refusal
+            if junit_xml is not None:
+                junit_xml = rewrite_host_paths(junit_xml, from_copy)
             return SandboxRun(returncode, stdout, stderr, duration, coverage_percent, junit_xml, js_coverage)
         except Exception as e:
             duration = time.time() - start_time
             return SandboxRun(EXECUTION_FAILURE_EXIT_CODE, "", f"Execution failed: {str(e)}", duration)
         finally:
             shutil.rmtree(run_dir, ignore_errors=True)
+            if copy_root is not None:
+                shutil.rmtree(copy_root, ignore_errors=True)
+
+    def _copy_target(self, base_dir: str, exclude: Sequence[str] = ()) -> Optional[str]:
+        """把目標複製進一個新的暫存目錄（`<暫存目錄>/<目標名稱>`），回傳暫存目錄；測試的相對路徑寫入與刪除只會落在
+        複本（#351）。略過的項目與突變測試的複本相同（`_copy_ignore`：SKIPPED_DIRS、點開頭的目錄、指向目錄的連結、
+        不安全的檔案），目標的 node_modules 以連結接回，讓 Node 照舊解析得到。複本大小由 harness 在稽核開始前以
+        `sandbox_max_copy_mb` 檢查。`exclude` 是不複製的目錄（這次執行的執行目錄）。
+        Copies the target into a fresh temp directory (`<temp dir>/<target name>`) and returns the temp directory; a
+        test's relative-path writes and deletes land in the copy only (#351). What is left out matches the mutation
+        copy (`_copy_ignore`: SKIPPED_DIRS, dot directories, links to directories, unsafe files); the target's
+        node_modules is linked back so Node still resolves it. The harness checks the copy size against
+        `sandbox_max_copy_mb` before the audit. `exclude` lists directories not to copy (this run's run directory)."""
+        from vibeharness.core.mutation import _copy_ignore
+        copy_root = tempfile.mkdtemp(prefix="vibe_target_")
+        try:
+            copy_dir = os.path.join(copy_root, _copy_name(base_dir))
+            skipped = _copy_ignore(os.path.realpath(base_dir))
+            # 暫存目錄可能在目標底下（TMPDIR 指進目標）：副本與執行目錄本身不複製，否則 copytree 會把自己複製進自己
+            # The temp directory may sit under the target (TMPDIR pointing into it): the copy and the run directories
+            # themselves are not copied, or copytree would copy itself into itself
+            own = {os.path.realpath(copy_root), *(os.path.realpath(d) for d in exclude)}
+
+            def ignore(directory: str, names: List[str]) -> List[str]:
+                return skipped(directory, names) + [
+                    n for n in names if os.path.realpath(os.path.join(directory, n)) in own]
+            shutil.copytree(base_dir, copy_dir, ignore=ignore)
+            link_node_modules(copy_dir, base_dir)
+        except BaseException:
+            shutil.rmtree(copy_root, ignore_errors=True)
+            raise
+        return copy_root
 
     def _effective_timeout(self, timeout_seconds: Optional[int]) -> int:
         """這次執行實際的逾時（秒）：沒給或非正數（設定驗證交給 harness）時退回沙盒自己的批次預算，

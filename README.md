@@ -365,6 +365,7 @@ MultiAgentGama/
 │   ├── test_review_sanitize.py         # 憑證格式、隱形字元、注入標記、通道標籤
 │   ├── test_review_sanitize_blackbox_fixes.py # 佔位憑證、VH-AI-008/009 精確度、連接埠檢查、中止呼叫
 │   ├── test_review_whitebox_fixes.py   # 路由、Python 巢狀定義、掃描規則、嚴重度、不可信的發現文字
+│   ├── test_sandbox_target_copy.py     # 本機沙盒在暫存的目標副本裡執行：相對路徑寫入不改目標、讀取照常、輸出路徑映射回目標、超過複本上限在稽核前結束（#351）
 │   ├── test_sdist_script.py            # test_sdist.py：在解開的 sdist 裡跑 pytest、帶 VIBEHARNESS_SDIST、建置失敗即停、拒絕 .. 路徑
 │   ├── test_settings.py                # 透過 load_settings 測試設定：每個鍵的 null／0 規則、驗證順序、探索到的設定檔政策、覆寫值
 │   ├── test_shared_marks.py            # 共用 Node 標記依規則失敗、略過或執行，assert_only_gap 失敗時仍寫出兩邊的判定

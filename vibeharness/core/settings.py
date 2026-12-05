@@ -349,10 +349,11 @@ _DISCOVERED_COST_LIMIT_KEYS = (
     "max_model_calls", "max_concurrent_calls", "max_output_tokens", "retry_invalid_output", "max_retries",
     "max_files", "max_file_bytes", "timeout_seconds", "sandbox_memory_mb", "sandbox_timeout_seconds",
     "per_test_timeout_seconds", "mutation_max_mutants", "mutation_max_copy_mb", "mutation_timeout_seconds",
+    "sandbox_max_copy_mb",
 )
 _ZERO_MEANS_DEFAULT_KEYS = frozenset({
     "max_model_calls", "max_concurrent_calls", "max_files", "max_file_bytes",
-    "sandbox_timeout_seconds", "per_test_timeout_seconds", "mutation_max_copy_mb",
+    "sandbox_timeout_seconds", "per_test_timeout_seconds", "mutation_max_copy_mb", "sandbox_max_copy_mb",
 })
 # 每個 whitebox_reviewer_* 代理都會審查每個符號，新增一個就多一整輪付費呼叫；其 name 與 focus 會直接拼入系統提示詞，
 # 自動發現的設定檔只能沿用同一代理的內建值（或省略／設為 null）；驗證者則依模型別名去重，數量有上限
@@ -374,7 +375,7 @@ def _builtin_cost_default(key: str) -> Optional[int]:
         "sandbox_timeout_seconds": DEFAULT_SANDBOX_TIMEOUT_SECONDS,
         "per_test_timeout_seconds": DEFAULT_PER_TEST_TIMEOUT_SECONDS,
         "mutation_max_mutants": DEFAULT_MUTATION_MAX_MUTANTS, "mutation_max_copy_mb": DEFAULT_MAX_COPY_MB,
-        "mutation_timeout_seconds": DEFAULT_PER_TEST_TIMEOUT_SECONDS,
+        "mutation_timeout_seconds": DEFAULT_PER_TEST_TIMEOUT_SECONDS, "sandbox_max_copy_mb": DEFAULT_MAX_COPY_MB,
     }
     return defaults[key]
 
@@ -571,7 +572,8 @@ KNOWN_GLOBAL_KEYS = frozenset({
     "docker_pids_limit", "exclude", "execution_mode", "include", "max_concurrent_calls", "max_file_bytes", "max_files",
     "max_model_calls", "max_output_tokens", "max_retries", "mutation_max_copy_mb", "mutation_max_mutants",
     "mutation_min_score", "mutation_testing", "mutation_timeout_seconds", "node_bin", "per_test_timeout_seconds",
-    "retry_invalid_output", "sandbox_memory_mb", "sandbox_node_provider", "sandbox_provider", "sandbox_timeout_seconds",
+    "retry_invalid_output", "sandbox_max_copy_mb", "sandbox_memory_mb", "sandbox_node_provider", "sandbox_provider",
+    "sandbox_timeout_seconds",
     "timeout_seconds",
 })
 KNOWN_MODEL_KEYS = frozenset({
@@ -783,6 +785,8 @@ class SandboxSettings:
     per_test_timeout: int
     memory_mb: int  # 0 表示停用上限 ／ 0 disables the cap
     docker: DockerSettings = field(default_factory=DockerSettings)
+    # 本機沙盒的目標副本上限（MB），稽核開始前檢查（#351） ／ the local sandboxes' target-copy cap (MB), checked before the audit (#351)
+    max_copy_mb: int = DEFAULT_MAX_COPY_MB
 
 
 @dataclass(frozen=True)
@@ -1142,7 +1146,9 @@ def _sandbox_settings(g: Mapping[str, Any]) -> Tuple[SandboxSettings, NodeSettin
         provider=node_provider, node_bin=raw_node_bin.strip() if isinstance(raw_node_bin, str) else "node",
         image=node_image.strip() if isinstance(node_image, str) else DEFAULT_DOCKER_NODE_IMAGE,
     )
-    sandbox = SandboxSettings(provider=provider, timeout=timeout, per_test_timeout=per_test, memory_mb=memory_mb, docker=docker)
+    max_copy_mb = positive_int(g.get("sandbox_max_copy_mb"), "sandbox_max_copy_mb") or DEFAULT_MAX_COPY_MB
+    sandbox = SandboxSettings(provider=provider, timeout=timeout, per_test_timeout=per_test, memory_mb=memory_mb, docker=docker,
+                              max_copy_mb=max_copy_mb)
     return sandbox, node
 
 
