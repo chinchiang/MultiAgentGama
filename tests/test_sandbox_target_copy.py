@@ -203,3 +203,51 @@ def test_a_negative_copy_cap_fails_at_start_up(tmp_path):
 
     with pytest.raises(Exception, match="sandbox_max_copy_mb"):
         _commander(tmp_path, sandbox_max_copy_mb=-5)
+
+
+def test_a_package_target_is_imported_and_measured_from_the_copy(tmp_path):
+    """目標本身是套件時，匯入要經由副本的父目錄（header 與匯入說明都插入父目錄）：模組旁邊的寫入落在副本，
+    涵蓋率量的是副本裡被載入的程式碼（三行全跑到，100%）。
+    When the target is itself a package, imports go through the copy's parent (the header and the import
+    instructions both put the parent on sys.path): a write next to the module lands in the copy, and coverage
+    measures the code loaded from the copy (all three lines run, 100%)."""
+    from vibeharness.core.models import GeneratedTest, TestStatus
+    from vibeharness.runners.test_executor import TestSuiteExecutor
+
+    target = tmp_path / "src" / "shop"
+    target.mkdir(parents=True)
+    (target / "__init__.py").write_text("", encoding="utf-8")
+    (target / "app.py").write_text("def total(items):\n    return sum(items)\n", encoding="utf-8")
+    before = _snapshot(target)
+    code = ("import os\n"
+            "import shop.app\n"
+            "from shop.app import total\n\n\n"
+            "def test_total():\n"
+            "    with open(os.path.join(os.path.dirname(shop.app.__file__), 'side.txt'), 'w') as f:\n"
+            "        f.write('x')\n"
+            "    assert total([1, 2]) == 3\n")
+    test = GeneratedTest(test_id="WB-PKG", test_type="whitebox_unit", target_component="x", title="t", rationale="r",
+                         expected_outcome="e", code=code)
+
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
+        [test], working_dir=str(target), collect_coverage=True)
+
+    assert suite.results[0].status == TestStatus.PASSED, suite.results[0].failure_reason
+    assert _snapshot(target) == before, "the package was imported from the real target, not the copy"
+    assert suite.python_coverage_pct == 100.0
+
+
+def test_on_windows_the_copy_path_written_into_test_code_is_a_valid_string_literal():
+    """Windows 上測試程式碼裡跳脫過的路徑（repr 形式 `'C:\\\\proj\\\\app'`）換成副本時，副本路徑用正斜線：換進去的
+    反斜線路徑會在字串裡變成 `\\U` 之類的跳脫，讓測試模組編譯不過。
+    On Windows, a repr-escaped path in the test code (`'C:\\\\proj\\\\app'`) is replaced by the copy's path in forward
+    slashes: a backslash path dropped in would become escapes such as `\\U` and the test module would not compile."""
+    from vibeharness.core.sandbox import copy_path_mapping, rewrite_host_paths
+
+    header = "import sys\nsys.path.insert(0, " + repr("C:\\proj\\app") + ")\n"
+    mapping = copy_path_mapping("C:\\proj\\app", "C:\\Users\\me\\AppData\\Local\\Temp\\vibe_target_x\\app",
+                                windows=True)
+    rewritten = rewrite_host_paths(header, mapping, windows=True)
+
+    compile(rewritten, "test_vh.py", "exec")
+    assert "C:/Users/me/AppData/Local/Temp/vibe_target_x/app" in rewritten, rewritten

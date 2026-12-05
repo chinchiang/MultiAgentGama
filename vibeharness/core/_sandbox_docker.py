@@ -35,10 +35,12 @@ def container_target_dir(host_dir: str) -> str:
 def rewrite_host_paths(text: str, mapping: List[Tuple[str, str]], windows: Optional[bool] = None) -> str:
     """
     把每個已對應主機目錄底下的主機路徑，換成對應的容器路徑。
+    本機沙盒也用它把目標對到暫存副本，再把副本對回目標（#351）。
     產生的測試內嵌有主機的絕對路徑（sys.path 插入、importlib 的檔案位置）；在容器內
     這些路徑必須指向掛載點。在 Windows 上，路徑的原始、repr 跳脫與正斜線三種形式
     都以不分大小寫方式比對，而反斜線分隔符會變成 '/'。
     Replaces host paths under each mapped host directory with the corresponding container path.
+    The local sandboxes use it too, to map the target to its throwaway copy and the copy back (#351).
     Generated tests embed absolute host paths (sys.path inserts, importlib file locations); inside the
     container those must point at the mount. On Windows the raw, repr-escaped and forward-slash forms of
     the path are matched case-insensitively and backslash separators become '/'.

@@ -404,6 +404,28 @@ def check_target_copy_size(work_dir: str, max_copy_mb: int, providers: Sequence[
             "runs tests in a throwaway copy of the target; raise global.sandbox_max_copy_mb or use --sandbox docker"))
 
 
+def copy_path_mapping(base_dir: str, exec_dir: str, windows: Optional[bool] = None) -> List[Tuple[str, str]]:
+    """測試程式碼裡要改寫成副本的路徑（給 rewrite_host_paths）：目標（以及它的 realpath）對到副本；目標本身是套件
+    （有 `__init__.py`）時，父目錄也對到副本的父目錄，因為 header 與匯入說明都把父目錄放上 sys.path，否則
+    `from shop.app import x` 會經由真正的父目錄載入真正的套件。Windows 上副本路徑用正斜線：它會被換進跳脫過的字串
+    （repr 形式）與 file URL，反斜線在那裡會變成 `\\U` 之類的跳脫（#351）。
+    The paths in test code to rewrite to the copy (for rewrite_host_paths): the target (and its realpath) to the copy;
+    when the target is itself a package (has `__init__.py`), its parent to the copy's parent as well, because the header
+    and the import instructions put the parent on sys.path, and `from shop.app import x` would otherwise load the real
+    package through the real parent. On Windows the copy's path uses forward slashes: it is dropped into repr-escaped
+    strings and file URLs, where backslashes would become escapes such as `\\U` (#351)."""
+    windows = sys.platform == "win32" if windows is None else windows
+    dest = exec_dir.replace("\\", "/") if windows else exec_dir
+    dest_parent = dest.rsplit("/", 1)[0] if windows else os.path.dirname(exec_dir)
+    sources = [base_dir]
+    if os.path.exists(base_dir) and os.path.realpath(base_dir) != base_dir:
+        sources.append(os.path.realpath(base_dir))
+    mapping = [(source, dest) for source in sources]
+    if os.path.isfile(os.path.join(base_dir, "__init__.py")):
+        mapping += [(os.path.dirname(source), dest_parent) for source in sources]
+    return mapping
+
+
 def _copy_name(base_dir: str) -> str:
     """目標副本的目錄名稱：與目標相同，讓套件形式的目標（目標目錄本身是套件）照樣以原名匯入。
     The target copy's directory name: the target's own, so a package target (the target directory is itself a
@@ -486,22 +508,7 @@ class LocalSubprocessSandbox:
         # to the real target (#351)
         copy_root: Optional[str] = None
         exec_dir = base_dir
-        to_copy: List[Tuple[str, str]] = []
-        try:
-            copy_root = self._copy_target(base_dir, exclude=[run_dir])
-        except Exception as e:
-            shutil.rmtree(run_dir, ignore_errors=True)
-            return SandboxRun(EXECUTION_FAILURE_EXIT_CODE, "", f"Execution failed: could not copy the target: {e}", 0.0)
-        if copy_root is not None:
-            exec_dir = os.path.join(copy_root, _copy_name(base_dir))
-            to_copy = [(base_dir, exec_dir)]
-            if os.path.realpath(base_dir) != base_dir:
-                to_copy.append((os.path.realpath(base_dir), exec_dir))
-        for filename, code in files.items():
-            with open(os.path.join(run_dir, filename), "w", encoding="utf-8") as f:
-                f.write(self._prepare_code(rewrite_host_paths(code, to_copy), exec_dir))
-        if coverage_target and to_copy:
-            coverage_target = rewrite_host_paths(os.path.abspath(coverage_target), to_copy)
+        from_copy: List[Tuple[str, str]] = []
         junit_path = os.path.join(run_dir, "junit.xml")
 
         start_time = time.time()
@@ -509,6 +516,24 @@ class LocalSubprocessSandbox:
             harden_harness_process()
         cmd: Optional[List[str]] = None
         try:
+            # 複製與寫入都在 try 裡：任何一步失敗或被中斷，finally 都會刪掉執行目錄與副本
+            # Copying and writing both happen inside the try: whichever step fails or is interrupted, the finally
+            # removes the run directory and the copy
+            copy_root = self._copy_target(base_dir, exclude=[run_dir])
+            to_copy: List[Tuple[str, str]] = []
+            if copy_root is not None:
+                exec_dir = os.path.join(copy_root, _copy_name(base_dir))
+                to_copy = copy_path_mapping(base_dir, exec_dir)
+                from_copy = [(exec_dir, base_dir)]
+                if os.path.realpath(exec_dir) != exec_dir:
+                    from_copy.append((os.path.realpath(exec_dir), base_dir))
+            for filename, code in files.items():
+                with open(os.path.join(run_dir, filename), "w", encoding="utf-8") as f:
+                    f.write(self._prepare_code(rewrite_host_paths(code, to_copy), exec_dir))
+            if coverage_target and to_copy:
+                coverage_target = rewrite_host_paths(os.path.abspath(coverage_target), to_copy)
+            # 執行時間不含複製 ／ the run's duration leaves the copy out
+            start_time = time.time()
             cmd, cwd, env = self._build_command(
                 run_dir, list(files), exec_dir, collect_coverage, coverage_target, custom_env, timeout
             )
@@ -525,7 +550,6 @@ class LocalSubprocessSandbox:
             duration = time.time() - start_time
             if collect_coverage:
                 stderr = self._clean_coverage_stderr(stderr)
-            from_copy = [(exec_dir, base_dir)] if copy_root is not None else []
             stdout, stderr = rewrite_host_paths(stdout, from_copy), rewrite_host_paths(stderr, from_copy)
             if returncode is None:
                 self._after_timeout(cmd)
