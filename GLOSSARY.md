@@ -144,8 +144,8 @@ What lets the same finding, threat or rule hit be recognized across runs: its lo
 _Avoid_: fingerprint (for the concept; a fingerprint is its hash), finding id
 
 **未知位置 ／ Unknown location**:
-無法歸屬到任何檔案的發現位置（審查者寫下的 `unknown` 佔位字、空白，或回報的符號名稱對不上、或有歧義地對到不只一個符號）。這類發現沒有程式碼可以給模型看，所以不產生模型測試。這類發現只在標題完全相同時才算同一個，其身分不含路徑。
-The location of a finding that cannot be tied to any file (the reviewer's `unknown` placeholder, a blank, or a reported symbol name that matches no symbol or ambiguously matches several). Such a finding has no code to show a model, so it gets no model-generated test. Such findings are only the same when their titles are identical, and their Identity has no path.
+無法歸屬到任何檔案的發現位置（審查者寫下的 `unknown` 佔位字、空白，或回報的符號名稱對不上、或有歧義地對到不只一個符號）。這類發現沒有程式碼可以給模型看，所以不產生模型測試。模擬輸出的發現都是未知位置：模擬的審查樣板不指名任何符號，所以以未知位置為條件的規則，也決定了每一次 mock 執行與 hybrid 退回模擬時的行為。這類發現只在標題完全相同時才算同一個，其身分不含路徑。
+The location of a finding that cannot be tied to any file (the reviewer's `unknown` placeholder, a blank, or a reported symbol name that matches no symbol or ambiguously matches several). Such a finding has no code to show a model, so it gets no model-generated test. Every finding in Simulated output has one: the simulated review templates name no symbol, so a rule keyed on an Unknown location also decides what every mock run, and every hybrid fallback to simulation, gets. Such findings are only the same when their titles are identical, and their Identity has no path.
 _Avoid_: missing file, unknown file
 
 ### 測試執行 ／ Test execution
