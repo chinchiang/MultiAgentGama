@@ -355,7 +355,7 @@ def _review_findings(items: List[Mapping[str, Any]], ctx: CallContext) -> List[O
             drafts.append(ReviewFinding(
                 finding_id="",
                 reviewer_name=reviewer["name"],
-                model_alias=reviewer["model_alias"],
+                model_alias=reviewer["model_alias"], model_name=ctx.model_name,
                 file_path=symbol.file_path if symbol else UNKNOWN_FILE,
                 symbol_name=symbol.name if symbol else reported_symbol,
                 line_number=symbol.line_start if symbol else None,

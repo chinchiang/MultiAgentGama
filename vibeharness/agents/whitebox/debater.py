@@ -133,36 +133,28 @@ class MultiModelDebater:
 
         # 每個驗證者必須裁決哪些發現：絕不是自己的，也絕不是它已經佐證過的
         # Which findings each verifier must rule on: never its own, never ones it already corroborated
-        assignments: Dict[str, List[int]] = {}
+        model_for = self.gateway.settings.model_for
+        reporter_models = []
+        votes: Dict[int, List[VerificationVote]] = {}
+        for i, finding in enumerate(findings):
+            authors = {finding.model_name or model_for(finding.model_alias)}
+            votes[i] = []
+            sources = dict(finding.corroborating_model_names)
+            for alias in finding.corroborating_models:
+                sources.setdefault(alias, [model_for(alias)])
+            for alias, names in sources.items():
+                for name in names:
+                    if not finding.is_simulated and name not in authors:
+                        votes[i].append(VerificationVote(model_alias=alias, model_name=name, verdict="corroborated"))
+                    authors.add(name)
+            reporter_models.append(authors)
+
+        jobs: List[tuple[str, List[int]]] = []
         for agent_id, alias in self.verifiers.items():
-            model = self.gateway.settings.model_for(alias)
-            idxs = [i for i, f in enumerate(findings)
-                    if self._rules_on(alias, f.model_alias)
-                    and model not in {self.gateway.settings.model_for(m) for m in f.corroborating_models}]
-            if idxs:
-                assignments[agent_id] = idxs
-        jobs = [(agent_id, chunk) for agent_id, idxs in assignments.items() for chunk in self._chunks(idxs)]
-
-        def _independent_corroborators(finding: ReviewFinding) -> List[VerificationVote]:
-            if finding.is_simulated:
-                return []
-            author_model = self.gateway.settings.model_for(finding.model_alias)
-            seen_models = {author_model}
-            out: List[VerificationVote] = []
-            for m in finding.corroborating_models:
-                m_model = self.gateway.settings.model_for(m)
-                if m_model in seen_models:
-                    continue
-                seen_models.add(m_model)
-                out.append(VerificationVote(model_alias=m, verdict="corroborated"))
-            return out
-
-        votes: Dict[int, List[VerificationVote]] = {
-            # 模擬的審查者或指向同一底層模型的別名彼此同意不算獨立佐證（#321）
-            # Simulated reviewers or aliases backed by the same underlying model do not count as corroboration (#321)
-            i: _independent_corroborators(f)
-            for i, f in enumerate(findings)
-        }
+            idxs = [i for i, authors in enumerate(reporter_models) if model_for(alias) not in authors]
+            jobs.extend((agent_id, chunk) for chunk in self._chunks(idxs))
+        asked_models: List[set[str]] = [set() for _ in findings]
+        voted_models = [set(authors) for authors in reporter_models]
         any_simulated = False
         if jobs:
             # 驗證者是彼此獨立的模型，所以它們的呼叫並行執行。一個當掉的批次不能丟掉其他所有批次（已經付費的）票：
@@ -176,10 +168,16 @@ class MultiModelDebater:
                 agent_id=lambda job: job[0],
                 label=lambda job: (f"{job[0]} 的驗證批次", f"Verifier batch for {job[0]}"),
             )
-            for reply in replies:
+            for (agent_id, indices), reply in zip(jobs, replies, strict=True):
                 any_simulated = any_simulated or reply.simulated
+                model = reply.model_name or model_for(self.verifiers[agent_id])
+                for i in indices:
+                    if model not in reporter_models[i]:
+                        asked_models[i].add(model)
                 for idx, vote in reply.items:
-                    votes[idx].append(vote)
+                    if model not in voted_models[idx]:
+                        votes[idx].append(vote)
+                        voted_models[idx].add(model)
 
         # 只有驗證者真實、可用的裁決才算驗證；仍有驗證批次被分派卻全數失敗時，單靠佐證不算驗證。
         # 但若沒有任何待驗證批次是因為每個非模擬發現都已被全部其他模型獨立佐證（例如雙模型 100% 同意），
@@ -215,7 +213,6 @@ class MultiModelDebater:
         # corroborated it. Rejects must be a strict majority of them to dispute it (no test is generated): counting
         # only the votes that came back, one reject beside an unsure or a failed verifier batch was enough, so
         # convincing a single model kept a defect from being tested
-        asked = {i: sum(1 for idxs in assignments.values() if i in idxs) for i in range(len(findings))}
         confirmed: List[ReviewFinding] = []
         disputed: List[ReviewFinding] = []
         agreeing = decisive = undecided = 0
@@ -223,7 +220,7 @@ class MultiModelDebater:
             vs = votes[idx]
             yes = sum(1 for v in vs if v.verdict in ("confirm", "corroborated"))
             no = sum(1 for v in vs if v.verdict == "reject")
-            eligible = asked[idx] + sum(1 for v in vs if v.verdict == "corroborated")
+            eligible = len(asked_models[idx]) + sum(1 for v in vs if v.verdict == "corroborated")
             ruled = f.model_copy(update={"verification_votes": vs})
             if 2 * no > eligible:
                 disputed.append(ruled)

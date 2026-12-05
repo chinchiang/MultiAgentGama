@@ -89,6 +89,7 @@ class CallContext:
     # Where each item handed to the mapper sits in the answer's list (from 1, skipped entries keep their place);
     # (1,) when the whole answer is the one item
     positions: Tuple[int, ...] = ()
+    model_name: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,8 @@ class AgentReply:
     items: Tuple[Any, ...] = ()
     fields: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
+    model_name: Optional[str] = None
+
     @property
     def simulated(self) -> bool:
         return self.status == "simulated"
@@ -169,11 +172,11 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
     if not answer.usable:
         # 重問後仍無法使用：閘道已經記成 invalid 呼叫，這裡沒有 items 可對應
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
-        return AgentReply(status=answer.mode)
-    ctx = CallContext(context, simulated=answer.simulated)
+        return AgentReply(status=answer.mode, model_name=answer.model or None)
+    ctx = CallContext(context, simulated=answer.simulated, model_name=None if answer.simulated else answer.model)
     items, positions = _usable_items(call, answer.data, ctx)
     return AgentReply(status=answer.mode, items=tuple(call.mapper(items, replace(ctx, positions=positions))),
-                      fields=MappingProxyType(dict(answer.data)))
+                      fields=MappingProxyType(dict(answer.data)), model_name=ctx.model_name)
 
 
 def _usable_items(call: AgentCall, data: Mapping[str, Any],

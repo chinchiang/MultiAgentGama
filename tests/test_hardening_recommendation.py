@@ -506,3 +506,32 @@ def test_hardening_floor_covers_owasp_ids_and_rce_csrf_xxe_ssti():
                        asset_at_risk="a", trust_boundary_crossed="b", attack_vector="v", attack_scenario="s",
                        owasp_mapping=mapping, test_verification_goal="g", severity="HIGH")
         assert on_the_floor(t) is True, mapping
+
+
+def test_duplicate_threat_floor_blocks_in_both_batch_orders(clean_live_run, monkeypatch):
+    """兩批回報同一個威脅，任一批的分類觸及底線，兩種順序都應維持阻擋判定。
+    Two batches report one threat: a protected mapping in either batch keeps both orders blocked."""
+    from vibeharness.agents.blackbox import threat_modeler
+
+    monkeypatch.setattr(threat_modeler, "BATCH_MAX_SYMBOLS", 1)
+    files = {"calc.py": "def add(a, b):\n    return a + b\n\ndef subtract(a, b):\n    return a - b\n"}
+    base_answer = _responder(lambda alias, test_id: "hardening")
+
+    def responder_for(tagged_symbol):
+        def answer(system, user):
+            if "Threat Modeling Specialist" not in system:
+                return base_answer(system, user)
+            payload = json.loads(respond(system, user))
+            if f"def {tagged_symbol}(" in user:
+                payload["threats"][0]["owasp_mapping"] = "Broken Access Control"
+            return json.dumps(payload)
+        return answer
+
+    decisions = []
+    for tagged_symbol in ("add", "subtract"):
+        summary = clean_live_run(files=files, responder=responder_for(tagged_symbol))
+        assert sum(c.agent_id == "blackbox_threat_modeler" and c.mode == "live" for c in summary.agent_calls) == 2
+        assert summary.total_threats_modeled == 1
+        decisions.append((summary.overall_status, summary.blackbox_security_breaches,
+                          summary.blackbox_hardening_recommendations))
+    assert decisions == [("BLOCKED_CRITICAL_RISK", 1, 0)] * 2

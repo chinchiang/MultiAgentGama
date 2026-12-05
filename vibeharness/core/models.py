@@ -62,6 +62,7 @@ class VerificationVote(BaseModel):
     # "defect"、"hardening" 或 "unsure"
     # White-box verification: "confirm", "reject", "unsure", or "corroborated" (the model reported the same defect
     # itself); Hardening classification: "defect", "hardening" or "unsure"
+    model_name: Optional[str] = None
     verdict: str
     reason: str = ""
 
@@ -71,6 +72,8 @@ class ReviewFinding(BaseModel):
     An observation or potential bug identified by a specific LLM reviewer."""
     finding_id: str
     reviewer_name: str
+    model_name: Optional[str] = None
+    corroborating_model_names: Dict[str, List[str]] = Field(default_factory=dict)
     model_alias: str
     file_path: str
     symbol_name: Optional[str] = None
