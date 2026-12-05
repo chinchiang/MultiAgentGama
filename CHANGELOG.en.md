@@ -9,6 +9,9 @@ All notable changes to this project are documented in this file. The format foll
 ### Fixed
 
 - A shared fallback has one independent vote per finding. Cached replies keep their recorded model identity. A protected classification in any duplicate report survives the merge.
+- A modeled threat remains untested until at least one associated black-box result is PASSED or FAILED. A Python probe that receives a generator records SKIPPED because its body has not run.
+- The report, SARIF, summary JSON and reserved partial-report path must refer to distinct files. A collision exits with code 5 before the audit.
+- Fallback usage is priced using a matching model and endpoint configuration. Missing or conflicting rates leave that call’s cost unknown. Blank plain-text replies are invalid and are not cached. An old blank entry is a cache miss.
 
 ## [0.16.0] - 2026-12-04
 
