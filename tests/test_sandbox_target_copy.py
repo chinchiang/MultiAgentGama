@@ -23,7 +23,8 @@ def _snapshot(root):
 def _target(tmp_path):
     target = tmp_path / "app"
     target.mkdir()
-    (target / "data.txt").write_text("keep me\n", encoding="utf-8")
+    # 位元組寫入：Windows 的文字模式會寫成 \r\n，Node 讀的是原始內容 ／ bytes: Windows text mode would write \r\n, and Node reads raw
+    (target / "data.txt").write_bytes(b"keep me\n")
     (target / "app.py").write_text("def read_data():\n    return open('data.txt').read()\n", encoding="utf-8")
     return target
 
@@ -251,3 +252,26 @@ def test_on_windows_the_copy_path_written_into_test_code_is_a_valid_string_liter
 
     compile(rewritten, "test_vh.py", "exec")
     assert "C:/Users/me/AppData/Local/Temp/vibe_target_x/app" in rewritten, rewritten
+
+
+def test_copy_paths_in_output_map_back_whatever_their_spelling():
+    """輸出裡副本的路徑，不論寫法都映射回真正的目標：Windows 上可能是 8.3 短檔名（`RUNNER~1`）、混用的分隔符與
+    跳脫過的反斜線，路徑尾端保留原本的分隔符。字串比對副本的完整路徑對不上這些寫法，所以 golden 情境在 Windows
+    上兩次執行的輸出不同（#353 的 CI）。
+    A copy path in the output maps back to the real target whatever its spelling: on Windows an 8.3 short name
+    (`RUNNER~1`), mixed separators and escaped backslashes, with the tail keeping its own separators. Matching the
+    copy's full path missed these spellings, so a golden scenario's two runs differed on Windows (#353's CI)."""
+    from vibeharness.core.sandbox import map_copy_paths_back
+
+    copy_root = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\vibe_target_ixgzyji1"
+    base = "C:\\work\\live_json"
+    text = ("ImportError: cannot import name 'refund_order' from 'shop' "
+            "(C:\\\\Users/RUNNER~1/AppData/Local/Temp/vibe_target_ixgzyji1/live_json\\\\shop.py)\n"
+            "AssertionError: C:\\Users\\runneradmin\\AppData\\Local\\Temp\\vibe_target_ixgzyji1\\live_json\\app.py\n"
+            "/tmp/vibe_target_ixgzyji1/live_json/app.py and vibe_target_ixgzyji1x/live_json stay")
+
+    mapped = map_copy_paths_back(text, copy_root, "live_json", base)
+
+    assert "(C:\\work\\live_json\\\\shop.py)" in mapped, mapped
+    assert "AssertionError: C:\\work\\live_json\\app.py" in mapped, mapped
+    assert "C:\\work\\live_json/app.py and vibe_target_ixgzyji1x/live_json stay" in mapped, mapped

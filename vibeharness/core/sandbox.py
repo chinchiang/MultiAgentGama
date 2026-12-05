@@ -426,6 +426,24 @@ def copy_path_mapping(base_dir: str, exec_dir: str, windows: Optional[bool] = No
     return mapping
 
 
+def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str) -> str:
+    """把輸出裡副本的路徑（`<任何寫法>/<copy_root 的名稱>/<name>`）換回真正的目標 `base_dir`，路徑尾端保留原本的分隔符
+    （#351）。只比對隨機的副本目錄名稱與目標名稱，前面接什麼都算：Windows 上同一個暫存目錄可能寫成 8.3 短檔名
+    （`RUNNER~1`）、混用分隔符或跳脫過的反斜線，比對完整路徑會漏掉它們。
+    Replaces copy paths in the output (`<any spelling>/<copy_root's name>/<name>`) with the real target `base_dir`, the
+    tail keeping its own separators (#351). Only the random copy directory's name and the target's name are matched,
+    whatever comes before them: on Windows one temp directory may be spelled with an 8.3 short name (`RUNNER~1`),
+    mixed separators or escaped backslashes, which matching the full path would miss."""
+    if not text:
+        return text
+    pattern = re.compile(
+        r"(?:[A-Za-z]:)?[^\s'\"()<>|,;]*?" + re.escape(re.split(r"[\\/]", copy_root.rstrip("/\\"))[-1])
+        + r"(?:\\\\|\\|/)+" + re.escape(name) + r"(?![A-Za-z0-9_.-])",
+        re.IGNORECASE,
+    )
+    return pattern.sub(lambda _m: base_dir, text)
+
+
 def _copy_name(base_dir: str) -> str:
     """目標副本的目錄名稱：與目標相同，讓套件形式的目標（目標目錄本身是套件）照樣以原名匯入。
     The target copy's directory name: the target's own, so a package target (the target directory is itself a
@@ -508,7 +526,6 @@ class LocalSubprocessSandbox:
         # to the real target (#351)
         copy_root: Optional[str] = None
         exec_dir = base_dir
-        from_copy: List[Tuple[str, str]] = []
         junit_path = os.path.join(run_dir, "junit.xml")
 
         start_time = time.time()
@@ -524,9 +541,6 @@ class LocalSubprocessSandbox:
             if copy_root is not None:
                 exec_dir = os.path.join(copy_root, _copy_name(base_dir))
                 to_copy = copy_path_mapping(base_dir, exec_dir)
-                from_copy = [(exec_dir, base_dir)]
-                if os.path.realpath(exec_dir) != exec_dir:
-                    from_copy.append((os.path.realpath(exec_dir), base_dir))
             for filename, code in files.items():
                 with open(os.path.join(run_dir, filename), "w", encoding="utf-8") as f:
                     f.write(self._prepare_code(rewrite_host_paths(code, to_copy), exec_dir))
@@ -550,7 +564,9 @@ class LocalSubprocessSandbox:
             duration = time.time() - start_time
             if collect_coverage:
                 stderr = self._clean_coverage_stderr(stderr)
-            stdout, stderr = rewrite_host_paths(stdout, from_copy), rewrite_host_paths(stderr, from_copy)
+            if copy_root is not None:
+                stdout = map_copy_paths_back(stdout, copy_root, _copy_name(base_dir), base_dir)
+                stderr = map_copy_paths_back(stderr, copy_root, _copy_name(base_dir), base_dir)
             if returncode is None:
                 self._after_timeout(cmd)
                 return SandboxRun(TIMEOUT_EXIT_CODE, stdout, (
@@ -573,8 +589,8 @@ class LocalSubprocessSandbox:
             junit_xml, refusal = read_untrusted_file(junit_path, MAX_REPORT_BYTES)
             if refusal:
                 stderr = f"{refusal}\n{stderr}" if stderr else refusal
-            if junit_xml is not None:
-                junit_xml = rewrite_host_paths(junit_xml, from_copy)
+            if junit_xml is not None and copy_root is not None:
+                junit_xml = map_copy_paths_back(junit_xml, copy_root, _copy_name(base_dir), base_dir)
             return SandboxRun(returncode, stdout, stderr, duration, coverage_percent, junit_xml, js_coverage)
         except Exception as e:
             duration = time.time() - start_time
