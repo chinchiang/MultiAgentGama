@@ -411,8 +411,8 @@ def test_action_error_paths_always_write_outputs_and_summary_and_guard_sarif_upl
         )
         assert res.returncode == 5 and "::error::" in res.stdout and "Traceback" not in res.stderr
 
-    # 4. prep／install 失敗亦寫出 ERROR outputs 與摘要；prep 通過時清除舊的 .partial.json 並輸出 partial 路徑
-    # prep / install failures write ERROR outputs & summary; prep success clears stale .partial.json and outputs partial
+    # 4. prep／install 失敗亦寫出 ERROR outputs 與摘要；prep 只輸出報告路徑，舊檔交由 runner 驗證後清理
+    # prep / install failures write ERROR outputs & summary; prep leaves stale files for the runner to validate before cleanup
     if _BASH is not None and sys.platform != "win32":
         prep_cell = tmp_path / "prep_fail"
         prep_cell.mkdir()
@@ -436,7 +436,7 @@ def test_action_error_paths_always_write_outputs_and_summary_and_guard_sarif_upl
                                        VH_FORMAT="md", VH_MODE="", VH_MAX_CALLS="", VH_MAX_FILES="", VH_OUTPUT="",
                                        VH_SARIF=""),
         )
-        assert prep_ok_res.returncode == 0 and not stale_prep.exists()
+        assert prep_ok_res.returncode == 0 and stale_prep.exists()
         assert _outputs(prep_ok) == {"output": "vibeharness-report.md"}
 
         inst_step = next(s for s in _action()["runs"]["steps"] if str(s.get("name", "")).startswith("Install"))
@@ -452,10 +452,10 @@ def test_action_error_paths_always_write_outputs_and_summary_and_guard_sarif_upl
 
     action_data = _action()
     upload_step = next(s for s in action_data["runs"]["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
-    assert "steps.prep.outputs.output != ''" in upload_step["if"]
+    assert "steps.audit.outputs.partial != ''" in upload_step["if"]
     upload_paths = [ln.strip() for ln in upload_step["with"]["path"].splitlines() if ln.strip()]
     assert "${{ steps.audit.outputs.report }}" in upload_paths
-    assert "${{ steps.prep.outputs.output }}.partial.json" in upload_paths
+    assert "${{ steps.audit.outputs.partial }}" in upload_paths
     assert "${{ steps.audit.outputs.sarif }}" in upload_paths
     assert "${{ inputs.sarif }}" not in upload_paths
 
@@ -508,3 +508,48 @@ def test_extra_args_main_preserves_empty_quoted_argument(tmp_path):
     config_file = tmp_path / "vh_config"
     args_file.write_text("--desc\0\0", encoding="utf-8")
     assert action_runner.extra_args_main(str(args_file), str(config_file)) == 0
+
+
+@needs_bash
+@pytest.mark.parametrize("hardlink", [False, True], ids=["same-path", "hard-link"])
+def test_composite_action_rejects_partial_report_collision_before_cleanup(tmp_path, monkeypatch, hardlink):
+    partial = tmp_path / "report.partial.json"
+    partial.write_bytes(b"previous SARIF\n")
+    sarif = partial
+    if hardlink:
+        sarif = tmp_path / "previous.sarif"
+        sarif.hardlink_to(partial)
+    env = _env(tmp_path, VH_OUTPUT="report", VH_SARIF=sarif.name, VH_FORMAT="md", VH_MAX_CALLS="",
+               VH_MAX_FILES="", VH_MUTATION="", VH_MODE="mock", VH_SANDBOX="local_subprocess")
+    prep = subprocess.run([_BASH, "-e", "-c", _step("prep")["run"]], cwd=tmp_path, env=env, capture_output=True)
+    if prep.returncode == 0:
+        monkeypatch.chdir(tmp_path)
+        for name in ("RUNNER_TEMP", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "VH_OUTPUT", "VH_SARIF", "VH_FAIL_ON"):
+            monkeypatch.setenv(name, env[name])
+        monkeypatch.setattr(action_runner, "run_cli", lambda argv: pytest.fail("audit started with colliding outputs"))
+        assert action_runner.main(["--target", ".", "--output", "report", "--sarif", sarif.name]) == 5
+    else:
+        assert prep.returncode == 5
+    assert _outputs(tmp_path)["verdict"] == "ERROR"
+    assert "partial" not in _outputs(tmp_path)
+    assert partial.read_bytes() == sarif.read_bytes() == b"previous SARIF\n"
+
+
+def test_interrupted_action_registers_its_new_partial_report(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    env = _env(tmp_path, VH_OUTPUT="report", VH_SARIF="")
+    for name in ("VH_OUTPUT", "VH_SARIF", "RUNNER_TEMP", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "VH_FAIL_ON"):
+        monkeypatch.setenv(name, env[name])
+    partial = tmp_path / "report.partial.json"
+    partial.write_bytes(b"old")
+
+    def interrupt(argv):
+        assert not partial.exists()
+        partial.write_bytes(b"new")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(action_runner, "run_cli", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        action_runner.main(["--target", ".", "--output", "report"])
+    assert _outputs(tmp_path)["partial"] == partial.name
+    assert partial.read_bytes() == b"new"

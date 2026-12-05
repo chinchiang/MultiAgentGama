@@ -587,3 +587,84 @@ def test_exec_leaves_no_secret_in_a_readable_parent_environ(tmp_path, shell, exp
     out = subprocess.run([shutil.which("bash"), "-c", shell], cwd=tmp_path, capture_output=True, text=True,
                          encoding="utf-8", env=env, timeout=120)
     assert out.stdout.strip().splitlines()[-1] == expected, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("flags", [("--output", "--summary-json"), ("--output", "--sarif"), ("--summary-json", "--sarif")])
+def test_output_collision_fails_before_audit(tmp_path, monkeypatch, capsys, flags):
+    path = tmp_path / "report"
+    path.write_text("previous report", encoding="utf-8")
+    monkeypatch.setattr(cli, "VibeHarnessCommander", lambda **kw: pytest.fail("audit started"))
+    rc = _run_cli(monkeypatch, "--target", str(tmp_path), flags[0], str(path), flags[1], str(path))
+    assert rc == 5
+    error = capsys.readouterr().err
+    assert all(flag in error for flag in flags)
+    assert path.read_text(encoding="utf-8") == "previous report"
+
+
+@pytest.mark.parametrize("alias_type", ["hardlink", "directory-symlink"])
+def test_output_collision_resolves_filesystem_aliases(tmp_path, monkeypatch, alias_type):
+    path = tmp_path / "report"
+    alias = tmp_path / "alias"
+    try:
+        if alias_type == "hardlink":
+            path.touch()
+            alias.hardlink_to(path)
+        else:
+            alias.symlink_to(tmp_path, target_is_directory=True)
+            alias = alias / "report"
+    except OSError as exc:
+        pytest.skip(str(exc))
+    monkeypatch.setattr(cli, "VibeHarnessCommander", lambda **kw: pytest.fail("audit started"))
+    assert _run_cli(monkeypatch, "--target", str(tmp_path), "--output", str(path), "--sarif", str(alias)) == 5
+
+
+def test_new_output_names_on_a_case_insensitive_volume(tmp_path, monkeypatch):
+    from vibeharness.core.settings import check_output_paths
+
+    stat = os.stat
+
+    def case_insensitive_stat(path, *args, **kwargs):
+        try:
+            return stat(path, *args, **kwargs)
+        except FileNotFoundError:
+            parent, name = os.path.split(os.fspath(path))
+            for entry in os.listdir(parent):
+                if entry.casefold() == name.casefold():
+                    return stat(os.path.join(parent, entry), *args, **kwargs)
+            raise
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", case_insensitive_stat)
+        with pytest.raises(ValueError, match="same output file"):
+            check_output_paths(str(tmp_path / "Report.json"), str(tmp_path / "report.json"))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_new_output_names_follow_the_volume_case_rules(tmp_path):
+    from vibeharness.core.settings import check_output_paths
+
+    (tmp_path / "Control").touch()
+    paths = (str(tmp_path / "Report.json"), str(tmp_path / "report.json"))
+    if (tmp_path / "control").exists():
+        with pytest.raises(ValueError, match="same output file"):
+            check_output_paths(*paths)
+    else:
+        check_output_paths(*paths)
+    assert [path.name for path in tmp_path.iterdir()] == ["Control"]
+
+
+def test_action_output_collision_preserves_existing_summary_before_cleanup(tmp_path, monkeypatch, capsys):
+    summary = tmp_path / "vibeharness-summary.json"
+    previous = b'{"verdict":"NEEDS_FIXES"}\r\n'
+    summary.write_bytes(previous)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("VH_OUTPUT", str(summary))
+    monkeypatch.setenv("VH_SARIF", "")
+    monkeypatch.setenv("VH_FAIL_ON", "needs-fixes")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "action-output"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "step-summary"))
+    monkeypatch.setattr(action_runner, "run_cli", lambda argv: pytest.fail("audit started after collision"))
+
+    assert action_runner.main(["--target", str(tmp_path), "--output", str(summary)]) == 5
+    assert summary.read_bytes() == previous
+    assert "--output and --summary-json refer to the same output file" in capsys.readouterr().out

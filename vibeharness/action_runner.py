@@ -21,6 +21,7 @@ import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 from vibeharness.core.i18n import bi
+from vibeharness.core.settings import check_output_paths
 from vibeharness.core.stdio import force_utf8_stdio
 from vibeharness.core.verdict import Verdict
 
@@ -255,11 +256,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         _record_outcome("ERROR", USAGE_ERROR_EXIT_CODE)
         return USAGE_ERROR_EXIT_CODE
     summary_path = os.path.join(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), "vibeharness-summary.json")
+    output, sarif = os.environ.get("VH_OUTPUT", ""), os.environ.get("VH_SARIF", "")
+    try:
+        check_output_paths(output, sarif, summary_path)
+    except ValueError as e:
+        print(f"::error::{e}", flush=True)
+        _record_outcome("ERROR", USAGE_ERROR_EXIT_CODE)
+        return USAGE_ERROR_EXIT_CODE
     try:
         os.remove(summary_path)
     except OSError:
         pass
-    output, sarif = os.environ.get("VH_OUTPUT", ""), os.environ.get("VH_SARIF", "")
     if output:
         _remove_if_regular(f"{output}.partial.json")
     # 不稽核就結束的旗標（--estimate、--help……）在執行前就拒絕：CLI 會以 0 結束，被讀成 READY_TO_SHIP
@@ -272,7 +279,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         return USAGE_ERROR_EXIT_CODE
     # 放在最後：argparse 取最後一個，extra-args 裡的 --summary-json 不會蓋掉它
     # Last: argparse keeps the last one, so a --summary-json in extra-args cannot override it
-    rc = run_cli(argv + ["--summary-json", summary_path])
+    partial = f"{output}.partial.json"
+    partial_was_absent = bool(output) and not os.path.lexists(partial)
+    try:
+        rc = run_cli(argv + ["--summary-json", summary_path])
+    finally:
+        # 只上傳通過驗證且在這次稽核中建立的部分報告，中斷時也要登記。
+        # Register only a partial report created by this audit, including when the audit is interrupted.
+        if partial_was_absent and not os.path.islink(partial) and _written(partial):
+            _append(os.environ.get("GITHUB_OUTPUT"), f"partial={partial}\n")
     sys.stdout.flush()
     sys.stderr.flush()
     summary = _read_summary(summary_path)

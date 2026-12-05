@@ -412,6 +412,8 @@ class LLMGateway:
             cache_key = self.cache.key(model_alias, model_info, temperature, self._max_output_tokens(model_info),
                                        system_prompt, user_prompt, json_output=json_output)
             cached = self.cache.lookup(cache_key)
+            if cached is not None and not json_output and not cached["raw_text"].strip():
+                cached = None
             if cached is None and self.cache_only:
                 # 不呼叫網路、不扣預算；之後與預算用盡相同：live 拋出 LLMGatewayError，hybrid 改用模擬
                 # No network call and no budget spent; then the same as an exhausted budget: live raises LLMGatewayError, hybrid simulates
@@ -462,13 +464,13 @@ class LLMGateway:
                 # 必須明確失敗，而不是被掩蓋成退回模擬。
                 # Only the network call is guarded above: a bug in parsing/validation/booking
                 # must fail loudly instead of being masked as a fallback to simulation.
-                result = parse_json_object(raw_text) if json_output else {}
+                result = parse_json_object(raw_text) if json_output else ({} if raw_text.strip() else None)
                 if json_output and result is None:
                     shown = self._safe_reason(raw_text.strip()[:200])
                     logger.error(bi(f"JSON 解析錯誤：無法擷取有效的 JSON。原始內容：{shown}",
                                     f"JSON parsing error: could not extract valid JSON. Raw content: {shown}"))
                 problem = check_output(result, schema) if json_output else None
-                call_cost = self._call_cost_usd(model_info, prompt_tokens, completion_tokens)
+                call_cost = self._call_cost_usd(model_info, model_name, prompt_tokens, completion_tokens)
                 if problem is None and result is not None:
                     from_cache = cached is not None and attempt == 0
                     if not from_cache:
@@ -664,13 +666,20 @@ class LLMGateway:
         model_name = model_info.get("model") or f"(no model configured for alias '{model_alias}')"
         self._record(agent_id, model_alias, model_name, "invalid", f"{REASON_CALL_CRASHED}: {reason}", kind=kind)
 
-    @staticmethod
-    def _call_cost_usd(model_info: Mapping[str, Any], prompt_tokens: Optional[int],
+    def _call_cost_usd(self, model_info: Mapping[str, Any], model_name: str, prompt_tokens: Optional[int],
                        completion_tokens: Optional[int]) -> Optional[float]:
         """依模型單價與實際 token 計算單次呼叫花費（美元）；缺少單價或 token 資訊時為 None（#294）。
         Computes one call's USD cost from model pricing and actual tokens; None when pricing or usage is absent (#294)."""
-        in_price = model_info.get("price_per_million_input")
-        out_price = model_info.get("price_per_million_output")
+        if model_name != model_info.get("model"):
+            rates = {(info.get("price_per_million_input"), info.get("price_per_million_output"))
+                     for info in self.models_config.values() if info.get("model") == model_name
+                     and all(info.get(k) == model_info.get(k) for k in _ENDPOINT_IDENTITY_KEYS)}
+            if len(rates) != 1:
+                return None
+            in_price, out_price = rates.pop()
+        else:
+            in_price = model_info.get("price_per_million_input")
+            out_price = model_info.get("price_per_million_output")
         if in_price is None or out_price is None or prompt_tokens is None or completion_tokens is None:
             return None
         return round((prompt_tokens * float(in_price) + completion_tokens * float(out_price)) / 1_000_000, 6)

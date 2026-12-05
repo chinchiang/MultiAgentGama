@@ -200,9 +200,6 @@ runs:
         case "$VH_SARIF" in
           *$'\n'*|*$'\r'*) vh_fail5 "sarif must not contain a line break" ;;
         esac
-        if [ ! -L "${output}.partial.json" ] && [ -f "${output}.partial.json" ]; then
-          rm -f -- "${output}.partial.json"
-        fi
         printf 'output=%s\n' "$output" >> "$GITHUB_OUTPUT"
 
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -386,11 +383,11 @@ runs:
         exec python -I -m vibeharness.action_runner "${args[@]}" "${extra[@]}" "${config_override[@]}"
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      if: always() && steps.prep.outputs.output != ''
+      if: always() && (steps.audit.outputs.report != '' || steps.audit.outputs.sarif != '' || steps.audit.outputs.partial != '')
       with:
         name: ${{ inputs.artifact-name }}
         path: |
           ${{ steps.audit.outputs.report }}
-          ${{ steps.prep.outputs.output }}.partial.json
+          ${{ steps.audit.outputs.partial }}
           ${{ steps.audit.outputs.sarif }}
         if-no-files-found: ignore

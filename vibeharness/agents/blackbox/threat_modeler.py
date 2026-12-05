@@ -355,23 +355,31 @@ class AutomatedThreatModeler:
     @staticmethod
     def _merge_duplicate_threats(threats: List[ThreatItem]) -> List[ThreatItem]:
         """合併多個批次回報的同一威脅（正規化後 STRIDE 類別、標題與攻擊向量相同）。
-        保留第一份回報，並採用任一批次給它的最高嚴重度；否則每個批次
+        保留第一份回報的識別碼、任一批次給它的最高嚴重度，以及觸及分類底線的證據；否則每個批次
         都會再次合成並執行同樣的攻擊。
         Merges the same threat reported by several batches (same STRIDE category, title and
-        attack vector after normalization). The first report is kept, with the highest severity
+        attack vector after normalization). Keep the first id, any protected classification and the highest severity
         any batch gave it; otherwise every batch would synthesize and run the same attack again."""
         # 同一威脅的判斷與 breach_key 相同（core/identity.py 的 threat_identity）：任何文字的字母與數字都算，中文標題才不會
         # 塌成空字串而被合併；模擬的雙語文字只取英文半
         # The same-threat rule is breach_key's (threat_identity in core/identity.py): letters and digits of any script
         # count, so Chinese titles do not collapse to "" and merge; simulated bilingual text counts by its English half
+        from vibeharness.agents.blackbox.hardening import on_the_floor
+
         merged: Dict[Any, ThreatItem] = {}
         for t in threats:
             key = threat_identity(t)
             kept = merged.get(key)
             if kept is None:
                 merged[key] = t
-            elif severity_rank(t.severity) < severity_rank(kept.severity):
-                merged[key] = kept.model_copy(update={"severity": t.severity})
+            else:
+                updates: Dict[str, Any] = {}
+                if severity_rank(t.severity) < severity_rank(kept.severity):
+                    updates["severity"] = t.severity
+                if on_the_floor(t) and not on_the_floor(kept):
+                    updates.update(title=t.title, owasp_mapping=t.owasp_mapping, atlas_mapping=t.atlas_mapping)
+                if updates:
+                    merged[key] = kept.model_copy(update=updates)
         if len(merged) < len(threats):
             logger.info(bi(f"已將所有批次的 {len(threats)} 個威脅合併為 {len(merged)} 個不重複的威脅。",
                            f"Merged {len(threats)} threats from all batches into {len(merged)} distinct threats."))

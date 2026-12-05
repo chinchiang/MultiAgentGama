@@ -8,6 +8,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- A shared fallback has one independent vote per finding. Cached replies keep their recorded model identity. The gate counts both responding verifier models when one alias switches models across batches. A protected classification in any duplicate report survives the merge.
+- A modeled threat remains untested until at least one associated black-box result is PASSED or FAILED. A Python probe records SKIPPED when a synchronous function returns a fresh generator or async generator. A factory that advances the generator before returning it has exercised its body.
+- The report, SARIF, summary JSON and reserved partial-report path must refer to distinct files. A collision exits with code 5 before the audit, including fresh names differing only in case on a case-insensitive volume. The composite Action checks destinations before cleanup and preserves an existing SARIF even when it shares the partial report’s path or inode.
+- Fallback usage is priced using a matching model and endpoint configuration. Missing or conflicting rates leave that call’s cost unknown. Blank plain-text replies are invalid and are not cached. An old blank entry is a cache miss.
 - Round 3 P3 polish (`llm_gateway.py`, `report_generator.py`, `attribution.py`, `mutation.py`, `sandbox.py`, `i18n.py`): sanitized raw model text logged on JSON parse failure via `_safe_reason`; percent-encoded relative SARIF URIs and clamped static-finding `startLine` to `>= 1`; kept the authoritative `module` parameter in `parse_junit` during per-module runs; mapped `realpath(work_dir)` in `mutation.py` path rewriting; added `DYLD_*`, `LD_AUDIT`, and `PYTHONPATH` to `_CUSTOM_ENV_DENY_RE`; switched `i18n` `_ZH_TO_EN` cache eviction from full `.clear()` to FIFO single-entry eviction (#343).
 
 ## [0.16.0] - 2026-12-04

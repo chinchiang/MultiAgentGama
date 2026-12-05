@@ -224,16 +224,20 @@ def deduplicate_findings(findings: List[ReviewFinding]) -> List[ReviewFinding]:
             continue
         corroborators: Set[str] = set()
         corroborating_models: Set[str] = set()
+        names_by_alias: dict[str, set[str]] = {}
         for f in others:
+            if not f.is_simulated and f.model_name:
+                names_by_alias.setdefault(f.model_alias, set()).add(f.model_name)
             if f.reviewer_name != primary.reviewer_name:
                 corroborators.add(f.reviewer_name)
-            if f.model_alias != primary.model_alias:
+            if not f.is_simulated and f.model_alias != primary.model_alias:
                 corroborating_models.add(f.model_alias)
         merged.append(primary.model_copy(update={
             # 已排序：合併後的紀錄是確定的，與回報順序無關
             # Sorted: the merged record is deterministic and independent of reporting order
             "corroborated_by": sorted(corroborators),
             "corroborating_models": sorted(corroborating_models),
+            "corroborating_model_names": {a: sorted(names) for a, names in sorted(names_by_alias.items())},
             "merged_finding_ids": sorted(f.finding_id for f in others),
         }))
 

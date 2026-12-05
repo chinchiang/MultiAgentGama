@@ -11,7 +11,7 @@ from vibeharness.core.baseline import Baseline
 from vibeharness.core.identity import breach_key, static_key, whitebox_failure_key
 from vibeharness.core.models import (
     BaselineSuppressedItem, FindingSeverity, GeneratedTest, KnownProblemKind, ReviewFinding, StaticFinding,
-    TestExecutionResult, ThreatItem,
+    TestExecutionResult, ThreatItem, unique_test_ids,
 )
 
 T = TypeVar("T")
@@ -154,7 +154,8 @@ def tally_evidence(*, wb_results: Sequence[TestExecutionResult] = (),
     hardening = [r for r in bb_results if r.is_hardening_recommendation]
     wb_failures = [r for r in wb_results if r.is_failure]
     blocking = [f for f in static_findings if f.severity in _BLOCKING_SEVERITIES]
-    tested_threat_ids = {t.source_ref for t in bb_tests}
+    draft_refs = dict(zip(unique_test_ids(bb_tests), (t.source_ref for t in bb_tests), strict=True))
+    tested_threat_ids = {r.source_ref or draft_refs.get(r.test_id) for r in bb_results if not r.is_not_run}
     if baseline is None:
         split = _BaselineSplit(blocking_rule_hits=_unsplit(blocking), whitebox_failures=_unsplit(wb_failures),
                                breaches=_unsplit(breaches), hardening_recommendations=_unsplit(hardening),

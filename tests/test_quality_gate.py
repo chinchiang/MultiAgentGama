@@ -290,7 +290,7 @@ def test_modeled_critical_threats_alone_never_block():
     attacks = [_test(f"BB-T-0{i}", source_ref=t.threat_id) for i, t in enumerate(threats)]
     evidence = _with(clean(threat_report=ThreatModelReport(system_description="app", threats=threats),
                            call_log=[_call("invalid", "not json", agent="blackbox_threat_modeler")]),
-                     "execution", bb_tests=attacks)
+                     "execution", bb_tests=attacks, bb_results=[_result(t.test_id, test_type="blackbox_security") for t in attacks])
     result = evaluate(evidence)
     assert result.verdict is Verdict.INCONCLUSIVE
     assert _codes(result) == [GapCode.INVALID_OUTPUT]

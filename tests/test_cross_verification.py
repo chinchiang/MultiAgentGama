@@ -320,3 +320,66 @@ def test_same_underlying_model_aliases_cannot_self_corroborate(scripted):
     debater.verifiers = {"whitebox_verifier_dup": "claude_dup"}
     result = debater.arbitrate([f])
     assert result.arbitration_applied is False
+
+
+def test_shared_fallback_votes_once_and_cannot_reject_its_own_finding(tmp_path, scripted):
+    """兩位驗證者共用備援：對別人的發現只有一票，對備援自己提出的發現沒有票。
+    Two verifiers share a fallback: one vote on another model's finding, none on its own."""
+    from config_files import load_config, write_config
+    from vibeharness.agents.whitebox.multi_reviewer import HeterogeneousReviewerEnsemble
+
+    cfg = load_config()
+    shared = "shared-fallback"
+    for alias in ("deepseek", "glm"):
+        cfg["models"][alias]["fallback_model"] = shared
+
+    def answer(request):
+        if request.model_alias in ("deepseek", "glm") and request.model != shared:
+            raise RuntimeError("primary unavailable")
+        if request.agent_id.startswith("whitebox_reviewer_"):
+            titles = {"claude": "Missing sum check", "deepseek": "Incorrect default value"}
+            title = titles.get(request.model_alias)
+            return {"findings": [{"symbol_name": "add", "severity": "LOW", "title": title,
+                                  "description": title}] if title else []}
+        indices = re.findall(r"^\[(\d+)\]", request.messages[1]["content"], re.MULTILINE)
+        verdict = "reject" if request.model == shared else "confirm"
+        return {"verdicts": [{"index": int(i), "verdict": verdict, "reason": "fixture"} for i in indices]}
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=scripted({"*": answer}))
+    symbol = CodeSymbol(name="add", symbol_type="function", file_path=str(tmp_path / "calc.py"),
+                        line_start=1, line_end=2, signature="add(a, b)", source_code="def add(a, b):\n    return a + b")
+    findings = HeterogeneousReviewerEnsemble(gateway).review_symbols([symbol], str(tmp_path))
+    result = MultiModelDebater(gateway).arbitrate(findings)
+    assert {c.model_alias for c in gateway.call_log if c.model_name == shared and c.mode == "live"} == {"deepseek", "glm"}
+    kept_votes = {f.title: sorted(v.verdict for v in f.verification_votes) for f in result.confirmed_findings}
+    assert kept_votes == {"Missing sum check": ["confirm", "reject"], "Incorrect default value": ["confirm", "confirm"]}
+    assert result.disputed_findings == []
+
+
+def test_gate_counts_both_models_when_one_verifier_alias_switches_between_batches(clean_live_run, monkeypatch):
+    from threading import Event
+    from clean_live import respond
+
+    switched = Event()
+    monkeypatch.setattr(MultiModelDebater, "FINDINGS_PER_CALL", 1)
+
+    def configure(cfg):
+        for agent in list(cfg["agents"]):
+            if agent.startswith("whitebox_verifier_") and agent != "whitebox_verifier_deepseek":
+                del cfg["agents"][agent]
+
+    def answer(system, user):
+        text = respond(system, user)
+        if "white-box AI code auditor" in system and "(Claude)" in system:
+            original, = json.loads(text)["findings"]
+            second = dict(original, title="Operand types lack validation", description="Unexpected operand type",
+                          root_cause="Incorrect type handling", symbol_name="subtract")
+            return json.dumps({"findings": [original, second]})
+        if "code-review verifier" in system and "Title: Operand types lack validation" in user and not switched.is_set():
+            switched.set()
+            raise RuntimeError("primary unavailable for this batch")
+        return text
+
+    summary = clean_live_run(config=configure, responder=answer, files={"other.py": "def subtract(a, b):\n    return a - b\n"})
+    assert switched.is_set()
+    assert summary.overall_status == "READY_TO_SHIP", summary.inconclusive_reasons

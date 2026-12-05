@@ -103,6 +103,7 @@ class HardeningClassifier:
             gateway.settings.model_for(gateway.settings.alias_for(SYNTHESIZER_AGENT)),
             gateway.settings.model_for(gateway.settings.alias_for(THREAT_MODELER_AGENT)),
         }
+        self.author_models = excluded
         self.verifiers: Dict[str, str] = {
             agent_id: alias for agent_id, alias in verifiers.items() if gateway.settings.model_for(alias) not in excluded
         }
@@ -154,9 +155,18 @@ class HardeningClassifier:
             label=lambda job: (f"{job[0]} 的強化建議分類", f"Hardening classification for {job[0]}"),
         )
         votes: Dict[int, List[VerificationVote]] = {i: [] for i in failures}
+        # 任一批次參與建模、合成或修復測試的模型都不能投降級票；呼叫紀錄也包含快取命中。
+        # Exclude models that modeled, synthesized or repaired tests in this run, including cache hits.
+        authors = self.author_models.union(
+            c.model_name for c in self.gateway.snapshot_call_log()
+            if c.mode == "live" and c.agent_id in (SYNTHESIZER_AGENT, THREAT_MODELER_AGENT)
+        )
+        seen = {i: set(authors) for i in failures}
         for reply in replies:
             for idx, vote in reply.items:
-                votes[idx].append(vote)
+                if reply.model_name and reply.model_name not in seen[idx]:
+                    votes[idx].append(vote)
+                    seen[idx].add(reply.model_name)
         asked = len(self.verifiers)
         out = list(results)
         for idx in failures:

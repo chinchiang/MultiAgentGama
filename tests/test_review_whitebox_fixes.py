@@ -536,3 +536,42 @@ def test_en_only_keeps_model_text_that_contains_the_separator():
     assert en_only("read path ／ write path") == "read path ／ write path"
     assert en_only("讀取 ／ 寫入") == "讀取 ／ 寫入"
     assert en_only("") == ""
+
+
+def test_none_probe_cannot_pass_an_unstarted_generator(tmp_path):
+    from vibeharness.core.sandbox import LocalSubprocessSandbox
+    from vibeharness.runners.test_executor import TestSuiteExecutor
+
+    symbols = _symbols(tmp_path, "stream.py", "def stream(value):\n    yield from value\n")
+    probes = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="mock")).build_offline_probes(symbols)
+    result, = TestSuiteExecutor(LocalSubprocessSandbox(60)).execute_test_suite(probes, str(tmp_path)).results
+    assert result.status == "SKIPPED"
+    assert "Generator body was not exercised" in result.failure_reason
+
+
+def test_none_probe_counts_a_generator_advanced_by_its_factory(tmp_path):
+    from vibeharness.core.sandbox import LocalSubprocessSandbox
+    from vibeharness.runners.test_executor import TestSuiteExecutor
+
+    source = ("def stream(value):\n    def values():\n        yield value\n"
+              "    result = values()\n    next(result)\n    return result\n")
+    symbols = _symbols(tmp_path, "stream.py", source)
+    probes = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="mock")).build_offline_probes(symbols)
+    result, = TestSuiteExecutor(LocalSubprocessSandbox(60)).execute_test_suite(probes, str(tmp_path)).results
+    assert result.status == "PASSED"
+
+
+@pytest.mark.parametrize(("advance", "expected"), [(False, "SKIPPED"), (True, "PASSED")])
+def test_none_probe_distinguishes_fresh_and_started_async_generators(tmp_path, advance, expected):
+    from vibeharness.core.sandbox import LocalSubprocessSandbox
+    from vibeharness.runners.test_executor import TestSuiteExecutor
+
+    source = ("def stream(value):\n    async def values():\n        yield value\n    result = values()\n")
+    if advance:
+        source += "    try:\n        anext(result).send(None)\n    except StopIteration:\n        pass\n"
+    symbols = _symbols(tmp_path, "stream.py", source + "    return result\n")
+    probes = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="mock")).build_offline_probes(symbols)
+    result, = TestSuiteExecutor(LocalSubprocessSandbox(60)).execute_test_suite(probes, str(tmp_path)).results
+    assert result.status == expected
+    if expected == "SKIPPED":
+        assert "Generator body was not exercised" in result.failure_reason

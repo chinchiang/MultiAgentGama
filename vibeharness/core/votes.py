@@ -66,7 +66,7 @@ def map_votes(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tuple[in
             continue
         seen.add(local)
         votes.append((idxs[local], VerificationVote(
-            model_alias=alias, verdict=str(item.get("verdict", "")).strip().lower(),
+            model_alias=alias, model_name=ctx.model_name, verdict=str(item.get("verdict", "")).strip().lower(),
             reason=str(item.get("reason") or ""),
         )))
     return votes

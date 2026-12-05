@@ -32,7 +32,7 @@ from vibeharness.core.gate import (
     ExecutionEvidence, GateEvidence, GateLimits, ReviewEvidence, ScopeDisclosure, evaluate,
 )
 from vibeharness.core.settings import (
-    FrozenDict, Overrides, SandboxSettings, Settings, check_cache_dir_location, load_settings,
+    FrozenDict, Overrides, SandboxSettings, Settings, check_cache_dir_location, check_output_paths, load_settings,
 )
 from vibeharness.core.transport import ModelTransport
 from vibeharness.core.tally import tally_evidence
@@ -309,6 +309,7 @@ class VibeHarnessCommander:
         Phase 5: Threat-Derived Black-Box Dynamic Test Execution
         Phase 6: Quality Gate Synthesis & Report Generation
         """
+        check_output_paths(output_report_path, output_sarif_path)
         if output_format not in ("md", "json"):
             raise ValueError(bi(f"未知的 output_format '{output_format}'（應為 'md' 或 'json'）",
                                 f"Unknown output_format '{output_format}' (expected 'md' or 'json')"))
@@ -371,7 +372,6 @@ class VibeHarnessCommander:
                 static_findings=static_findings,
                 ai_components=ai_components,
                 reviewer_models=reviewer_models,
-                distinct_reviewer_models=distinct_reviewer_models,
                 raw_findings=raw_findings,
                 findings=findings,
                 debate_result=debate_result,
@@ -661,7 +661,6 @@ class VibeHarnessCommander:
         static_findings: List[Any],
         ai_components: List[str],
         reviewer_models: List[str],
-        distinct_reviewer_models: List[str],
         raw_findings: List[Any],
         findings: List[Any],
         debate_result: MultiModelDebateResult,
@@ -693,6 +692,19 @@ class VibeHarnessCommander:
             threats=threat_report.threats, confirmed_findings=debate_result.confirmed_findings,
             target_dir=target_dir, baseline=self.baseline,
         )
+        calls = self.gateway.snapshot_call_log()
+
+        def routed_models(aliases: List[str], kind: str) -> Dict[str, set[str]]:
+            groups: Dict[str, set[str]] = {}
+            for alias in aliases:
+                names = {c.model_name for c in calls if c.kind == kind and c.mode == "live" and c.model_alias == alias}
+                for name in names or {self.settings.gateway.model_for(alias)}:
+                    groups.setdefault(name, set()).add(alias)
+            return groups
+
+        reviewer_groups = routed_models(reviewer_models, "reviewer")
+        verifier_groups = routed_models(sorted(set(self.debater.verifiers.values())), "verifier")
+
         gate = evaluate(GateEvidence(
             threat_report=threat_report,
             tally=tally,
@@ -700,12 +712,11 @@ class VibeHarnessCommander:
                 max_model_calls=self.gateway.max_model_calls, max_files=self.max_files,
                 max_file_bytes=self.max_file_bytes, mutation_min_score=self.settings.mutation.min_score,
             ),
-            call_log=self.gateway.snapshot_call_log(),
+            call_log=calls,
             review=ReviewEvidence(
                 reviewers_configured=bool(self.multi_reviewer.reviewer_agents),
-                reviewer_models=distinct_reviewer_models,
-                verifier_models=self.settings.gateway.distinct_model_labels(
-                    sorted(set(self.debater.verifiers.values()))),
+                reviewer_models=sorted("/".join(sorted(group)) for group in reviewer_groups.values()),
+                verifier_models=sorted(verifier_groups),
                 arbitration_applied=debate_result.arbitration_applied,
                 confirmed_findings=debate_result.confirmed_findings,
                 findings_without_model_tests=wb_generated.findings_without_model_tests,
