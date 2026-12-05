@@ -117,3 +117,56 @@ def test_the_finding_s_own_symbol_crashing_on_none_still_needs_fixes(clean_live_
     probes = _probe_results(tmp_path / "r.json")
     assert [p["status"] for p in probes.values()] == ["FAILED"], probes
     assert summary.overall_status == "NEEDS_FIXES"
+
+
+def test_in_a_hybrid_run_the_real_finding_s_symbol_comes_before_the_whole_target(fake_live, tmp_path):
+    """hybrid：模擬的未知位置發現讓整個目標也被探測，但真實發現自己的符號排在最前面，不會被 10 個上限擠掉，
+    探針的理由照樣寫出它代替的發現（#350，維護者的決定）。
+    Hybrid: a simulated finding with an Unknown location also has the whole target probed, but the real finding's
+    own symbol comes first, so the 10-probe cap cannot push it out, and its rationale still names the finding (#350,
+    the maintainer's decision)."""
+    target = tmp_path / "app"
+    target.mkdir()
+    (target / "aaa_utils.py").write_text("".join(f"def f{i}(x):\n    return x\n\n\n" for i in range(12)), encoding="utf-8")
+    (target / "zzz_orders.py").write_text("def refund(order):\n    return -(order or {}).get('total', 0)\n",
+                                          encoding="utf-8")
+    symbols = ASTExtractor().parse_directory(str(target))
+    refund = next(s for s in symbols if s.name == "refund")
+    real = _finding(refund.file_path, "refund")
+    simulated = _finding(UNKNOWN_FILE, None, simulated=True).model_copy(update={"finding_id": "WB-SIM-01"})
+    fake_live(lambda system, user: json.dumps({"tests": []}))
+
+    generated = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="live")).generate_tests_for_findings(
+        [real, simulated], symbols, root_dir=str(target))
+
+    probes = [t for t in generated.tests if t.test_type == "whitebox_probe"]
+    assert probes and probes[0].target_component == "refund", [p.target_component for p in probes]
+    assert "WB-CLA-01" in probes[0].rationale, probes[0].rationale
+    assert len(probes) == 10
+
+
+def test_the_rationale_stays_one_bilingual_pair():
+    """理由是一組「中文 ／ English」：英文半（en_only）同時有原本的說明與代替的發現。
+    The rationale is one "中文 ／ English" pair: its English half (en_only) holds both the original note and the
+    finding it stands in for."""
+    from vibeharness.core.i18n import en_only
+
+    from vibeharness.core.models import CodeSymbol
+    sym = CodeSymbol(name="refund", symbol_type="function", file_path="/t/orders.py", line_start=1, line_end=2,
+                     signature="refund(order)", source_code="def refund(order):\n    return order\n")
+    gen = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="mock"))
+    (probe,) = gen.build_offline_probes([sym], "/t", stands_in_for={gen._probe_ref(sym, "/t"): ["WB-CLA-01"]})
+
+    english = en_only(probe.rationale)
+    assert english.startswith("Target-derived deterministic probe") and "Stands in for finding WB-CLA-01" in english, \
+        english
+
+
+def test_a_real_finding_with_an_unknown_location_does_not_ship(clean_live_run):
+    """未知位置的真實發現不探測，但仍是證據缺口，判定不會是 READY_TO_SHIP（#350 的 Acceptance）。
+    A real finding with an Unknown location probes nothing but is still an Evidence gap, so the Verdict is not
+    READY_TO_SHIP (#350's Acceptance)."""
+    summary = clean_live_run(responder=_no_model_test_for("nope"))
+    assert summary.overall_status != "READY_TO_SHIP"
+    assert any("did not resolve to any target symbol" in r for r in summary.inconclusive_reasons), \
+        summary.inconclusive_reasons
