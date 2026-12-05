@@ -6,7 +6,7 @@ import os
 import re
 import textwrap
 from dataclasses import dataclass, field
-from typing import Any, List, Mapping, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, Union
 from vibeharness.core.models import ReviewFinding, GeneratedTest, CodeSymbol, text_or
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.codecheck import prepare_test_code
@@ -162,14 +162,46 @@ class WhiteboxTestGenerator:
                                   f"No executable model-generated test for finding {finding.finding_id}; will use target-derived probes."))
                 without_model_tests.append(finding.finding_id)
 
-        # 有發現沒拿到模型測試時（包括未知位置的發現；模擬模式的發現都是這種）改用目標推導的探測
-        # Target-derived probes stand in when a finding got no model test (findings with an Unknown location included;
-        # every finding in Simulated output is one)
-        if without_model_tests or unresolved:
-            generated_tests.extend(self.build_offline_probes(symbols, root))
+        generated_tests.extend(self._probes_for(findings, without_model_tests, unresolved, symbols, root))
 
         return GeneratedTests(tests=generated_tests, findings_without_model_tests=without_model_tests,
                               unresolved_findings=unresolved)
+
+    def _probes_for(
+        self, findings: List[ReviewFinding], without_model_tests: List[str], unresolved: List[str],
+        symbols: List[CodeSymbol], root: str
+    ) -> List[GeneratedTest]:
+        """代替模型測試的目標推導探測（#350）：有位置、沒有模型測試的發現只探測它自己的符號（`symbol_for_finding`），
+        探針的理由寫出它代替哪些發現；真實的未知位置發現沒有程式碼可以探測，不探測；模擬的發現（模擬輸出的發現都是
+        未知位置）照舊探測整個目標，模擬模式才保有白箱測試（選項 a1）。
+        The target-derived probes standing in for model tests (#350): a located finding without a model test probes
+        only its own symbol (`symbol_for_finding`), and the probe's rationale names the findings it stands in for; a
+        real finding with an Unknown location has no code to probe and probes nothing; a simulated finding (every
+        finding in Simulated output has an Unknown location) still probes the whole target, so simulation mode keeps
+        its white-box tests (option a1)."""
+        by_id = {f.finding_id: f for f in findings}
+        if any(by_id[fid].is_simulated for fid in unresolved if fid in by_id):
+            return self.build_offline_probes(symbols, root)
+        targets: List[CodeSymbol] = []
+        stands_in_for: Dict[str, List[str]] = {}
+        for fid in without_model_tests:
+            symbol = symbol_for_finding(by_id[fid], symbols)
+            if symbol is None:
+                continue
+            # 與探針的 source_ref 同一個鍵，兩個檔案裡同名的函式不會混在一起
+            # The same key as the probe's source_ref, so same-named functions in two files stay apart
+            key = self._probe_ref(symbol, root)
+            if key not in stands_in_for:
+                targets.append(symbol)
+            stands_in_for.setdefault(key, []).append(fid)
+        out = []
+        for probe in self.build_offline_probes(targets, root):
+            ids = ", ".join(stands_in_for.get(probe.source_ref or "", []))
+            if ids:
+                probe = probe.model_copy(update={
+                    "rationale": f"{probe.rationale} {bi(f'代替發現 {ids}。', f'Stands in for finding {ids}.')}"})
+            out.append(probe)
+        return out
 
     def _tests_for_finding(
         self, idx: int, finding: ReviewFinding, symbols: List[CodeSymbol], root: str
