@@ -17,6 +17,10 @@
 - 備援呼叫依實際回答模型與相符端點設定的單價計費。費率缺漏或不一致時，該次費用記為未知。 空白的純文字回答列為無效，不寫入快取；既有的空白項目視為快取未命中。
 - 第三輪 P3 細節修正（`llm_gateway.py`、`report_generator.py`、`attribution.py`、`mutation.py`、`sandbox.py`、`i18n.py`）：JSON 解析失敗日誌經 `_safe_reason` 消毒；SARIF 相對 URI 進行百分比編碼並保護靜態命中 `startLine >= 1`；`parse_junit` 在逐模組執行時保留權威 `module` 名稱；`mutation.py` 同時改寫 `realpath(work_dir)`；`_CUSTOM_ENV_DENY_RE` 增列 `DYLD_*`、`LD_AUDIT`、`PYTHONPATH`；`i18n` 的 `_ZH_TO_EN` 快取改為 FIFO 單筆淘汰而非整表清空（#343）。
 
+### 工程
+
+- `.pre-commit-config.yaml` 新增 `staged-tests` hook：對一次 commit staged 的 `tests/test_*.py` 跑 pytest，新增或修改的測試是紅的就拒絕 commit；`tests/conftest.py` 這類輔助模組不跑。以前沒有任何 hook 會跑改到的測試模組，#351 就有一個 commit 在新測試紅著時進去了。
+
 ## [0.16.0] - 2026-12-04
 
 ### 新增

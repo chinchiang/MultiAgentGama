@@ -201,6 +201,27 @@ def test_pre_commit_ruff_matches_the_dev_pin():
     assert frozen.group(1) == _pins(_read("requirements-dev.txt"))["ruff"]
 
 
+
+def test_pre_commit_runs_the_staged_test_modules():
+    """pre-commit 把這次 staged 的 `tests/test_*.py` 交給 pytest：新測試是紅的就不能 commit（#351 的 c107b22 在測試
+    紅著時 commit 了，其他 hook 都沒有跑到那支測試）。輔助模組（conftest.py、clean_live.py）不是測試模組，不會被交給它。
+    pre-commit hands the staged `tests/test_*.py` to pytest, so a red new test blocks the commit (#351's c107b22 was
+    committed with its test red, and no other hook ran that test). Helper modules (conftest.py, clean_live.py) are not
+    test modules and are not handed to it."""
+    path = os.path.join(REPO_ROOT, ".pre-commit-config.yaml")
+    if not os.path.exists(path):
+        pytest.skip(".pre-commit-config.yaml is not shipped in the sdist")
+    with open(path, encoding="utf-8") as f:
+        config = yaml.safe_load(f)
+    hooks = [h for r in config["repos"] if r["repo"] == "local" for h in r["hooks"]]
+    (hook,) = [h for h in hooks if h["id"] == "staged-tests"]
+    assert hook["entry"].split()[:3] == ["python", "-m", "pytest"], hook["entry"]
+    assert hook.get("pass_filenames", True) is True and not hook.get("always_run", False)
+    selected = re.compile(hook["files"])
+    assert all(selected.search(p) for p in ("tests/test_probe_scope.py", "tests/test_golden.py"))
+    assert not any(selected.search(p) for p in (
+        "tests/conftest.py", "tests/clean_live.py", "vibeharness/core/sandbox.py", "scripts/golden/test_x.py"))
+
 # --- 鎖定檔與沙盒映像 ----------------------------------------------------------------------------
 # --- Locks and the sandbox images ----------------------------------------------------------------
 
