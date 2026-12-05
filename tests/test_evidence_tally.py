@@ -81,7 +81,7 @@ def test_a_threat_no_black_box_test_points_at_is_untested():
     """沒有任何黑箱測試指向的威脅是未測試的威脅（依威脅的順序，以 id 表示）；沒有威脅就沒有未測試的威脅。
     A threat no black-box test points at is an untested threat (in threat order, by id); no threats, none untested."""
     threats = [_threat("T1"), _threat("T2"), _threat("T3")]
-    split = tally_evidence(threats=threats, bb_tests=[_attack("BB-1", "T2")]).untested_threats
+    split = tally_evidence(threats=threats, bb_tests=[_attack("BB-1", "T2")], bb_results=[_bb("BB-1")]).untested_threats
     assert (split.all, split.new, split.known) == (("T1", "T3"), ("T1", "T3"), ())
     assert tally_evidence(bb_tests=[_attack("BB-1", "T2")]).untested_threats.all == ()
 
@@ -121,7 +121,7 @@ def test_with_a_baseline_breaches_white_box_failures_and_rule_hits_split_into_ne
     assert [(s.kind, s.id) for s in tally.known_problems] == [
         ("static", "VH-AI-001@app.py:1"), ("whitebox_failure", "WB-1"), ("breach", "BB-1")]
     for kind, items in {"unclassified_failures": (crash,), "whitebox_not_run": (wb_skip,),
-                        "blackbox_not_run": (bb_error,), "untested_threats": ("T2",)}.items():
+                        "blackbox_not_run": (bb_error,), "untested_threats": ()}.items():
         split = getattr(tally, kind)
         assert (split.all, split.new, split.known) == (items, items, ()), kind
 
@@ -287,3 +287,13 @@ def test_baseline_hardening_entry_never_suppresses_an_escalated_breach():
                               verifier_models=("claude", "deepseek"), arbitration_applied=True),
     ))
     assert res.verdict == Verdict.BLOCKED_CRITICAL_RISK
+
+
+def test_only_executed_results_cover_threats():
+    threats = [_threat(t) for t in ("draft", "error", "skipped", "passed", "failed")]
+    tests = [_attack("BB-" + t.threat_id, t.threat_id) for t in threats]
+    results = [_bb("BB-" + name, status, source_ref=name) for name, status in (
+        ("error", TestStatus.ERROR), ("skipped", TestStatus.SKIPPED),
+        ("passed", TestStatus.PASSED), ("failed", TestStatus.FAILED))]
+    assert tally_evidence(bb_tests=tests, bb_results=results, threats=threats).untested_threats.all == (
+        "draft", "error", "skipped")

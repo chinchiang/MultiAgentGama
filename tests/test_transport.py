@@ -220,3 +220,59 @@ def test_retried_and_invalid_live_calls_record_token_usage_and_cost(tmp_path):
             assert rec.cost_usd == 0.004
     finally:
         os.environ.pop("__TEST_KEY__", None)
+
+
+@pytest.mark.parametrize("fallback_prices, expected", [(True, 0.005), (False, None)])
+def test_fallback_usage_uses_its_own_rates(tmp_path, keys, fallback_prices, expected):
+    from config_files import load_config, write_config
+
+    cfg = load_config()
+    primary = cfg["models"]["claude"]
+    primary.update(price_per_million_input=30, price_per_million_output=100)
+    if fallback_prices:
+        cfg["models"]["secondary"] = dict(primary, model=primary["fallback_model"],
+                                          price_per_million_input=1, price_per_million_output=4)
+
+    class Usage(_Recording):
+        def complete(self, request):
+            super().complete(request)
+            return ModelReply('{"ok": true}', "stop", prompt_tokens=1000, completion_tokens=1000)
+
+    transport = Usage(fail={primary["model"]})
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=transport)
+    gateway.generate("whitebox_reviewer_claude", "s", "u")
+    assert [r.model for r in transport.requests] == [primary["model"], primary["fallback_model"]]
+    assert gateway.call_log[-1].cost_usd == expected
+
+
+def test_blank_text_is_invalid_and_does_not_poison_cache(tmp_path, keys):
+    transport = _Recording(text="  ")
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    gateway.set_cache_dir(str(tmp_path))
+    args = ("whitebox_test_generator", "system", "user")
+    assert gateway.generate(*args, json_output=False).mode == "invalid"
+    assert not list(tmp_path.glob("*.json"))
+    transport.text = "usable text"
+    assert gateway.generate(*args, json_output=False).text == "usable text"
+    assert gateway.generate(*args, json_output=False).cached
+    assert len(transport.requests) == 2
+
+
+def test_old_blank_text_cache_entry_is_a_miss_even_in_cache_only_mode(tmp_path, keys):
+    import json
+
+    transport = _Recording(text="valid")
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    gateway.set_cache_dir(str(tmp_path))
+    args = ("whitebox_test_generator", "system", "user")
+    gateway.generate(*args, json_output=False)
+    entry_path, = tmp_path.glob("*.json")
+    entry = json.loads(entry_path.read_text(encoding="utf-8"))
+    entry_path.write_text(json.dumps(dict(entry, raw_text=" \t")), encoding="utf-8")
+    gateway.cache_only = True
+    with pytest.raises(LLMGatewayError):
+        gateway.generate(*args, json_output=False)
+    assert len(transport.requests) == 1
+    gateway.cache_only = False
+    assert gateway.generate(*args, json_output=False).text == "valid"
+    assert len(transport.requests) == 2

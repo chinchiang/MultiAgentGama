@@ -1239,3 +1239,24 @@ def _cache_only_warnings(gateway: GatewaySettings) -> Tuple[str, ...]:
             "read (use --mode hybrid or live to replay the cache)",
         ),)
     return ()
+
+
+def check_output_paths(report: Optional[str], sarif: Optional[str], summary: Optional[str] = None) -> None:
+    """稽核產物須寫入不同檔案，包括當機時的部分報告。
+    Audit artifacts need distinct destinations, including the partial report written on a crash."""
+    paths = {"--output": report, "--sarif": sarif, "--summary-json": summary,
+             "--output (.partial.json)": f"{report}.partial.json" if report else None}
+    seen: Dict[str, str] = {}
+    for flag, path in paths.items():
+        if not path:
+            continue
+        resolved = os.path.normcase(os.path.realpath(path))
+        for previous, other in seen.items():
+            try:
+                same = os.path.samefile(resolved, other)
+            except OSError:
+                same = resolved == other
+            if same:
+                raise ValueError(bi(f"{previous} 與 {flag} 指向同一個輸出檔案",
+                                    f"{previous} and {flag} refer to the same output file"))
+        seen[flag] = resolved

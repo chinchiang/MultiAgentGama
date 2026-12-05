@@ -587,3 +587,32 @@ def test_exec_leaves_no_secret_in_a_readable_parent_environ(tmp_path, shell, exp
     out = subprocess.run([shutil.which("bash"), "-c", shell], cwd=tmp_path, capture_output=True, text=True,
                          encoding="utf-8", env=env, timeout=120)
     assert out.stdout.strip().splitlines()[-1] == expected, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("flags", [("--output", "--summary-json"), ("--output", "--sarif"), ("--summary-json", "--sarif")])
+def test_output_collision_fails_before_audit(tmp_path, monkeypatch, capsys, flags):
+    path = tmp_path / "report"
+    path.write_text("previous report", encoding="utf-8")
+    monkeypatch.setattr(cli, "VibeHarnessCommander", lambda **kw: pytest.fail("audit started"))
+    rc = _run_cli(monkeypatch, "--target", str(tmp_path), flags[0], str(path), flags[1], str(path))
+    assert rc == 5
+    error = capsys.readouterr().err
+    assert all(flag in error for flag in flags)
+    assert path.read_text(encoding="utf-8") == "previous report"
+
+
+@pytest.mark.parametrize("alias_type", ["hardlink", "directory-symlink"])
+def test_output_collision_resolves_filesystem_aliases(tmp_path, monkeypatch, alias_type):
+    path = tmp_path / "report"
+    alias = tmp_path / "alias"
+    try:
+        if alias_type == "hardlink":
+            path.touch()
+            alias.hardlink_to(path)
+        else:
+            alias.symlink_to(tmp_path, target_is_directory=True)
+            alias = alias / "report"
+    except OSError as exc:
+        pytest.skip(str(exc))
+    monkeypatch.setattr(cli, "VibeHarnessCommander", lambda **kw: pytest.fail("audit started"))
+    assert _run_cli(monkeypatch, "--target", str(tmp_path), "--output", str(path), "--sarif", str(alias)) == 5

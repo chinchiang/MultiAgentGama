@@ -32,7 +32,7 @@ from vibeharness.core.gate import (
     ExecutionEvidence, GateEvidence, GateLimits, ReviewEvidence, ScopeDisclosure, evaluate,
 )
 from vibeharness.core.settings import (
-    FrozenDict, Overrides, SandboxSettings, Settings, check_cache_dir_location, load_settings,
+    FrozenDict, Overrides, SandboxSettings, Settings, check_cache_dir_location, check_output_paths, load_settings,
 )
 from vibeharness.core.transport import ModelTransport
 from vibeharness.core.tally import tally_evidence
@@ -309,6 +309,7 @@ class VibeHarnessCommander:
         Phase 5: Threat-Derived Black-Box Dynamic Test Execution
         Phase 6: Quality Gate Synthesis & Report Generation
         """
+        check_output_paths(output_report_path, output_sarif_path)
         if output_format not in ("md", "json"):
             raise ValueError(bi(f"未知的 output_format '{output_format}'（應為 'md' 或 'json'）",
                                 f"Unknown output_format '{output_format}' (expected 'md' or 'json')"))

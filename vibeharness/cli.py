@@ -13,7 +13,7 @@ import sys
 import os
 import traceback
 from typing import TYPE_CHECKING, Any, List, NoReturn, Optional
-from vibeharness.core.settings import DEFAULT_CONFIG_PATH, DISCOVERED_CONFIG_NAMES, resolve_config
+from vibeharness.core.settings import DEFAULT_CONFIG_PATH, DISCOVERED_CONFIG_NAMES, check_output_paths, resolve_config
 from vibeharness import __version__
 from vibeharness.core.i18n import bi, set_output_language
 from vibeharness.core.stdio import force_utf8_stdio
@@ -627,6 +627,11 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     paths_to_check = (("--output", output_path),) if (args.estimate and args.format == "json") else (
         () if args.estimate else (("--output", output_path), ("--sarif", args.sarif), ("--summary-json", args.summary_json))
     )
+    if not args.estimate:
+        try:
+            check_output_paths(output_path, args.sarif, args.summary_json)
+        except ValueError as e:
+            parser.error(str(e))
     for flag, path in paths_to_check:
         if path is not None and not _writable_location(path):
             parser.error(f"{flag}: " + bi(f"無法寫入 '{path}'（目錄不存在或不可寫入）",

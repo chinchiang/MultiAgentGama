@@ -536,3 +536,14 @@ def test_en_only_keeps_model_text_that_contains_the_separator():
     assert en_only("read path ／ write path") == "read path ／ write path"
     assert en_only("讀取 ／ 寫入") == "讀取 ／ 寫入"
     assert en_only("") == ""
+
+
+def test_none_probe_cannot_pass_an_unstarted_generator(tmp_path):
+    from vibeharness.core.sandbox import LocalSubprocessSandbox
+    from vibeharness.runners.test_executor import TestSuiteExecutor
+
+    symbols = _symbols(tmp_path, "stream.py", "def stream(value):\n    yield from value\n")
+    probes = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="mock")).build_offline_probes(symbols)
+    result, = TestSuiteExecutor(LocalSubprocessSandbox(60)).execute_test_suite(probes, str(tmp_path)).results
+    assert result.status == "SKIPPED"
+    assert "Generator body was not exercised" in result.failure_reason
