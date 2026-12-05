@@ -309,6 +309,7 @@ MultiAgentGama/
 │   ├── test_estimate.py                # --estimate：精確值與情境值、價格、不呼叫模型
 │   ├── test_evidence_tally.py          # 證據計數：每一種在有、沒有基準時的全部／新的／已知、已知問題的順序、部分計數
 │   ├── test_fanout.py                  # 透過 fan_out 測試扇出：順序、當掉換成 fallback 並記錄、live 失敗與 Ctrl-C 不再開始佇列中的呼叫
+│   ├── test_finding_symbols.py         # 發現 → 符號的解析：對不上或有歧義的名稱保持未知位置，不借用不相干的檔案（#349）
 │   ├── test_git_repo_fixture.py        # 共用的 git_repo fixture：建的測試 repo 不受開發者的全域 git 設定影響
 │   ├── test_golden.py                  # golden diff：正規化、比對、情境決定性、--against 的清除路徑（沒有 scripts/golden/ 時略過）
 │   ├── test_guard_discard.py           # .claude/ 的 guard_discard hook：擋下會丟掉未 commit 改動的 git 指令（沒有 .claude/ 時略過）

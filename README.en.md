@@ -309,6 +309,7 @@ MultiAgentGama/
 │   ├── test_estimate.py                # --estimate: exact and scenario figures, prices, no model call
 │   ├── test_evidence_tally.py          # Evidence tally: each kind's all / new / known with and without a Baseline, the Known problems' order, partial tallies
 │   ├── test_fanout.py                  # The fan-out through fan_out: order, a crash replaced by the fallback and booked, no queued call after a live failure or Ctrl-C
+│   ├── test_finding_symbols.py         # Finding → symbol resolution: an unresolved or ambiguous name stays an Unknown location and borrows no unrelated file (#349)
 │   ├── test_git_repo_fixture.py        # The shared git_repo fixture: the test repos it builds ignore the developer's global git config
 │   ├── test_golden.py                  # Golden diff: normalisation, comparison, scenario determinism, --against's cleanup path (skips without scripts/golden/)
 │   ├── test_guard_discard.py           # The .claude/ guard_discard hook: denies git commands that would discard uncommitted changes (skips without .claude/)

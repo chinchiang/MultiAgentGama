@@ -159,6 +159,8 @@ GAP_CASES = {
     GapCode.SIMULATED: lambda e: replace(e, call_log=[_call("simulated", "mock")]),
     GapCode.INVALID_OUTPUT: lambda e: replace(e, call_log=[_call("invalid", "missing keys")]),
     GapCode.FINDINGS_WITHOUT_MODEL_TESTS: lambda e: _with(e, "review", findings_without_model_tests=["WB-GPT-01"]),
+    **({GapCode.UNRESOLVED_FINDINGS: lambda e: _with(e, "review", unresolved_findings=["WB-GPT-02"])}
+       if hasattr(GapCode, "UNRESOLVED_FINDINGS") else {}),
     GapCode.REVIEW_INTEGRITY: lambda e: replace(e, static_findings=[_rule_hit(FindingSeverity.MEDIUM, integrity=True)]),
     GapCode.NO_REVIEWERS: lambda e: _with(e, "review", reviewers_configured=False, reviewer_models=[]),
     GapCode.SINGLE_REVIEWER_MODEL: lambda e: _with(e, "review", reviewer_models=["gpt"]),

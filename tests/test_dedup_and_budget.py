@@ -1,11 +1,12 @@
 """重複發現的合併與受 token 預算限制的提示詞脈絡。
 Duplicate-finding merging and token-budgeted prompt context."""
+import json
 import os
 import re
 
 import pytest
 
-from clean_live import assert_only_gap
+from clean_live import assert_only_gap, respond
 from vibeharness.core.codecontext import (
     estimate_tokens, truncate_to_tokens, class_skeleton, render_symbols, batch_symbols
 )
@@ -288,7 +289,15 @@ def test_a_symbol_truncated_in_the_review_prompt_is_an_evidence_gap(clean_live_r
     Verdict is INCONCLUSIVE, and the symbol is named. It runs on `clean_live_run`, so it asserts the Verdict itself
     (#183 item 16, #200, #205)."""
     body = "".join(f"    total_{i} = value * {i} + offset_{i % 7}\n" for i in range(2500))
-    summary = clean_live_run({"app.py": f"def huge(value):\n{body}    return value\n\ndef small(a):\n    return a\n"})
+    # 審查者只回報自己這一批看得到的符號：`huge` 單獨一批，那一批沒有 `add`，回報它就是未知位置的發現（#349）
+    # A reviewer only reports a symbol its own batch shows: `huge` is a batch of its own without `add`, and reporting
+    # add there would be a finding with an Unknown location (#349)
+    def responder(system, user):
+        if "white-box AI code auditor" in system and "def add" not in user:
+            return json.dumps({"findings": []})
+        return respond(system, user)
+    summary = clean_live_run({"app.py": f"def huge(value):\n{body}    return value\n\ndef small(a):\n    return a\n"},
+                             responder=responder)
     reason = assert_only_gap(summary, "truncated in the review prompt")
     assert reason.endswith(": app.py:huge"), reason
 

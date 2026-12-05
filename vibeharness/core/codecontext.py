@@ -9,8 +9,9 @@ import re
 import textwrap
 from typing import Iterable, List, Optional
 
+from vibeharness.core.identity import is_unknown_location
 from vibeharness.core.js_lex import mask_js_source
-from vibeharness.core.models import CodeSymbol
+from vibeharness.core.models import CodeSymbol, ReviewFinding
 from vibeharness.core.sanitize import prepare_untrusted_code, sanitize_prompt_field
 
 _FENCE_LANG = {".py": "python", ".js": "javascript", ".jsx": "jsx", ".ts": "typescript", ".tsx": "tsx",
@@ -59,6 +60,18 @@ def target_root(root_dir: Optional[str], file_path: str) -> str:
     The base that paths are shown relative to when presenting target code: the caller's `root_dir`, else the
     directory of `file_path` (the harness always passes root_dir; this is only a fallback for library callers)."""
     return root_dir or os.path.dirname(os.path.abspath(file_path))
+
+
+def symbol_for_finding(finding: ReviewFinding, symbols: Iterable[CodeSymbol]) -> Optional[CodeSymbol]:
+    """發現所指的符號：名稱相同、檔案相同（兩邊都轉成絕對路徑再比）的那一個；未知位置、沒有符號名稱或對不上時是
+    None。驗證者、測試產生器與 SARIF 都用這一條規則，所以它們對同一個發現看到同一段程式碼（#349）。
+    The symbol a finding refers to: the one with the same name in the same file (both sides made absolute before
+    comparing); None for an Unknown location, a finding without a symbol name, or no match. The verifier, the test
+    generator and SARIF all use this one rule, so they see the same code for one finding (#349)."""
+    if is_unknown_location(finding.file_path) or not finding.symbol_name:
+        return None
+    path = os.path.abspath(finding.file_path)
+    return next((s for s in symbols if s.name == finding.symbol_name and os.path.abspath(s.file_path) == path), None)
 
 
 def import_root(root_dir: str) -> str:
