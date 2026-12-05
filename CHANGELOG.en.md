@@ -17,6 +17,10 @@ All notable changes to this project are documented in this file. The format foll
 - Fallback usage is priced using a matching model and endpoint configuration. Missing or conflicting rates leave that call’s cost unknown. Blank plain-text replies are invalid and are not cached. An old blank entry is a cache miss.
 - Round 3 P3 polish (`llm_gateway.py`, `report_generator.py`, `attribution.py`, `mutation.py`, `sandbox.py`, `i18n.py`): sanitized raw model text logged on JSON parse failure via `_safe_reason`; percent-encoded relative SARIF URIs and clamped static-finding `startLine` to `>= 1`; kept the authoritative `module` parameter in `parse_junit` during per-module runs; mapped `realpath(work_dir)` in `mutation.py` path rewriting; added `DYLD_*`, `LD_AUDIT`, and `PYTHONPATH` to `_CUSTOM_ENV_DENY_RE`; switched `i18n` `_ZH_TO_EN` cache eviction from full `.clear()` to FIFO single-entry eviction (#343).
 
+### Engineering
+
+- `.pre-commit-config.yaml` gains a `staged-tests` hook that runs pytest on the `tests/test_*.py` modules a commit stages, so a commit whose new or changed test is red is refused; helper modules such as `tests/conftest.py` are not run. Apart from the three modules the `repo-structure` hook always runs, no hook ran a changed test module: a commit on #351 went in with its new test red.
+
 ## [0.16.0] - 2026-12-04
 
 ### Added
