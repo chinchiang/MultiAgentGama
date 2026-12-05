@@ -444,7 +444,7 @@ export GEMINI_API_KEY="AIza..."          # Gemini
 
 `mock` 與 `--estimate` 完全不連網：litellm 匯入時會從 GitHub 抓模型價格表，所以 VibeHarness 先設定 `LITELLM_LOCAL_MODEL_COST_MAP=True`（你自己設定過就不動），改用 litellm 套件內附的價格表。
 
-模擬模式下，白箱測試改用由目標函式自動推導的 None 輸入健壯性探針（`WB-PROBE-*`）；任何模式下，確認的發現若沒有可用的模型生成測試，也會補上探針並列為證據缺口。黑箱威脅若無可執行測試，會列為「Threats Not Tested」，不會捏造測試結果。 Python 探針收到尚未啟動的產生器時回報 SKIPPED；若工廠函式已推進產生器才回傳，本體已執行。 每個建模威脅至少要有一筆對應的黑箱結果是 PASSED 或 FAILED，才算已受測。
+模擬模式下，白箱測試改用由目標函式自動推導的 None 輸入健壯性探針（`WB-PROBE-*`）；任何模式下，確認的發現若沒有可用的模型生成測試，也會補上探針並列為證據缺口。黑箱威脅若無可執行測試，會列為「Threats Not Tested」，不會捏造測試結果。 Python 探針呼叫同步函式，若收到尚未啟動的同步或非同步產生器，便回報 SKIPPED；若工廠函式已推進產生器才回傳，本體已執行。 每個建模威脅至少要有一筆對應的黑箱結果是 PASSED 或 FAILED，才算已受測。
 
 ### 3. 使用 Docker 沙盒（建議用於不信任的目標）
 
@@ -554,7 +554,7 @@ Action 的 inputs（都可省略）：
 | `report` | 這次稽核寫出的報告路徑（`output` 留空時為推導出的名稱）；`ERROR` 或沒有寫出該檔案時為空 |
 | `sarif` | 這次稽核寫出的 SARIF 檔路徑；未啟用、`ERROR` 或沒有寫出該檔案時為空 |
 
-第一個 `prep` step 在安裝任何東西或建置 Docker 映像之前，以純 bash 驗證 `fail-on`、`mutation`、`sandbox`、`mode`、`format` 與數值 input，打錯字直接 exit 5（同樣寫出 `ERROR` outputs 與 step summary，並在通過時清除舊的 `<output>.partial.json`）；含換行的 `output` 或 `sarif` 路徑也會被拒絕。`mode`、`max-model-calls` 與 `max-files` 只有填了才傳給 CLI，所以設定檔的 `execution_mode`、`max_model_calls` 成本防護與 `max_files` 絕不會被悄悄蓋掉。`fail-on` 符合判定時 job 以 exit 1 失敗；CLI 以 4 以上結束時不論 `fail-on` 為何，一律以該碼失敗並發出 `::error::`；step summary（判定、exit code、報告與 SARIF 路徑，或「沒有寫出報告 ／ No report was written」）兩種情況都會寫出。不用 Action 的話，`pip install vibeharness-mas==0.16.0` 後直接呼叫 `vibeharness` 即可。
+第一個 `prep` step 在安裝任何東西或建置 Docker 映像之前，以純 bash 驗證 `fail-on`、`mutation`、`sandbox`、`mode`、`format` 與數值 input，打錯字直接 exit 5（同樣寫出 `ERROR` outputs 與 step summary）；含換行的 `output` 或 `sarif` 路徑也會被拒絕。稽核啟動器先驗證輸出路徑才清理舊檔，只有本次稽核建立的部分報告會列入上傳。`mode`、`max-model-calls` 與 `max-files` 只有填了才傳給 CLI，所以設定檔的 `execution_mode`、`max_model_calls` 成本防護與 `max_files` 絕不會被悄悄蓋掉。`fail-on` 符合判定時 job 以 exit 1 失敗；CLI 以 4 以上結束時不論 `fail-on` 為何，一律以該碼失敗並發出 `::error::`；step summary（判定、exit code、報告與 SARIF 路徑，或「沒有寫出報告 ／ No report was written」）兩種情況都會寫出。不用 Action 的話，`pip install vibeharness-mas==0.16.0` 後直接呼叫 `vibeharness` 即可。
 
 稽核 step 以 `exec` 把持有金鑰的 bash 換成稽核行程本身（`python -I -m vibeharness.action_runner`，在同一個行程內執行 CLI 再寫出 outputs），生成的測試因此讀不到父行程 environ 裡的金鑰；action 裡所有 `python` 呼叫一律帶 `-I`，絕不從工作區匯入模組。判定為 `INCONCLUSIVE` 而 `fail-on` 不會因此讓 job 失敗時，action 會發出 `::warning::`；`hybrid` 或 `live` 模式下每次模型呼叫都是模擬的時候也會發出警告；這次執行用的是 `local_subprocess` 沙盒時一律再發出警告，因為它不是隔離邊界。**來自 fork 的 PR**：GitHub 不會把 secrets 交給 fork 的 PR，hybrid 模式下每次模型呼叫都會是模擬的，action 發出「every model call was simulated」的 `::warning::`；判定不會是 `READY_TO_SHIP`（為 `INCONCLUSIVE`，或確定性的 `WB-PROBE` 探針、HIGH 以上的規則命中暴露了缺陷時為 `NEEDS_FIXES`，這些仍是執行過的證據）。要有真正的模型證據，請在有金鑰的事件（例如推送到預設分支或維護者觸發的 workflow）上執行，不要為了 fork PR 改用 `pull_request_target` 把 secrets 交給不受信任的程式碼。CLI 的 `--summary-json PATH` 會寫出 action 用來判斷這些情況的機器可讀摘要：`tool`、`version`、`verdict`、`exit_code`、`execution_mode`、`sandbox_provider`、`sandbox_node_provider`、`model_calls`（`total`、`live`、`simulated`、`invalid`、`cached`；同一次呼叫中 `retried` 的詢問不計入）、`all_simulated`、`inconclusive_reasons`、`hardening_recommendations`（強化建議的數量）與 `new_hardening_recommendations`（其中新的、決定判定的數量；有 `--baseline` 時不含已知問題）。它在報告之後寫出，與 `--format` 無關，寫入位置與 `--output`／`--sarif` 一樣在任何模型呼叫前就檢查。
 

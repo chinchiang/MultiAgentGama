@@ -16,7 +16,7 @@ From the CLI, use `--config <path>` to point at a different file and `--mode` to
 
 | Field | Default | Description |
 | :--- | :--- | :--- |
-| `execution_mode` | `"hybrid"` | One of `live` / `hybrid` / `mock` (see table below); anything else fails at startup |
+| `execution_mode` | `"hybrid"` | One of `live` / `hybrid` / `mock` (see table below); anything else fails at startup. Offline Python probes skip fresh generators and async generators returned by synchronous functions |
 | `timeout_seconds` | `180` | Per-LLM-request timeout in seconds, passed to litellm; must be a number ≥ 1 (validated at start-up, else `ConfigError`). `null` means the default 180 (litellm is never called without a timeout); `0` or a negative value is a `ConfigError` |
 | `max_retries` | `2` | Retry count at the litellm level (retries the same primary model; the `fallback_model` is tried once only after all retries fail); must be an integer ≥ 0, `null` means the default 2 |
 | `max_output_tokens` | `16384` | Token cap per model response; `models.<alias>.max_output_tokens` overrides it per model; must be an integer ≥ 1, `null` means the default 16384 |
