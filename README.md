@@ -330,6 +330,7 @@ MultiAgentGama/
 │   ├── test_parallel_and_budgets.py    # 測試生成並行、模型呼叫預算、檔案／worker 上限
 │   ├── test_pr_issue_link.py           # 哪些 PR 需要 issue、關閉關鍵字、commit 的 Refs、workflow 只有讀取權限
 │   ├── test_prompt_context.py          # live 模式：提示帶入真實程式碼與 import 路徑、閘道呼叫健壯性
+│   ├── test_probe_scope.py             # 離線探針：有位置的發現只探測自己的符號、真實的未知位置發現不探測、模擬輸出照舊探測整個目標（#350）
 │   ├── test_quality_fixes.py           # 打包、模型輸出健壯性、執行與 SARIF 修正的回歸測試
 │   ├── test_quality_gate.py            # 透過 evaluate() 測試品質閘門：各級判定、每種證據缺口代碼、缺口順序、基準拆分、建議；另有一個 pipeline 接線測試
 │   ├── test_r2_cli_gateway.py          # 第二輪審查：未驗證時已確認數為 null、安裝不完整時 exit 5、保留鍵、呼叫紀錄順序、--target 預設、--init-config、設定檔探索
@@ -446,7 +447,7 @@ export GEMINI_API_KEY="AIza..."          # Gemini
 
 `mock` 與 `--estimate` 完全不連網：litellm 匯入時會從 GitHub 抓模型價格表，所以 VibeHarness 先設定 `LITELLM_LOCAL_MODEL_COST_MAP=True`（你自己設定過就不動），改用 litellm 套件內附的價格表。
 
-模擬模式下，白箱測試改用由目標函式自動推導的 None 輸入健壯性探針（`WB-PROBE-*`）；任何模式下，確認的發現若沒有可用的模型生成測試，也會補上探針並列為證據缺口。黑箱威脅若無可執行測試，會列為「Threats Not Tested」，不會捏造測試結果。 Python 探針呼叫同步函式，若收到尚未啟動的同步或非同步產生器，便回報 SKIPPED；若工廠函式已推進產生器才回傳，本體已執行。 每個建模威脅至少要有一筆對應的黑箱結果是 PASSED 或 FAILED，才算已受測。
+模擬模式下，白箱測試改用由目標函式自動推導的 None 輸入健壯性探針（`WB-PROBE-*`）；任何模式下，確認的發現若沒有可用的模型生成測試，在它自己的符號可以探測時也會補上探針，並列為證據缺口（對不上任何目標符號的真實發現不補）。黑箱威脅若無可執行測試，會列為「Threats Not Tested」，不會捏造測試結果。 Python 探針呼叫同步函式，若收到尚未啟動的同步或非同步產生器，便回報 SKIPPED；若工廠函式已推進產生器才回傳，本體已執行。 每個建模威脅至少要有一筆對應的黑箱結果是 PASSED 或 FAILED，才算已受測。
 
 ### 3. 使用 Docker 沙盒（建議用於不信任的目標）
 

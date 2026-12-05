@@ -6,11 +6,11 @@ import os
 import re
 import textwrap
 from dataclasses import dataclass, field
-from typing import Any, List, Mapping, Optional, Set, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, Union
 from vibeharness.core.models import ReviewFinding, GeneratedTest, CodeSymbol, text_or
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.codecheck import prepare_test_code
-from vibeharness.core.i18n import bi, prompt_text
+from vibeharness.core.i18n import bi, en_only, prompt_text, zh_only
 from vibeharness.core.codecontext import (
     file_source, fence_language, import_instructions, language_for_file, module_import_name, symbol_for_finding,
     target_root, truncate_to_tokens,
@@ -158,18 +158,46 @@ class WhiteboxTestGenerator:
             tests, has_valid_test = next(outcomes)
             generated_tests.extend(tests)
             if not has_valid_test:
-                logger.warning(bi(f"發現 {finding.finding_id} 沒有可執行的模型產生測試；將改用目標推導的探測。",
-                                  f"No executable model-generated test for finding {finding.finding_id}; will use target-derived probes."))
+                logger.warning(bi(f"發現 {finding.finding_id} 沒有可執行的模型產生測試；可能改用目標推導的探測。",
+                                  f"No executable model-generated test for finding {finding.finding_id}; target-derived probes may be used."))
                 without_model_tests.append(finding.finding_id)
 
-        # 有發現沒拿到模型測試時（包括未知位置的發現；模擬模式的發現都是這種）改用目標推導的探測
-        # Target-derived probes stand in when a finding got no model test (findings with an Unknown location included;
-        # every finding in Simulated output is one)
-        if without_model_tests or unresolved:
-            generated_tests.extend(self.build_offline_probes(symbols, root))
+        by_id = {f.finding_id: f for f in findings}
+        generated_tests.extend(self._probes_for(
+            [by_id[fid] for fid in without_model_tests], [by_id[fid] for fid in unresolved], symbols, root))
 
         return GeneratedTests(tests=generated_tests, findings_without_model_tests=without_model_tests,
                               unresolved_findings=unresolved)
+
+    def _probes_for(
+        self, without_model_tests: List[ReviewFinding], unresolved: List[ReviewFinding], symbols: List[CodeSymbol],
+        root: str
+    ) -> List[GeneratedTest]:
+        """代替模型測試的目標推導探測（#350）：有位置、沒有模型測試的發現只探測它自己的符號（`symbol_for_finding`），
+        探針的理由寫出它代替哪些發現；真實的未知位置發現沒有程式碼可以探測，自己不帶來任何探針；模擬的未知位置發現
+        （模擬輸出的發現都是這種）照舊讓整個目標被探測，模擬模式才保有白箱測試（選項 a1）。兩種都有時（hybrid），
+        真實發現的符號排在前面，不會被 MAX_PROBES 擠掉。
+        The target-derived probes standing in for model tests (#350): a located finding without a model test probes
+        only its own symbol (`symbol_for_finding`), and the probe's rationale names the findings it stands in for; a
+        real finding with an Unknown location has no code to probe and brings no probe of its own; a simulated finding
+        with an Unknown location (every finding in Simulated output is one) still has the whole target probed, so
+        simulation mode keeps its white-box tests (option a1). With both (hybrid), the real findings' symbols come
+        first, so MAX_PROBES cannot push them out."""
+        targets: List[CodeSymbol] = []
+        stands_in_for: Dict[str, List[str]] = {}
+        for finding in without_model_tests:
+            symbol = symbol_for_finding(finding, symbols)
+            if symbol is None:
+                continue
+            # 與探針的 source_ref 同一個鍵，兩個檔案裡同名的函式不會混在一起
+            # The same key as the probe's source_ref, so same-named functions in two files stay apart
+            key = self._probe_ref(symbol, root)
+            if key not in stands_in_for:
+                targets.append(symbol)
+            stands_in_for.setdefault(key, []).append(finding.finding_id)
+        if any(f.is_simulated for f in unresolved):
+            targets += [s for s in symbols if s not in targets]
+        return self.build_offline_probes(targets, root, stands_in_for=stands_in_for)
 
     def _tests_for_finding(
         self, idx: int, finding: ReviewFinding, symbols: List[CodeSymbol], root: str
@@ -326,7 +354,10 @@ class WhiteboxTestGenerator:
         required_kwonly = sum(1 for d in fn.args.kw_defaults if d is None)
         return required_positional > 0 or required_kwonly > 0
 
-    def build_offline_probes(self, symbols: List[CodeSymbol], root_dir: Optional[str] = None) -> List[GeneratedTest]:
+    def build_offline_probes(
+        self, symbols: List[CodeSymbol], root_dir: Optional[str] = None,
+        stands_in_for: Optional[Mapping[str, List[str]]] = None
+    ) -> List[GeneratedTest]:
         """
         針對至少接受一個必要引數的模組層級同步 Python 函式的確定性 None 輸入強健性探測
         （沒有引數的函式絕不會被呼叫）。
@@ -403,13 +434,25 @@ class WhiteboxTestGenerator:
                 target_component=sym.name,
                 title=bi(f"離線 None 輸入強健性探測：{sym.name}()", f"Offline None-input robustness probe: {sym.name}()"),
                 code=code,
-                rationale=bi("由目標推導的確定性探測（沒有可用的模型產生測試）。",
-                             "Target-derived deterministic probe (no model-generated test available)."),
+                rationale=self._probe_rationale(
+                    bi("由目標推導的確定性探測（沒有可用的模型產生測試）。",
+                       "Target-derived deterministic probe (no model-generated test available)."),
+                    (stands_in_for or {}).get(self._probe_ref(sym, root_dir), [])),
                 expected_outcome=bi("函式拒絕或妥善處理 None 輸入，不會出現未處理的 TypeError/KeyError/AttributeError/IndexError。",
                                     "Function rejects or handles None inputs without an unhandled TypeError/KeyError/AttributeError/IndexError."),
                 source_ref=self._probe_ref(sym, root_dir)
             ))
         return probes
+
+    @staticmethod
+    def _probe_rationale(base: str, finding_ids: List[str]) -> str:
+        """探針的理由；代替特定發現時兩半各自接上「代替發現 …」，仍是一組「中文 ／ English」（#350）。
+        A probe's rationale; when it stands in for findings, each half gets "Stands in for finding …", so it stays one
+        "中文 ／ English" pair (#350)."""
+        if not finding_ids:
+            return base
+        ids = ", ".join(finding_ids)
+        return bi(f"{zh_only(base)}代替發現 {ids}。", f"{en_only(base)} Stands in for finding {ids}.")
 
     @staticmethod
     def _probe_ref(sym: CodeSymbol, root_dir: Optional[str]) -> str:

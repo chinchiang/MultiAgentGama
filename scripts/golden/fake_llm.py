@@ -19,11 +19,11 @@ _FINDINGS = {
     "(DeepSeek)": ("safe_quantity", "MEDIUM", "Quantity validation may accept invalid values"),
     "(GLM)": ("lookup_role", "HIGH", "Unknown user raises KeyError"),
 }
-# LIVE_TARGET_CHANGED 多出的函式：Claude 多回報這一個發現。它的測試會通過：任何發現沒有可執行的測試時，每個函式都會
-# 加跑探測，基準線沒有的探測失敗就會跟新的規則命中一起決定判定
+# LIVE_TARGET_CHANGED 多出的函式：Claude 多回報這一個發現。它的測試會通過：發現沒有可執行的測試時，它自己的符號會
+# 加跑探測（#350），基準線沒有的探測失敗就會跟新的規則命中一起決定判定
 # The function LIVE_TARGET_CHANGED adds: Claude reports this one more finding. Its test passes: when any finding has
-# no executable test, every function gets a probe, and probe failures the baseline lacks would decide the verdict
-# alongside the new rule hit
+# no executable test, its own symbol gets a probe (#350), and probe failures the baseline lacks would decide the
+# verdict alongside the new rule hit
 _CHANGED_MARKER = "def load_model("
 _CHANGED_FINDING = ("load_model", "HIGH", "Model file is unpickled without verification")
 

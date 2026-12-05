@@ -330,6 +330,7 @@ MultiAgentGama/
 │   ├── test_parallel_and_budgets.py    # Parallel test generation, model-call budget, file / worker caps
 │   ├── test_pr_issue_link.py           # Which PRs need an issue, closing keywords, commit Refs, the workflow's read-only permissions
 │   ├── test_prompt_context.py          # Live mode: prompts carry real code and import paths, gateway call robustness
+│   ├── test_probe_scope.py             # Offline probes: a located finding probes only its own symbol, an unresolved real finding none, Simulated output the whole target (#350)
 │   ├── test_quality_fixes.py           # Packaging, model-output robustness, execution and SARIF fix regressions
 │   ├── test_quality_gate.py            # The quality gate through evaluate(): verdict rungs, every evidence-gap code, gap order, baseline split, recommendations; one pipeline wiring test
 │   ├── test_r2_cli_gateway.py          # Second review round: null confirmed count without verification, exit 5 on a broken install, reserved keys, call-log order, --target default, --init-config, config discovery
@@ -446,7 +447,7 @@ Any agent can point at any defined model via `model_alias`; an agent without a `
 
 `mock` and `--estimate` make no network call at all: litellm would fetch its model cost map from GitHub when imported, so VibeHarness sets `LITELLM_LOCAL_MODEL_COST_MAP=True` first (unless you set it yourself) and the cost map bundled with litellm is used.
 
-In simulation mode, white-box tests use deterministic None-input robustness probes derived automatically from the target functions (`WB-PROBE-*`); in any mode, a confirmed finding that ends up without a usable model-generated test also gets a probe and is listed as an evidence gap. Black-box threats without an executable test are listed under "Threats Not Tested" instead of fabricating results. A Python probe records SKIPPED when a synchronous function returns a fresh generator or async generator. A factory that advances the generator before returning it has exercised its body. A modeled threat remains untested until at least one associated black-box result is PASSED or FAILED.
+In simulation mode, white-box tests use deterministic None-input robustness probes derived automatically from the target functions (`WB-PROBE-*`); in any mode, a confirmed finding that ends up without a usable model-generated test also gets a probe of its own symbol when that symbol can be probed, and is listed as an evidence gap (a real finding that names no target symbol gets none). Black-box threats without an executable test are listed under "Threats Not Tested" instead of fabricating results. A Python probe records SKIPPED when a synchronous function returns a fresh generator or async generator. A factory that advances the generator before returning it has exercised its body. A modeled threat remains untested until at least one associated black-box result is PASSED or FAILED.
 
 ### 3. Use the Docker sandbox (recommended for untrusted targets)
 
