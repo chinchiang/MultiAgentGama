@@ -426,14 +426,18 @@ def copy_path_mapping(base_dir: str, exec_dir: str, windows: Optional[bool] = No
     return mapping
 
 
-def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str) -> str:
+def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str, windows: Optional[bool] = None) -> str:
     """把輸出裡副本的路徑（`<任何寫法>/<copy_root 的名稱>/<name>`）換回真正的目標 `base_dir`，路徑尾端保留原本的分隔符
     （#351）。只比對隨機的副本目錄名稱與目標名稱，前面接什麼都算：Windows 上同一個暫存目錄可能寫成 8.3 短檔名
-    （`RUNNER~1`）、混用分隔符或跳脫過的反斜線，比對完整路徑會漏掉它們。
+    （`RUNNER~1`）、混用分隔符或跳脫過的反斜線，比對完整路徑會漏掉它們。Windows 上路徑尾端的單一 `/` 換成 `\\`：
+    測試程式碼裡的副本路徑用正斜線（copy_path_mapping），`__file__` 因此是 `C:/…/app/app.py`，真正目標的路徑卻是
+    `C:\\…\\app\\app.py`；`file://` URL 保留 `/`。
     Replaces copy paths in the output (`<any spelling>/<copy_root's name>/<name>`) with the real target `base_dir`, the
     tail keeping its own separators (#351). Only the random copy directory's name and the target's name are matched,
     whatever comes before them: on Windows one temp directory may be spelled with an 8.3 short name (`RUNNER~1`),
-    mixed separators or escaped backslashes, which matching the full path would miss."""
+    mixed separators or escaped backslashes, which matching the full path would miss. On Windows a single `/` in the
+    tail becomes `\\`: the copy's path in test code uses forward slashes (copy_path_mapping), so `__file__` comes back
+    as `C:/…/app/app.py`, while the real target's path is `C:\\…\\app\\app.py`; a `file://` URL keeps its `/`."""
     if not text:
         return text
     sep = r"(?:\\\\|\\|/)"
@@ -444,15 +448,22 @@ def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str) -> 
     # segment", so text right before it (`MODULE=`) is kept; after file:// the real target goes in as a URL path
     pattern = re.compile(
         r"(?P<url>file://)?(?P<path>(?:(?<![A-Za-z0-9])[A-Za-z]:)?(?:" + sep + r"[^\s'\"()<>|,;=\\/]*)*?" + sep
-        + token + sep + "+" + re.escape(name) + r")(?![A-Za-z0-9_.-])",
+        + token + sep + "+" + re.escape(name) + r")(?![A-Za-z0-9_.-])"
+        + r"(?P<tail>(?:" + sep + r"[^\s'\"()<>|,;=\\/:]+)*)",
         re.IGNORECASE,
     )
+    windows = sys.platform == "win32" if windows is None else windows
     url_path = base_dir.replace("\\", "/")
     if not url_path.startswith("/"):
         url_path = "/" + url_path
 
     def replace(match: "re.Match[str]") -> str:
-        return "file://" + url_path if match.group("url") else base_dir
+        tail = match.group("tail")
+        if match.group("url"):
+            return "file://" + url_path + tail
+        if windows:
+            tail = re.sub(r"(?<!/)/(?!/)", lambda _m: "\\", tail)
+        return base_dir + tail
     return pattern.sub(replace, text)
 
 

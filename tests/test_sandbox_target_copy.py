@@ -83,6 +83,20 @@ def test_the_sandbox_output_names_the_real_target_not_the_copy(tmp_path):
     assert "vibe_target_" not in run.stdout, run.stdout[-2000:]
     assert "MODULE=" + str(target / "app.py") in run.stdout, run.stdout[-2000:]
 
+
+def test_on_windows_a_copy_path_written_with_forward_slashes_maps_back_to_the_native_target_path():
+    """Windows 上測試程式碼裡的副本路徑用正斜線（見 copy_path_mapping），所以 `__file__` 是
+    `C:/…/vibe_target_x/app/app.py`；映射回去要得到真正目標的原生寫法 `C:\\work\\app\\app.py`，路徑尾端的 `/`
+    也換成 `\\`（#353 第二次 CI 的 windows-latest）。
+    On Windows the copy's path in test code uses forward slashes (see copy_path_mapping), so `__file__` is
+    `C:/…/vibe_target_x/app/app.py`; mapping it back must give the real target's native `C:\\work\\app\\app.py`,
+    the tail's `/` becoming `\\` too (#353's second CI run on windows-latest)."""
+    from vibeharness.core.sandbox import map_copy_paths_back
+
+    text = "AssertionError: C:/Users/runneradmin/AppData/Local/Temp/vibe_target_q1/app/app.py"
+    mapped = map_copy_paths_back(text, "C:\\T\\vibe_target_q1", "app", "C:\\work\\app", windows=True)
+    assert mapped == "AssertionError: C:\\work\\app\\app.py", mapped
+
 # --- Node 本機沙盒 ／ Node local sandbox -----------------------------------------------------------
 
 _DESTRUCTIVE_JS = (
@@ -288,9 +302,9 @@ def test_copy_paths_in_output_map_back_whatever_their_spelling():
             "/tmp/vibe_target_ixgzyji1/live_json/app.py and vibe_target_ixgzyji1x/live_json stay\n"
             "at file:///C:/Users/RUNNER~1/Temp/vibe_target_ixgzyji1/live_json/svc.mjs:3:1")
 
-    mapped = map_copy_paths_back(text, copy_root, "live_json", base)
+    mapped = map_copy_paths_back(text, copy_root, "live_json", base, windows=True)
 
     assert "(C:\\work\\live_json\\\\shop.py)" in mapped, mapped
     assert "AssertionError: C:\\work\\live_json\\app.py" in mapped, mapped
-    assert "C:\\work\\live_json/app.py and vibe_target_ixgzyji1x/live_json stay" in mapped, mapped
+    assert "C:\\work\\live_json\\app.py and vibe_target_ixgzyji1x/live_json stay" in mapped, mapped
     assert "at file:///C:/work/live_json/svc.mjs:3:1" in mapped, mapped
