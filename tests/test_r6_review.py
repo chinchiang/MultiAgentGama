@@ -117,19 +117,20 @@ def test_dedup_merges_findings_at_an_unknown_location_only_on_an_identical_title
 
 
 @pytest.mark.parametrize("path", ["", "   ", " unknown "])
-def test_test_generation_for_an_unknown_location_uses_the_target_file(scripted, tmp_path, path):
-    """位置未知的發現改用目標檔案決定語言與匯入方式（與 "unknown" 相同），不會把空白當成檔名。
-    A finding with an unknown location takes its language and import from the target file (as with "unknown"),
-    not from a blank file name."""
+def test_test_generation_for_an_unknown_location_asks_no_model(scripted, tmp_path, path):
+    """位置未知的發現（空白、只有空白、"unknown"）沒有程式碼可以給模型：不借用目標檔案的語言與匯入方式，不呼叫
+    測試產生器，記成對不上符號的發現（#349；之前它改用目標的第一個檔案）。
+    A finding with an unknown location (blank, whitespace only, "unknown") has no code to show a model: it borrows no
+    target file's language or import, calls no test generator and is recorded as unresolved (#349; it used to take
+    the target's first file)."""
     (tmp_path / "auth.mjs").write_text("export function login(u) { return u; }\n", encoding="utf-8")
     symbols = ASTExtractor().parse_directory(str(tmp_path))
     transport = scripted({"whitebox_test_generator": {"tests": []}})
     gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
-    WhiteboxTestGenerator(gateway).generate_tests_for_findings([_review("A", path, "login echoes", "login")], symbols,
-                                                               root_dir=str(tmp_path))
-    systems = [system for system, _ in transport.prompts()]
-    assert systems and "JavaScript/TypeScript QA Engineer" in systems[0]
-
+    generated = WhiteboxTestGenerator(gateway).generate_tests_for_findings(
+        [_review("A", path, "login echoes", "login")], symbols, root_dir=str(tmp_path))
+    assert transport.prompts() == []
+    assert generated.unresolved_findings == ["A"]
 
 # --- 2. --changed-since 不會漏掉非 ASCII 檔名 ---------------------------------------------------
 # --- 2. --changed-since keeps non-ASCII file names --------------------------------------------------------

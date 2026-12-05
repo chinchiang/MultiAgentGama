@@ -12,6 +12,7 @@ from vibeharness.core.agent_call import (
     ask_batch,
 )
 from vibeharness.core.identity import UNKNOWN_FILE
+from vibeharness.core.sanitize import log_safe
 from vibeharness.core.model_output import LIST_OF_OBJECTS, OutputSchema
 
 logger = logging.getLogger("VibeHarness.MultiReviewer")
@@ -240,23 +241,47 @@ class HeterogeneousReviewerEnsemble:
 
     @staticmethod
     def _match_symbol(name: Any, batch: List[CodeSymbol]) -> Optional[CodeSymbol]:
-        """解析模型回報的符號名稱：完全相符優先於短名稱字尾相符。
+        """解析模型回報的符號名稱，依序試三條規則，第一條有結果的規則決定：完全相同的名稱、短名稱（最後一段）相同、
+        回報的名稱以「.符號名稱」結尾（帶模組前綴；取最長的符號名稱）。名稱前後的空白與結尾的 `()` 先去掉。
+        某條規則對到不只一個符號（不同檔案或不同名稱）時是有歧義的：保持未解析並記一筆警告，絕不挑第一個（#349）。
 
         沒有指名任何符號的發現刻意保持未解析（None）—— 若默默地把它附到批次的第一個符號，
         泛泛的發現就會得到具體的檔案／符號，進而把目標式測試產生導向錯誤的地方。
-        Resolves the model-reported symbol name: exact matches win over short-name suffix matches.
+        Resolves the model-reported symbol name with three rules in turn, the first that matches deciding: the exact
+        name, the same short name (last dotted segment), and a reported name ending in "." plus the symbol's name (a
+        module-qualified name; the longest symbol name wins). Surrounding whitespace and a trailing `()` are dropped
+        first. A rule that matches more than one symbol (in different files or with different names) is ambiguous:
+        the name stays unresolved with a warning, never the first match (#349).
 
         A finding that names no symbol is deliberately left unresolved (None) — silently attaching
         it to the batch's first symbol gave generic findings a concrete file/symbol that then drove
         targeted test generation at the wrong place.
         """
-        if isinstance(name, str) and name:
-            for sym in batch:
-                if sym.name == name:
-                    return sym
-            for sym in batch:
-                if sym.name.split(".")[-1] == name:
-                    return sym
+        if not isinstance(name, str):
+            return None
+        wanted = name.strip()
+        if wanted.endswith("()"):
+            wanted = wanted[:-2].rstrip()
+        if not wanted:
+            return None
+        qualified = [s for s in batch if wanted.endswith("." + s.name)]
+        longest = max((len(s.name) for s in qualified), default=0)
+        rules = (
+            [s for s in batch if s.name == wanted],
+            [s for s in batch if s.name.split(".")[-1] == wanted],
+            [s for s in qualified if len(s.name) == longest],
+        )
+        for hits in rules:
+            # 同一個檔案的不同寫法（相對／絕對）不算歧義，與 symbol_for_finding 一樣先轉成絕對路徑
+            # Two spellings of one file (relative / absolute) are not ambiguous: made absolute first, as in symbol_for_finding
+            if len({(os.path.abspath(s.file_path), s.name) for s in hits}) > 1:
+                where = ", ".join(sorted({f"{os.path.basename(s.file_path)}:{s.name}" for s in hits}))
+                logger.warning(bi(f"回報的符號名稱 '{log_safe(wanted[:80])}' 有歧義（{where}）；發現保持未知位置",
+                                  f"Reported symbol name '{log_safe(wanted[:80])}' is ambiguous ({where}); "
+                                  "the finding keeps an Unknown location"))
+                return None
+            if hits:
+                return hits[0]
         return None
 
 

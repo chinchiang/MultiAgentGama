@@ -32,8 +32,10 @@ def _config(tmp_path, **global_overrides):
 
 
 def _finding(i):
+    # 要有位置，測試產生器才會為它呼叫模型（未知位置的發現不呼叫，#349）
+    # It needs a location for the test generator to call a model for it (an Unknown location calls none, #349)
     return ReviewFinding(
-        finding_id=f"F{i}", reviewer_name="Claude", model_alias="claude", file_path="unknown",
+        finding_id=f"F{i}", reviewer_name="Claude", model_alias="claude", file_path="app.py",
         severity=FindingSeverity.HIGH, title=f"defect {i}", description="", root_cause="",
         suspected_vibe_flaw="", suggested_test_scenario=""
     )

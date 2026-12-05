@@ -32,6 +32,7 @@ class GapCode(str, Enum):
     SIMULATED = "simulated"
     INVALID_OUTPUT = "invalid_output"
     FINDINGS_WITHOUT_MODEL_TESTS = "findings_without_model_tests"
+    UNRESOLVED_FINDINGS = "unresolved_findings"
     REVIEW_INTEGRITY = "review_integrity"
     NO_REVIEWERS = "no_reviewers"
     SINGLE_REVIEWER_MODEL = "single_reviewer_model"
@@ -94,6 +95,9 @@ class ReviewEvidence:
     arbitration_applied: bool = False
     confirmed_findings: Sequence[ReviewFinding] = ()
     findings_without_model_tests: Sequence[str] = ()
+    # 未知位置、所以沒有模型測試的發現（已確認或未經驗證，#349） ／ findings with an Unknown location, so no model test
+    # (confirmed or unverified, #349)
+    unresolved_findings: Sequence[str] = ()
     # 審查提示詞裡被截斷的符號（見 HeterogeneousReviewerEnsemble.truncated_symbols） ／ symbols truncated in the review prompt
     truncated_symbols: Sequence[str] = ()
 
@@ -231,16 +235,24 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
             f"{len(invalid)} model call(s) returned unusable output or crashed before answering "
             f"(invalid JSON / missing fields, or an exception in the batch)"
         ) + f": {'; '.join(invalid_details)}")
+    # 沒有套用跨模型驗證時，下面兩種缺口的發現只是未經驗證的假設，不能稱為「已確認」
+    # Without cross-model verification the findings of the next two gaps are unverified hypotheses and must not be
+    # called "confirmed"
+    kind_zh, kind_en = ("已確認", "confirmed") if review.arbitration_applied else ("未經驗證", "unverified")
     unmodeled_findings = list(review.findings_without_model_tests)
     if unmodeled_findings:
-        # 沒有套用跨模型驗證時，這些發現只是未經驗證的假設，不能稱為「已確認」
-        # Without cross-model verification these findings are unverified hypotheses and must not be called "confirmed"
-        kind_zh, kind_en = ("已確認", "confirmed") if review.arbitration_applied else ("未經驗證", "unverified")
         gap(GapCode.FINDINGS_WITHOUT_MODEL_TESTS, bi(
             f"{len(unmodeled_findings)} 筆{kind_zh}的發現沒有可用的模型產生測試，只由確定性探針涵蓋，而非針對該缺陷的測試",
             f"{len(unmodeled_findings)} {kind_en} finding(s) had no usable model-generated test and were only "
             f"covered by deterministic probes, not by a test targeting the defect"
         ) + f": {', '.join(unmodeled_findings)}")
+    unresolved_findings = list(review.unresolved_findings)
+    if unresolved_findings:
+        gap(GapCode.UNRESOLVED_FINDINGS, bi(
+            f"{len(unresolved_findings)} 筆{kind_zh}的發現對不上目標裡的任何符號，所以沒有為它們產生模型測試",
+            f"{len(unresolved_findings)} {kind_en} finding(s) did not resolve to any target symbol, so no "
+            f"model-generated test was written for them"
+        ) + f": {', '.join(unresolved_findings)}")
     integrity_hits = [f for f in evidence.static_findings if f.affects_review_integrity]
     if integrity_hits:
         integrity_rules = ', '.join(sorted({f.rule_id for f in integrity_hits}))

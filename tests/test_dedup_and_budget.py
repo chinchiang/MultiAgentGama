@@ -1,11 +1,12 @@
 """重複發現的合併與受 token 預算限制的提示詞脈絡。
 Duplicate-finding merging and token-budgeted prompt context."""
+import json
 import os
 import re
 
 import pytest
 
-from clean_live import assert_only_gap
+from clean_live import assert_only_gap, respond
 from vibeharness.core.codecontext import (
     estimate_tokens, truncate_to_tokens, class_skeleton, render_symbols, batch_symbols
 )
@@ -218,7 +219,8 @@ def test_match_symbol_prefers_exact_and_never_guesses_for_unnamed_findings(tmp_p
     # 完全相同的名稱優先於短名字尾：「Cart.total」不得比對到錯誤的 .total
     # Exact name beats short-name suffix: "Cart.total" must not match the wrong .total
     assert match("Cart.total", batch).name == "Cart.total"
-    assert match("total", batch).name == "Cart.total"  # 第一個字尾相符者，已記載的行為 ／ first suffix match, documented behaviour
+    # 兩個字尾相符者是有歧義的：保持未解析，不挑第一個（#349） ／ two suffix matches are ambiguous: unresolved, not the first (#349)
+    assert match("total", batch) is None
     # 未命名的發現保持未解析，而不是釘在批次的第一個符號上
     # An unnamed finding is left unresolved instead of being pinned to the batch's first symbol
     assert match(None, batch) is None
@@ -288,7 +290,15 @@ def test_a_symbol_truncated_in_the_review_prompt_is_an_evidence_gap(clean_live_r
     Verdict is INCONCLUSIVE, and the symbol is named. It runs on `clean_live_run`, so it asserts the Verdict itself
     (#183 item 16, #200, #205)."""
     body = "".join(f"    total_{i} = value * {i} + offset_{i % 7}\n" for i in range(2500))
-    summary = clean_live_run({"app.py": f"def huge(value):\n{body}    return value\n\ndef small(a):\n    return a\n"})
+    # 審查者只回報自己這一批看得到的符號：`huge` 單獨一批，那一批沒有 `add`，回報它就是未知位置的發現（#349）
+    # A reviewer only reports a symbol its own batch shows: `huge` is a batch of its own without `add`, and reporting
+    # add there would be a finding with an Unknown location (#349)
+    def responder(system, user):
+        if "white-box AI code auditor" in system and "def add" not in user:
+            return json.dumps({"findings": []})
+        return respond(system, user)
+    summary = clean_live_run({"app.py": f"def huge(value):\n{body}    return value\n\ndef small(a):\n    return a\n"},
+                             responder=responder)
     reason = assert_only_gap(summary, "truncated in the review prompt")
     assert reason.endswith(": app.py:huge"), reason
 

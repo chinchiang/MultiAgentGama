@@ -4,7 +4,7 @@ from typing import Dict, List, Mapping, Optional
 from vibeharness.core.models import ReviewFinding, MultiModelDebateResult, VerificationVote, CodeSymbol
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.i18n import bi, prompt_text
-from vibeharness.core.codecontext import render_symbols, truncate_to_tokens, target_root
+from vibeharness.core.codecontext import render_symbols, symbol_for_finding, truncate_to_tokens, target_root
 from vibeharness.core.agent_call import (
     AgentCall, AgentInput, AgentReply, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
     scenario_count,
@@ -319,8 +319,10 @@ class MultiModelDebater:
     ) -> List[Part]:
         if not symbols:
             return []
-        wanted = {(findings[i].file_path, findings[i].symbol_name) for i in idxs}
-        relevant = [s for s in symbols if (s.file_path, s.name) in wanted]
+        # 與測試產生器同一條規則（symbol_for_finding，#349）；照符號的順序列出，每個符號只列一次
+        # The same rule as the test generator (symbol_for_finding, #349); listed in symbol order, each symbol once
+        matched_ids = {id(sym) for sym in (symbol_for_finding(findings[i], symbols) for i in idxs) if sym is not None}
+        relevant = [s for s in symbols if id(s) in matched_ids]
         if not relevant:
             return []
         root = target_root(root_dir, relevant[0].file_path)

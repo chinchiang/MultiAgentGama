@@ -197,7 +197,10 @@ def test_test_generator_plan_is_one_call_per_finding_and_bounds_the_heals(script
         return {"tests": [{"code": _INVALID_TEST}, {"code": _VALID_TEST}]}
     transport = scripted({test_generator.AGENT_ID: answer})
     gen = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="live", transport=transport))
-    findings = [_finding(i) for i in range(3)]
+    # 只有有位置的發現才會呼叫測試產生器（未知位置的發現不產生模型測試，#349）
+    # Only a finding with a location calls the test generator (an Unknown location gets no model test, #349)
+    (tmp_path / "app.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+    findings = [_finding(i).model_copy(update={"file_path": str(tmp_path / "app.py")}) for i in range(3)]
     plans = gen.plan(len(findings), tests_per_finding=2)
     gen.generate_tests_for_findings(findings, [], root_dir=str(tmp_path))
     generation = _actual(transport, CallKind.TEST_GENERATOR)
