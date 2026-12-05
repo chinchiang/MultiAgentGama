@@ -301,8 +301,10 @@ def run_mutation_testing(
                             truncated=candidates > len(selected))
     try:
         copy_dir = os.path.join(scratch, os.path.basename(root.rstrip("/\\")) or "target")
-        shutil.copytree(root, copy_dir, ignore=_copy_ignore(os.path.realpath(root)))
-        rewritten = [t.model_copy(update={"code": rewrite_host_paths(t.code, [(root, copy_dir)])}) for t in usable]
+        real_root = os.path.realpath(root)
+        shutil.copytree(root, copy_dir, ignore=_copy_ignore(real_root))
+        path_map = [(root, copy_dir)] if real_root == root else [(root, copy_dir), (real_root, copy_dir)]
+        rewritten = [t.model_copy(update={"code": rewrite_host_paths(t.code, path_map)}) for t in usable]
         # 先確認測試在未變異的複本上全部通過：否則複本或路徑改寫有問題，之後的「殺死」都不可信
         # First confirm the tests all pass on the unmutated copy: otherwise the copy or the path rewrite is off
         # and every later kill would be meaningless

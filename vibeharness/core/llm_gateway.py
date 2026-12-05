@@ -464,7 +464,7 @@ class LLMGateway:
                 # must fail loudly instead of being masked as a fallback to simulation.
                 result = parse_json_object(raw_text) if json_output else {}
                 if json_output and result is None:
-                    shown = raw_text.strip()[:200]
+                    shown = self._safe_reason(raw_text.strip()[:200])
                     logger.error(bi(f"JSON 解析錯誤：無法擷取有效的 JSON。原始內容：{shown}",
                                     f"JSON parsing error: could not extract valid JSON. Raw content: {shown}"))
                 problem = check_output(result, schema) if json_output else None

@@ -60,8 +60,10 @@ def bi(zh: str, en: str) -> str:
         return _BiStr(en, zh, en)
     if _OUTPUT_LANG == "zh":
         with _DEFAULTS_LOCK:
-            if len(_ZH_TO_EN) >= _MAX_ZH_CACHE:
-                _ZH_TO_EN.clear()
+            if zh not in _ZH_TO_EN and len(_ZH_TO_EN) >= _MAX_ZH_CACHE:
+                # 滿載時淘汰最舊的一筆（FIFO），避免一次清空全部快取導致長駐工作階段遺失先前翻譯（#343）
+                # Evict only the oldest entry (FIFO) when full instead of wiping the whole cache (#343)
+                _ZH_TO_EN.pop(next(iter(_ZH_TO_EN)), None)
             _ZH_TO_EN[zh] = en
         return _BiStr(zh, zh, en)
     return _BiStr(f"{zh}{SEP}{en}", zh, en)

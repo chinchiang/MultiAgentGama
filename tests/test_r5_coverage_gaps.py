@@ -440,3 +440,131 @@ def test_prepare_test_code_across_generator_and_scenario_builder(scripted, tmp_p
     bb_tests = ThreatScenarioBuilder(gw_fenced).build_test_cases_from_threats([threat], root_dir=str(tmp_path))
     assert len(bb_tests) == 1 and "```" not in bb_tests[0].code
 
+
+def test_r3_p3_sarif_uri_encoding_and_static_start_line(tmp_path):
+    """SARIF 相對 URI 必須對空白／#／?／% 進行百分比編碼，且靜態命中 startLine 下限為 1（#343）。
+    Relative SARIF URIs must percent-encode spaces/#/ ?/% and clamp static-finding startLine to >= 1 (#343)."""
+    import json
+    from vibeharness.core.models import (
+        FindingSeverity,
+        MultiModelDebateResult,
+        StaticFinding,
+        ThreatModelReport,
+        VibeHarnessSummary,
+    )
+    from vibeharness.reports.report_generator import ReportGenerator
+
+    assert ReportGenerator._sarif_uri("dir with space/a#1?b%2.py", str(tmp_path)) == "dir%20with%20space/a%231%3Fb%252.py"
+    assert ReportGenerator._sarif_uri_windows(r"C:\proj\my file#1.py", r"C:\proj") == "my%20file%231.py"
+
+    sf = StaticFinding(
+        rule_id="VH-AI-007", title="Secret", severity=FindingSeverity.HIGH,
+        file_path=str(tmp_path / "app.py"), line_number=0, evidence="key", remediation="r",
+    )
+    sarif = json.loads(ReportGenerator().generate_sarif_report(
+        summary=VibeHarnessSummary(
+            overall_status="NEEDS_FIXES", total_whitebox_findings=0, confirmed_whitebox_bugs=0,
+            whitebox_tests_passed=0, whitebox_tests_failed=0, total_threats_modeled=0, critical_threats_count=0,
+            blackbox_tests_passed=0, blackbox_security_breaches=0, static_findings=[sf],
+        ),
+        debate_result=MultiModelDebateResult(consensus_summary="c"),
+        threat_model=ThreatModelReport(system_description="s"),
+        whitebox_results=[], blackbox_results=[], target_path=str(tmp_path),
+    ))
+    region = sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]
+    assert region["startLine"] == 1
+
+
+def test_r3_p3_parse_junit_respects_authoritative_module():
+    """逐模組執行時傳入權威 `module` 參數，JS `test()` 描述中的 `test_vh_999` 不得蓋掉模組名稱（#343）。
+    When an authoritative `module` is passed for a per-module run, `test_vh_999` in a JS `test()` name must not override it (#343)."""
+    from vibeharness.runners.attribution import parse_junit
+
+    xml = '<testsuite name="root"><testcase classname="test" name="handles test_vh_999 case"/></testsuite>'
+    grouped = parse_junit(xml, module="test_vh_001", language="javascript")
+    assert grouped is not None
+    assert "test_vh_001" in grouped and len(grouped["test_vh_001"]) == 1
+    assert "test_vh_999" not in grouped
+
+
+def test_r3_p3_custom_env_deny_and_i18n_fifo_eviction(monkeypatch):
+    """`_CUSTOM_ENV_DENY_RE` 必須攔截 `DYLD_*`/`LD_AUDIT`/`PYTHONPATH`；`i18n` `_ZH_TO_EN` 滿載時改採 FIFO 單筆淘汰（#343）。
+    `_CUSTOM_ENV_DENY_RE` must block `DYLD_*`/`LD_AUDIT`/`PYTHONPATH`; `i18n` `_ZH_TO_EN` evicts oldest entry FIFO when full (#343)."""
+    from vibeharness.core import i18n
+
+    kept = sandbox_mod.filter_custom_env({
+        "SAFE_VAR": "1",
+        "DYLD_INSERT_LIBRARIES": "/evil.dylib",
+        "LD_AUDIT": "/evil.so",
+        "PYTHONPATH": "/evil",
+    })
+    assert kept == {"SAFE_VAR": "1"}
+
+    monkeypatch.setattr(i18n, "_MAX_ZH_CACHE", 2)
+    monkeypatch.setattr(i18n, "_ZH_TO_EN", {})
+    prev = i18n.get_output_language()
+    try:
+        i18n.set_output_language("zh")
+        i18n.bi("甲", "A")
+        i18n.bi("乙", "B")
+        i18n.bi("丙", "C")
+        assert "甲" not in i18n._ZH_TO_EN
+        assert i18n._ZH_TO_EN == {"乙": "B", "丙": "C"}
+    finally:
+        i18n.set_output_language(prev)
+
+
+def test_r3_p3_json_parse_error_log_is_sanitized(caplog, scripted):
+    """JSON 解析失敗記錄原始模型輸出時必須先經 `_safe_reason` 消毒，去除 ANSI 控制序列（#343）。
+    Raw model output logged on JSON parse failure must be sanitized via `_safe_reason`, stripping ANSI escapes (#343)."""
+    import logging
+    from vibeharness.core.llm_gateway import DEFAULT_CONFIG_PATH, LLMGateway
+    from vibeharness.core.model_output import ANY, OutputSchema
+
+    gw = LLMGateway(
+        DEFAULT_CONFIG_PATH,
+        execution_mode="live",
+        transport=scripted({"whitebox_reviewer_gemini": "\x1b[31mnot json\x1b[0m"}),
+    )
+    with caplog.at_level(logging.ERROR, logger="VibeHarness.LLMGateway"):
+        gw.generate("whitebox_reviewer_gemini", "s", "u", schema=OutputSchema(required={"findings": ANY}))
+    assert any("not json" in rec.message and "\x1b" not in rec.message for rec in caplog.records)
+
+
+def test_r3_p3_mutation_rewrites_realpath_work_dir(tmp_path):
+    """`run_mutation_testing` 必須同時改寫 `abspath(work_dir)` 與 `realpath(work_dir)`，避免符號連結目錄漏改寫（#343）。
+    `run_mutation_testing` must rewrite both `abspath(work_dir)` and `realpath(work_dir)` for symlinked work dirs (#343)."""
+    from vibeharness.core.models import CodeSymbol, FindingSeverity, GeneratedTest, ReviewFinding, TestExecutionResult, TestStatus
+    from vibeharness.core.mutation import run_mutation_testing
+
+    real_dir = tmp_path / "real_proj"
+    real_dir.mkdir()
+    app = real_dir / "calc.py"
+    src_code = "def check(x):\n    if x > 0:\n        return True\n    return False\n"
+    app.write_text(src_code, encoding="utf-8")
+    link_dir = tmp_path / "link_proj"
+    os.symlink(str(real_dir), str(link_dir))
+
+    seen_codes = []
+
+    def fake_batch(tests, work_dir, timeout_s):
+        seen_codes.extend(t.code for t in tests)
+        return "survived"
+
+    sym = CodeSymbol(name="check", symbol_type="function", file_path=str(link_dir / "calc.py"),
+                     line_start=1, line_end=4, signature="def check(x):",
+                     source_code=src_code)
+    finding = ReviewFinding(
+        finding_id="F1", reviewer_name="r", model_alias="m", file_path=str(link_dir / "calc.py"),
+        symbol_name="check", severity=FindingSeverity.HIGH, title="t", description="d",
+        root_cause="rc", suspected_vibe_flaw="f", suggested_test_scenario="s",
+    )
+    test = GeneratedTest(
+        test_id="T1", test_type="whitebox_unit", target_component="check", title="t", rationale="r",
+        expected_outcome="e", source_ref="F1",
+        code=f'import sys\nsys.path.insert(0, {os.path.realpath(str(link_dir))!r})\ndef test_check():\n    x = 1\n    assert x > 0\n',
+    )
+    res = TestExecutionResult(test_id="T1", test_type="whitebox_unit", status=TestStatus.PASSED)
+    run_mutation_testing(fake_batch, [test], [res], [finding], [sym], str(link_dir), max_mutants=1, timeout_seconds=10)
+    assert seen_codes and os.path.realpath(str(link_dir)) not in seen_codes[0]
+
