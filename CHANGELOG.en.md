@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- A shared fallback has one independent vote per finding. Cached replies keep their recorded model identity. A protected classification in any duplicate report survives the merge.
+
 ## [0.16.0] - 2026-12-04
 
 ### Added
