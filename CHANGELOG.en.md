@@ -19,7 +19,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
-- `.pre-commit-config.yaml` gains a `staged-tests` hook that runs pytest on the `tests/test_*.py` modules a commit stages, so a commit whose new or changed test is red is refused; helper modules such as `tests/conftest.py` are not run. No other hook ran a changed test module: a commit on #351 went in with its new test red.
+- `.pre-commit-config.yaml` gains a `staged-tests` hook that runs pytest on the `tests/test_*.py` modules a commit stages, so a commit whose new or changed test is red is refused; helper modules such as `tests/conftest.py` are not run. Apart from the three modules the `repo-structure` hook always runs, no hook ran a changed test module: a commit on #351 went in with its new test red.
 
 ## [0.16.0] - 2026-12-04
 

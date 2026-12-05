@@ -44,14 +44,17 @@ repos:
         language: system
         pass_filenames: false
         files: ^(vibeharness/.*\.py|main\.py|CHANGELOG(\.en)?\.md)$
-      # 這次 staged 的測試模組（tests/test_*.py）要先通過才能 commit：其他 hook 不跑它們，#351 的 c107b22 就在新測試
-      # 紅著時 commit 了（測試與 commit 串在同一行，`;` 不看結束碼）。只跑 staged 的模組，通常幾秒；刪除的檔案不會傳進來
-      # The staged test modules (tests/test_*.py) must pass before a commit: no other hook runs them, and #351's c107b22
-      # was committed with its new test red (test and commit chained on one line, and `;` ignores the exit code). Only the
-      # staged modules run, usually in seconds; deleted files are not passed in
+      # 這次 staged 的測試模組（tests/test_*.py）要先通過才能 commit：除了 repo-structure 固定跑的三個模組，其他 hook 不跑
+      # 它們，#351 的 c107b22 就在新測試紅著時 commit 了（測試與 commit 串在同一行，`;` 不看結束碼）。只跑 staged 的模組，
+      # 通常幾秒；刪除的檔案不會傳進來。require_serial 讓它們在同一個 pytest 裡跑，不拆成幾個並行的 pytest
+      # The staged test modules (tests/test_*.py) must pass before a commit: apart from the three modules repo-structure
+      # always runs, no other hook runs them, and #351's c107b22 was committed with its new test red (test and commit
+      # chained on one line, and `;` ignores the exit code). Only the staged modules run, usually in seconds; deleted files
+      # are not passed in. require_serial keeps them in one pytest run instead of several parallel ones
       - id: staged-tests
         name: staged test modules
         entry: python -m pytest -q -p no:cacheprovider
         language: system
         pass_filenames: true
+        require_serial: true
         files: ^tests/test_[^/]*\.py$
