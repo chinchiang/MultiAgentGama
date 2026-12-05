@@ -132,9 +132,14 @@ def test_results_and_coverage_refer_to_the_real_target_not_the_copy(tmp_path):
                "_spec.loader.exec_module(_app)\n\n\n"
                "def test_boom():\n"
                "    assert _app.boom('k') is None\n")
+    # 失敗訊息帶著模組的完整絕對路徑（__file__，這種短的自訂訊息 pytest 不截短）：沒有映射回去時，它會是暫存副本的路徑
+    # The failure message carries the module's full absolute path (__file__; pytest does not shorten a short custom message):
+    # unmapped, it would be the throwaway copy's
+    shows_path = by_path.replace("def test_boom():\n    assert _app.boom('k') is None\n",
+                                 "def test_path():\n    assert False, _app.__file__\n")
     tests = [GeneratedTest(test_id=tid, test_type="whitebox_unit", target_component="x", title=tid, rationale="r",
                            expected_outcome="e", code=code)
-             for tid, code in (("WB-OK", passing), ("WB-BOOM", by_path))]
+             for tid, code in (("WB-OK", passing), ("WB-BOOM", by_path), ("WB-PATH", shows_path))]
 
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
         tests, working_dir=str(target), collect_coverage=True)
@@ -147,6 +152,8 @@ def test_results_and_coverage_refer_to_the_real_target_not_the_copy(tmp_path):
             text = getattr(result, field) or ""
             assert "vibe_target_" not in text, f"{result.test_id}.{field} shows the throwaway copy: {text[:300]}"
     assert "app.py:6: KeyError" in (by_id["WB-BOOM"].traceback or ""), by_id["WB-BOOM"].traceback
+    assert by_id["WB-PATH"].status == TestStatus.FAILED and str(app) in (by_id["WB-PATH"].failure_reason or ""), \
+        by_id["WB-PATH"].failure_reason
     assert suite.python_coverage_pct == 100.0
 
 
