@@ -436,12 +436,24 @@ def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str) -> 
     mixed separators or escaped backslashes, which matching the full path would miss."""
     if not text:
         return text
+    sep = r"(?:\\\\|\\|/)"
+    token = re.escape(re.split(r"[\\/]", copy_root.rstrip("/\\"))[-1])
+    # 路徑從磁碟機代號（前面不接英數字）或分隔符開始，由「分隔符＋一段名稱」組成，所以貼在前面的文字（`MODULE=`）
+    # 不會被吃掉；前面是 file:// 時換成 URL 形式的真正目標
+    # A path starts at a drive letter (not after a letter or digit) or a separator and is made of "separator +
+    # segment", so text right before it (`MODULE=`) is kept; after file:// the real target goes in as a URL path
     pattern = re.compile(
-        r"(?:[A-Za-z]:)?[^\s'\"()<>|,;]*?" + re.escape(re.split(r"[\\/]", copy_root.rstrip("/\\"))[-1])
-        + r"(?:\\\\|\\|/)+" + re.escape(name) + r"(?![A-Za-z0-9_.-])",
+        r"(?P<url>file://)?(?P<path>(?:(?<![A-Za-z0-9])[A-Za-z]:)?(?:" + sep + r"[^\s'\"()<>|,;=\\/]*)*?" + sep
+        + token + sep + "+" + re.escape(name) + r")(?![A-Za-z0-9_.-])",
         re.IGNORECASE,
     )
-    return pattern.sub(lambda _m: base_dir, text)
+    url_path = base_dir.replace("\\", "/")
+    if not url_path.startswith("/"):
+        url_path = "/" + url_path
+
+    def replace(match: "re.Match[str]") -> str:
+        return "file://" + url_path if match.group("url") else base_dir
+    return pattern.sub(replace, text)
 
 
 def _copy_name(base_dir: str) -> str:

@@ -285,10 +285,12 @@ def test_copy_paths_in_output_map_back_whatever_their_spelling():
     text = ("ImportError: cannot import name 'refund_order' from 'shop' "
             "(C:\\\\Users/RUNNER~1/AppData/Local/Temp/vibe_target_ixgzyji1/live_json\\\\shop.py)\n"
             "AssertionError: C:\\Users\\runneradmin\\AppData\\Local\\Temp\\vibe_target_ixgzyji1\\live_json\\app.py\n"
-            "/tmp/vibe_target_ixgzyji1/live_json/app.py and vibe_target_ixgzyji1x/live_json stay")
+            "/tmp/vibe_target_ixgzyji1/live_json/app.py and vibe_target_ixgzyji1x/live_json stay\n"
+            "at file:///C:/Users/RUNNER~1/Temp/vibe_target_ixgzyji1/live_json/svc.mjs:3:1")
 
     mapped = map_copy_paths_back(text, copy_root, "live_json", base)
 
     assert "(C:\\work\\live_json\\\\shop.py)" in mapped, mapped
     assert "AssertionError: C:\\work\\live_json\\app.py" in mapped, mapped
     assert "C:\\work\\live_json/app.py and vibe_target_ixgzyji1x/live_json stay" in mapped, mapped
+    assert "at file:///C:/work/live_json/svc.mjs:3:1" in mapped, mapped
