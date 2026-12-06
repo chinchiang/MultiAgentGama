@@ -168,21 +168,28 @@ def _git(repo: str, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, encoding="utf-8").stdout
 
 
-def _dumps(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, str]:
-    """一個測試函式的兩種 AST 傾印：拿掉它自己開頭的 docstring 的，以及完整的。
-    A test function's two AST dumps: without its own leading docstring, and in full."""
+class _Dumps(NamedTuple):
+    """一個測試函式的兩種 AST 傾印：`logic` 拿掉它自己開頭的 docstring，`full` 是完整的。
+    A test function's two AST dumps: `logic` without its own leading docstring, `full` in full."""
+    logic: str
+    full: str
+
+
+def _dumps(node: ast.FunctionDef | ast.AsyncFunctionDef) -> _Dumps:
+    """`node` 的兩種 AST 傾印（見 `_Dumps`）。
+    `node`'s two AST dumps (see `_Dumps`)."""
     logic = copy.copy(node)
     if ast.get_docstring(node, clean=False) is not None:
         logic.body = node.body[1:]
-    return ast.dump(logic), ast.dump(node)
+    return _Dumps(logic=ast.dump(logic), full=ast.dump(node))
 
 
-def test_functions(source: str, filename: str = "<unknown>") -> dict[str, tuple[str, str]]:
+def test_functions(source: str, filename: str = "<unknown>") -> dict[str, _Dumps]:
     """一個測試檔裡每個測試函式的 pytest 名稱（`test_x` 或 `TestY::test_x`）對到它的兩種 AST 傾印（見 `_dumps`），
     比對邏輯或 docstring 是否改過。
     Each test function of a test file, by its pytest name (`test_x` or `TestY::test_x`), mapped to its two AST dumps
     (see `_dumps`), to tell whether its logic or its docstring changed."""
-    found: dict[str, tuple[str, str]] = {}
+    found: dict[str, _Dumps] = {}
     for node in ast.parse(source, filename=filename).body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
             found[node.name] = _dumps(node)
@@ -204,10 +211,10 @@ def new_and_changed(repo: str, base: str) -> tuple[list[str], list[str]]:
             old = test_functions(_git(repo, "show", f"{base}:{rel}"), f"{base[:7]}:{rel}")
         except subprocess.CalledProcessError:
             old = {}
-        for name, (logic, full) in test_functions(path.read_text(encoding="utf-8"), rel).items():
-            if name not in old or old[name][0] != logic:
+        for name, dumps in test_functions(path.read_text(encoding="utf-8"), rel).items():
+            if name not in old or old[name].logic != dumps.logic:
                 selected.append(f"{rel}::{name}")
-            elif old[name][1] != full:
+            elif old[name].full != dumps.full:
                 docstring_only.append(f"{rel}::{name}")
     return selected, docstring_only
 
@@ -487,7 +494,8 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
             # A test whose only change is its docstring has the base's logic and is green there by construction: it
             # does not run, but is named, so skipping it is visible (#366)
             noun = "test" if len(docstring_only) == 1 else "tests"
-            print(f"docstring-only: {len(docstring_only)} changed {noun} not selected: " + ", ".join(docstring_only))
+            print(f"docstring-only: {len(docstring_only)} {noun} not selected, only the docstring changed: "
+                  + ", ".join(docstring_only))
         if not node_ids:
             print("no new or changed tests under tests/")
             return 0
