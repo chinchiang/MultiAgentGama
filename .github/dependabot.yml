@@ -1,7 +1,7 @@
-# 讓釘 SHA 的 Actions、鎖定的 Python 相依套件集、pre-commit hook 與沙盒基底映像保持最新。CI 的 `audit` job（對 requirements.lock 跑 pip-audit）
+# 讓釘 SHA 的 Actions、鎖定的 Python 相依套件集、pre-commit hook 與沙盒基底映像保持最新。CI 的 `audit` job（對 requirements.lock 與沙盒鎖定檔跑 pip-audit）
 # 會在某個鎖定版本出現已知 CVE 時讓每個 PR 失敗，沒有這個設定就只能手動更新鎖定檔。
 # Keeps the SHA-pinned Actions, the locked Python dependency set, the pre-commit hooks and the sandbox base images current. The CI `audit` job
-# (pip-audit over requirements.lock) fails every PR once a locked version gains a known CVE, so
+# (pip-audit over requirements.lock and the sandbox lock) fails every PR once a locked version gains a known CVE, so
 # without this the lock could only be refreshed by hand.
 version: 2
 updates:
@@ -13,18 +13,17 @@ updates:
       actions:
         patterns: ["*"]
   - package-ecosystem: pip
-    # 根目錄：requirements.txt、requirements-dev.txt、requirements.lock 與 requirements-build.in／.txt；/docker：沙盒映像的
-    # docker/sandbox-requirements.in／.txt。兩者在同一個分組 PR 裡升版，讓版本保持一致
-    # （tests/test_review_build.py 會檢查沙盒鎖定檔與 requirements.lock 的版本相同）。
-    # 兩份鎖定檔都是 uv 編譯、帶雜湊的通用鎖定檔；Dependabot 編譯 /docker 時不帶 -c requirements.lock，
-    # tests/test_review_build.py 會讓那種 PR 的 lint 變紅，照 CONTRIBUTING 另開 PR、用檔頭的 uv pip compile 指令重建。
-    # Root: requirements.txt, requirements-dev.txt, requirements.lock and requirements-build.in / .txt; /docker: the sandbox image's
-    # docker/sandbox-requirements.in / .txt. Both are bumped in the same grouped PR so their versions stay
-    # aligned (tests/test_review_build.py checks the sandbox lock matches requirements.lock). Both locks are
-    # uv-compiled, hashed universal locks; Dependabot compiles /docker without -c requirements.lock, which
-    # tests/test_review_build.py turns red in lint, so such a PR is superseded as CONTRIBUTING describes, rebuilding the
-    # lock with the uv pip compile command in its header.
-    directories: ["/", "/docker"]
+    # 只管根目錄：requirements.txt、requirements-dev.txt 與 requirements-build.in／.txt。/docker 的沙盒鎖定檔不交給它：
+    # 它編譯時從不帶 -c requirements.lock。過去改 /docker 的 9 張 PR 有 8 張被關閉、另開 PR 取代，#304 直接合併後
+    # 讓沙盒鎖定檔少了 -c（由 #361 修正，tests/test_review_build.py 現在會讓這種 PR 的 lint 變紅）；9 張裡有 7 張只升 hypothesis。沙盒鎖定檔照 CONTRIBUTING 用檔頭的 uv pip compile 指令手動升版；
+    # 只有它才有的 hypothesis 與 sortedcontainers 出現漏洞時，tests.yml 的 audit 與每天的 audit.yml 會變紅。
+    # The root only: requirements.txt, requirements-dev.txt and requirements-build.in / .txt. The sandbox lock in /docker
+    # is not left to it: it never compiles with -c requirements.lock. Of its 9 past PRs touching /docker, 8 were closed
+    # and superseded, and #304 was merged and left the sandbox lock without -c (fixed by #361; tests/test_review_build.py
+    # now turns such a PR's lint red); 7 of the 9 bumped only hypothesis. The sandbox lock is bumped
+    # by hand with the uv pip compile command in its header, as CONTRIBUTING describes; an advisory for hypothesis or
+    # sortedcontainers, which only it holds, turns tests.yml's audit and the daily audit.yml red.
+    directories: ["/"]
     schedule:
       interval: weekly
     groups:

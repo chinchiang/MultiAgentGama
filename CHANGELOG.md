@@ -30,6 +30,7 @@
 - `docker/sandbox-requirements.txt` 照 CONTRIBUTING 的指令（含 `-c requirements.lock`）重新產生。Dependabot 的 #304 編譯時沒帶 `-c`，拿掉了 `-c requirements.lock` 的 via 行；它的鎖定檔也少了只在 win32 安裝的 `colorama`，並把 `coverage` 寫成 `coverage[toml]`，但目前的 uv 不帶 `-c` 時不會這樣寫。版本都沒變。`tests/test_review_build.py` 新增一支測試，沙盒鎖定檔沒帶 `-c` 編譯時讓 `lint` 變紅；測試讀釘版的寫法也讀得懂 extras，`coverage[toml]==` 不再被鎖定檔比對與雜湊檢查跳過。#357 時把這些變動歸因於 uv 版本，其實 uv 0.12.23 與 0.13.13 產生的鎖定檔完全相同。
 - `actions/setup-node` 升到 v7.2.0（`8fccf15`），`tests.yml` 與設計文件 §15.2 都改；沙盒鎖定檔的 `hypothesis` 升到 6.170.27，以 `-c requirements.lock` 編譯。取代 Dependabot 的 #362（漏改 §15.2，仍寫 v7.1.0）與 #363（沙盒鎖定檔沒帶 `-c` 編譯）。
 - 設計文件 §15.2（中英）不再列 action、ruff 與 mypy 的版本號，這些版本留在 workflow 與 `requirements-dev.txt`，Dependabot 升版時不會再因為這一節讓 `lint` 變紅（#362 就因此要由 #364 取代）。`tests/test_r2_packaging.py` 改成檢查這一節沒有版本號，另一支測試檢查每個 action 在各 workflow 與 `action.yml` 只用一個版本，舊的比對只對它列的 7 個 action 順帶保證這點，現在涵蓋每一個 action。CONTRIBUTING 的 Dependabot 段落一併更新。
+- Dependabot 的 pip 生態系只管根目錄，`.github/dependabot.yml` 拿掉 `/docker`。它編譯沙盒鎖定檔時從不帶 `-c requirements.lock`，改 `/docker` 的 9 張 PR 有 8 張要另開 PR 取代，直接合併的 #304 讓鎖定檔少了 `-c`（#361 修正），9 張裡有 7 張只升 `hypothesis`；它的 10 張 pip PR 都沒動過 `requirements.lock`。沙盒鎖定檔改為手動升版，並納入 pip-audit：`tests.yml` 的 `audit`、每天的 `audit.yml` 與 `scripts/check_all.py` 都跑 `pip-audit -r requirements.lock -r docker/sandbox-requirements.txt`，只有沙盒鎖定檔才有的 `hypothesis`、`sortedcontainers` 出現漏洞時會變紅。兩件事都有測試鎖住。
 
 ## [0.16.0] - 2026-12-04
 
