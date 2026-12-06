@@ -171,12 +171,9 @@ def _git(repo: str, *args: str) -> str:
 def _dumps(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, str]:
     """一個測試函式的兩種 AST 傾印：拿掉它自己開頭的 docstring 的，以及完整的。
     A test function's two AST dumps: without its own leading docstring, and in full."""
-    body = node.body
-    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
-            and isinstance(body[0].value.value, str):
-        body = body[1:]
     logic = copy.copy(node)
-    logic.body = body
+    if ast.get_docstring(node, clean=False) is not None:
+        logic.body = node.body[1:]
     return ast.dump(logic), ast.dump(node)
 
 
