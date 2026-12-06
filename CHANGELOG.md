@@ -24,6 +24,7 @@
 ### 工程
 
 - `.pre-commit-config.yaml` 新增 `staged-tests` hook：對一次 commit staged 的 `tests/test_*.py` 跑 pytest，新增或修改的測試是紅的就拒絕 commit；`tests/conftest.py` 這類輔助模組不跑。以前除了 `repo-structure` 固定跑的三個模組，沒有 hook 會跑改到的測試模組，#351 就有一個 commit 在新測試紅著時進去了。
+- `.github/workflows/tests.yml` 也可以手動執行（`workflow_dispatch`），還沒開 PR 的分支也能跑整個矩陣（包括 Windows）：`gh workflow run tests.yml --ref <分支>`。#351 的 Windows 失敗要開 PR 後才看得到。
 
 ## [0.16.0] - 2026-12-04
 

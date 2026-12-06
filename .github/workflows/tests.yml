@@ -9,6 +9,9 @@ on:
   # publish.yml 在發布前以 reusable workflow 呼叫，對 tag 指向的 commit 跑同一套檢查
   # publish.yml calls this as a reusable workflow before a release, running the same checks on the tagged commit
   workflow_call:
+  # 手動執行：還沒開 PR 的分支也能在整個矩陣（例如 Windows）上跑，`gh workflow run tests.yml --ref <分支>`
+  # Manual runs: a branch with no PR yet can run on the whole matrix (Windows, say), `gh workflow run tests.yml --ref <branch>`
+  workflow_dispatch:
 
 permissions:
   contents: read
