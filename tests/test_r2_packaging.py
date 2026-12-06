@@ -1,10 +1,10 @@
 """公開發布後的打包、版本參照與 CI 文件的回歸測試：PyPI 中繼資料、README 絕對連結、`@vX.Y.Z` 參照與
 `__version__` 一致、帶雜湊的建置後端、action 的 sandbox／artifact-name 輸入、CHANGELOG 比較連結，以及
-設計文件 §15.2／§16.4、用法範例與 workflow 釘版的一致性。
+設計文件 §16.4、用法範例與 workflow 釘版的一致性、§15.2 不列版本號，與每個 action 在各 workflow 只用一個版本。
 Regression tests for packaging, version references and the CI docs after the public release: PyPI metadata,
 absolute README links, `@vX.Y.Z` references matching `__version__`, the hash-verified build backend, the
-action's sandbox / artifact-name inputs, the CHANGELOG compare links, and pin parity across design §15.2 / §16.4,
-the usage examples and the workflows."""
+action's sandbox / artifact-name inputs, the CHANGELOG compare links, pin parity across design §16.4, the usage examples
+and the workflows, design §15.2 listing no version, and one version per action across the workflows."""
 import os
 import re
 import subprocess
@@ -346,14 +346,9 @@ def test_the_unreleased_section_keeps_its_blank_lines(changelog):
     assert problems == [], f"{changelog}:\n" + "\n".join(problems)
 
 
-# --- 設計文件 §15.2／§16.4、用法範例與 workflow 釘版 ---------------------------------------------
-# --- Design §15.2 / §16.4, the usage examples and the workflow pins ------------------------------
+# --- workflow 釘版、設計文件 §15.2／§16.4 與用法範例 ---------------------------------------------
+# --- The workflow pins, design §15.2 / §16.4 and the usage examples ------------------------------
 
-_DESIGN_ACTIONS = {
-    "checkout": "actions/checkout", "setup-python": "actions/setup-python", "upload-artifact": "actions/upload-artifact",
-    "download-artifact": "actions/download-artifact", "setup-node": "actions/setup-node",
-    "gh-action-pypi-publish": "pypa/gh-action-pypi-publish", "codeql-action": "github/codeql-action",
-}
 _ACTION_PIN_RE = re.compile(
     r"uses:\s*(?P<repo>[\w.-]+/[\w.-]+)(?:/(?P<sub>[\w./-]+))?@(?P<sha>[0-9a-f]{40})\s*#\s*(?P<version>v[\d.]+)"
 )
@@ -378,39 +373,33 @@ def _workflow_pins():
 
 
 @needs_github
-@pytest.mark.parametrize("design", ["docs/design.md", "docs/design.en.md"])
-def test_design_section_15_2_lists_the_pinned_action_versions(design):
-    """設計文件 §15.2 列出的每個 action 版本，都等於 workflow 裡實際的釘版（每個 action 只用一個版本）。
-    Every action version listed in design §15.2 equals the actual pin in the workflows (one version per action)."""
-    section = _design_section(design, "### 15.2", "### 15.3")
-    listed = dict(re.findall(r"\b(" + "|".join(map(re.escape, _DESIGN_ACTIONS)) + r") (v\d+\.\d+\.\d+)", section))
-    assert set(listed) == set(_DESIGN_ACTIONS), set(_DESIGN_ACTIONS) - set(listed)
+def test_every_action_uses_one_version_across_the_workflows():
+    """同一個第三方 action 在所有 workflow 與 action.yml 裡只用一個版本：Dependabot 只升了其中幾個檔案時，這裡會紅。
+    Each third-party action uses one version across all workflows and action.yml: when Dependabot bumps only some of
+    the files, this turns red."""
     pins = _workflow_pins()
-    mismatched = {name: (version, pins.get(_DESIGN_ACTIONS[name]))
-                  for name, version in listed.items() if pins.get(_DESIGN_ACTIONS[name]) != {version}}
-    assert mismatched == {}
+    assert pins, "no pinned action found"
+    assert {repo: versions for repo, versions in pins.items() if len(versions) != 1} == {}
+
+
+# 版本號：`v7`、`v4.39`、`v7.2.0`、`0.17.6`、`0.17.6rc1`（不含 `3.12` 這種兩段的 Python 版本）
+# A version number: `v7`, `v4.39`, `v7.2.0`, `0.17.6`, `0.17.6rc1` (not a two-part Python version such as `3.12`)
+_VERSION_RE = re.compile(r"\bv\d+(?:\.\d+)*\b|\b\d+\.\d+\.\d+(?:[a-z]+\d*)?\b")
 
 
 @pytest.mark.parametrize("design", ["docs/design.md", "docs/design.en.md"])
-def test_design_section_15_2_lists_the_pinned_lint_tool_versions(design):
-    """設計文件 §15.2 列出的 ruff 與 mypy 版本等於 requirements-dev.txt 的釘版；
-    在有 .github/ 的環境裡，pre-commit 的 7 字元 SHA 前綴也等於 .pre-commit-config.yaml 的 ruff rev。
-    The ruff and mypy versions listed in design §15.2 equal the pins in requirements-dev.txt; when .github/ is
-    present, the 7-character pre-commit SHA prefix also equals the ruff rev in .pre-commit-config.yaml."""
-    dev = _read("requirements-dev.txt")
-    expected = dict(re.findall(r"^(ruff|mypy)==(\S+)", dev, re.MULTILINE))
-    assert set(expected) == {"ruff", "mypy"}
+def test_design_section_15_2_lists_no_action_or_tool_version(design):
+    """設計文件 §15.2 不列 action、ruff、mypy 的版本號：這些版本留在 workflow 檔與 requirements-dev.txt，
+    Dependabot 升版時不必改文件（#362 只改 workflow，§15.2 還寫舊版本，lint 因此變紅、要另開 PR 取代）。這一節仍要
+    寫明每個 action 以 commit SHA 釘版。
+    Design §15.2 lists no version of an action, ruff or mypy: those versions stay in the workflow files and
+    requirements-dev.txt, so a Dependabot bump needs no doc edit (#362 changed only the workflow, §15.2 still
+    named the old version, lint went red and the PR had to be superseded). The section still says every action is
+    pinned to a commit SHA."""
     section = _design_section(design, "### 15.2", "### 15.3")
-    assert re.findall(r"\b(ruff|mypy) (\d+\.\d+\.\d+)", section) == [
-        ("ruff", expected["ruff"]), ("mypy", expected["mypy"])]
-    frozen = re.findall(r"rev:\s*([0-9a-f]{7})…\s+#\s*frozen:\s*v(\d+\.\d+\.\d+)", section)
-    assert len(frozen) == 1, frozen
-    rev_prefix, frozen_version = frozen[0]
-    assert frozen_version == expected["ruff"]
-    if os.path.isdir(WORKFLOWS):
-        pre_commit = yaml.safe_load(_read(".pre-commit-config.yaml"))
-        rev = next(r["rev"] for r in pre_commit["repos"] if r["repo"].endswith("/ruff-pre-commit"))
-        assert rev_prefix == rev[:7]
+    assert _VERSION_RE.findall(section) == [], "versions belong in the workflows and requirements-dev.txt"
+    pinned = {"docs/design.md": "所有 action 以 commit SHA 釘版", "docs/design.en.md": "every action pinned to a commit SHA"}
+    assert pinned[design] in section, "the section no longer says every action is pinned to a commit SHA"
 
 
 def test_upload_sarif_examples_and_design_16_4_match_the_codeql_workflow_pin():
