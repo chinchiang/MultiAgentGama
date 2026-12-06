@@ -186,6 +186,27 @@ def test_tests_workflow_triggers_include_a_manual_run():
 
 
 @needs_github
+def test_the_audit_workflow_runs_the_ci_audit_on_a_schedule_and_by_hand():
+    """audit workflow 只在排程與手動時執行（不在 PR 上），唯讀，步驟與 tests.yml 的 audit job 完全相同：新公告的漏洞
+    先讓 master 的排程執行變紅，而不是出現在某張不相關的 PR 上（#356 只改 GLOSSARY，卻因 filelock 的新公告失敗）。
+    The audit workflow runs only on a schedule and by hand (never on PRs), read-only, with exactly the steps of
+    tests.yml's audit job: a newly published advisory turns master's scheduled run red first, instead of showing up on
+    an unrelated PR (#356 only changed GLOSSARY and still failed on filelock's new advisories)."""
+    doc = yaml.safe_load(_read(".github", "workflows", "audit.yml"))
+    # PyYAML 把 `on` 讀成 True ／ PyYAML reads the `on` key as True
+    triggers = doc[True]
+    assert isinstance(triggers, dict), f"`on:` is not a mapping: {triggers!r}"
+    assert set(triggers) == {"schedule", "workflow_dispatch"}, triggers
+    assert triggers["schedule"] and all(set(entry) == {"cron"} for entry in triggers["schedule"]), triggers["schedule"]
+    assert doc["permissions"] == {"contents": "read"}
+    (name, job), = doc["jobs"].items()
+    assert name == "scheduled-audit", "a job named like tests.yml's required `audit` check would read as that check"
+    ci_audit = yaml.safe_load(_read(".github", "workflows", "tests.yml"))["jobs"]["audit"]
+    assert job["steps"] == ci_audit["steps"], "the scheduled audit must run what the PR check runs"
+    assert {k: v for k, v in job.items() if k != "steps"} == {k: v for k, v in ci_audit.items() if k != "steps"}, job
+
+
+@needs_github
 def test_python_versions_agree_across_ci_classifiers_and_requires_python():
     """CI 矩陣的每個 Python 版本都有 classifier，且矩陣最低版本等於 requires-python 的下限。
     Every Python version in the CI matrix has a classifier, and the lowest matrix version equals requires-python's floor."""

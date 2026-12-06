@@ -191,6 +191,7 @@ MultiAgentGama/
 │       ├── codeql.yml           # CodeQL 程式碼掃描（Python 與 workflow，security-extended 查詢）；Analyze (python)／Analyze (actions) 是 master 的必要檢查
 │       ├── required-checks.yml  # push 到 master 與每週：比對 workflow 產生的必要檢查、CONTRIBUTING 的數量與 ruleset 的實際設定（不在 PR 上跑）
 │       ├── tests.yml            # CI：lint（ruff／mypy）、audit（pip-audit）、package（sdist＋wheel：wheel 冒煙測試、從 sdist 跑測試套件）、test（Ubuntu／Windows × Python 3.11–3.14，另加 macOS × 3.12，覆蓋率門檻 93%）
+│       ├── audit.yml            # 每天與手動：對 master 的 requirements.lock 跑和 tests.yml 的 audit 相同的 pip-audit，新公告的漏洞先讓 master 變紅（不在 PR 上跑）
 │       ├── publish.yml          # 發佈：tag 推送時先跑 tests.yml、驗證版本一致、建置 sdist／wheel、在乾淨的 venv 對 wheel 冒煙測試、上傳 GitHub Release（內文取自 CHANGELOG.en.md 的對應區段），並以 Trusted Publishing 發布到 PyPI
 │       ├── pr-issue-link.yml    # 行為改動（fix／feat／perf、動到 vibeharness/ 的 refactor）的 PR 必須連到 issue；issue-link 是 master 的必要檢查
 │       └── live-smoke.yml       # 手動觸發：以 repo secrets 的真實金鑰對指定目標（預設 examples）跑一次 live／hybrid，上傳報告

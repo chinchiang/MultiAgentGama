@@ -1,0 +1,35 @@
+name: audit
+
+# 每天對 master 的 requirements.lock 跑和 tests.yml 的 audit job 相同的 pip-audit。tests.yml 只在 PR、push 與手動時
+# 跑它，新公告的漏洞因此先出現在某張不相關的 PR 上（#356 只改 GLOSSARY，卻因 filelock 的新公告失敗）；排程讓 master
+# 先變紅，失敗時 GitHub 會通知維護者，修法是開一張升級鎖定檔的 PR。不在 PR 上跑：PR 已經有 tests.yml 的 audit。
+# Runs the same pip-audit as tests.yml's audit job against master's requirements.lock every day. tests.yml runs it
+# only on PRs, pushes and by hand, so a newly published advisory first showed up on an unrelated PR (#356 only changed
+# GLOSSARY and still failed on filelock's new advisories); the schedule turns master red first, GitHub notifies the
+# maintainers on a failure, and the fix is a PR bumping the lock. Not on PRs: they already have tests.yml's audit.
+on:
+  # 每天一次（UTC）；排程只在預設分支上跑 ／ Daily (UTC); scheduled runs use the default branch
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # 和 tests.yml 的必要檢查 audit 不同名，排程的結果不會被看成那個檢查
+  # Named apart from tests.yml's required `audit` check, so a scheduled result is not read as that check
+  scheduled-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # 步驟與 tests.yml 的 audit job 相同（tests/test_review_build.py 會比對）
+    # The same steps as tests.yml's audit job (tests/test_review_build.py compares them)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "$(grep '^pip-audit==' requirements-dev.txt)"
+      - run: python -m pip_audit -r requirements.lock --disable-pip --require-hashes
