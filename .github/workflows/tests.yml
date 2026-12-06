@@ -68,11 +68,11 @@ jobs:
       # 和其他工具一樣釘在 requirements-dev.txt（Dependabot 會提議升版）
       # Pinned in requirements-dev.txt like every other tool (Dependabot proposes bumps)
       - run: python -m pip install "$(grep '^pip-audit==' requirements-dev.txt)"
-      # 鎖定檔已含完整解析後、帶雜湊的相依樹；--require-hashes 讓沒有雜湊的項目直接失敗
-      # （重新產生：見 requirements.lock 檔頭的 uv pip compile 指令）
-      # The lock already holds the fully resolved, hashed tree; --require-hashes fails on any unhashed entry
-      # (regenerate with the uv pip compile command in the header of requirements.lock)
-      - run: python -m pip_audit -r requirements.lock --disable-pip --require-hashes
+      # 兩份鎖定檔（requirements.lock 與沙盒映像的 docker/sandbox-requirements.txt）都含完整解析後、帶雜湊的相依樹；
+      # --require-hashes 讓沒有雜湊的項目直接失敗（重新產生：見各自檔頭的 uv pip compile 指令）
+      # Both locks (requirements.lock and the sandbox image's docker/sandbox-requirements.txt) hold the fully resolved,
+      # hashed tree; --require-hashes fails on any unhashed entry (regenerate with the uv pip compile command in each header)
+      - run: python -m pip_audit -r requirements.lock -r docker/sandbox-requirements.txt --disable-pip --require-hashes
 
   # 安裝後的 wheel 必須在沒有原始碼 checkout 的情況下能跑（曾經漏掉 config/*.yaml）
   # The installed wheel must run without the source checkout (it once shipped without config/*.yaml)

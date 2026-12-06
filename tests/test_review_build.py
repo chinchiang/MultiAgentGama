@@ -3,6 +3,7 @@
 Regression tests for the build, CI and packaging setup: SHA-pinned Actions, workflow inputs never interpolated
 into scripts, sandbox image digests and hashes, the hashed locks, the sdist contents, and consistent version
 ranges everywhere."""
+import importlib.util
 import os
 import re
 import tarfile
@@ -210,6 +211,50 @@ def test_the_audit_workflow_runs_the_ci_audit_on_a_schedule_and_by_hand():
     assert {k: v for k, v in job.items() if k != "steps"} == {k: v for k, v in ci_audit.items() if k != "steps"}, job
 
 
+_AUDITED_LOCKS = ("requirements.lock", "docker/sandbox-requirements.txt")
+
+
+def _audited(command):
+    """pip-audit 命令以 `-r` 讀的檔案。
+    The files a pip-audit command reads with `-r`."""
+    words = command.split()
+    return {words[i + 1] for i, word in enumerate(words[:-1]) if word == "-r"}
+
+
+@needs_github
+def test_every_pip_audit_run_covers_both_locks():
+    """tests.yml 的 audit、audit.yml 與 check_all.py 的 pip_audit 都檢查兩份鎖定檔。Dependabot 不再為 `/docker`
+    開版本更新 PR，沙盒鎖定檔才有的 hypothesis 與 sortedcontainers 出現漏洞時，PR 與 master 上的 audit 也會變紅。
+    tests.yml's audit, audit.yml and check_all.py's pip_audit each check both locks. With Dependabot no longer opening
+    version updates for `/docker`, an advisory for hypothesis or sortedcontainers, which only the sandbox lock holds,
+    still turns the audit red on PRs and on master."""
+    runs = {}
+    for workflow, job in (("tests.yml", "audit"), ("audit.yml", "scheduled-audit")):
+        steps = yaml.safe_load(_read(".github", "workflows", workflow))["jobs"][job]["steps"]
+        (runs[workflow],) = [s["run"] for s in steps if "pip_audit" in s.get("run", "")]
+    spec = importlib.util.spec_from_file_location("check_all", os.path.join(REPO_ROOT, "scripts", "check_all.py"))
+    assert spec is not None and spec.loader is not None
+    check_all = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check_all)
+    runs["check_all.py"] = " ".join(dict(check_all.steps("python", "master"))["pip_audit"])
+    assert {where: _audited(run) for where, run in runs.items()} == {where: set(_AUDITED_LOCKS) for where in runs}
+    assert all("--require-hashes" in run.split() for run in runs.values()), runs
+
+
+@needs_github
+def test_dependabot_pip_updates_only_the_root_directory():
+    """Dependabot 的 pip 生態系只管根目錄。它編譯 `/docker` 的沙盒鎖定檔時從不帶 `-c requirements.lock`：12 張 pip
+    PR 有 10 張改了沙盒鎖定檔，9 張沒合併就關閉，直接合併的 #304 讓鎖定檔少了 `-c`（#361 起 lint 會擋下）。沙盒鎖定檔
+    改用 CONTRIBUTING 的指令手動升版。
+    Dependabot's pip ecosystem watches the root only. It never compiles `/docker`'s sandbox lock with
+    `-c requirements.lock`; 10 of its 12 pip PRs touched the sandbox lock, 9 were closed unmerged, and #304, merged as
+    it was, left the lock without `-c` (lint blocks such PRs since #361). The sandbox lock is bumped by hand with
+    CONTRIBUTING's command."""
+    config = yaml.safe_load(_read(".github", "dependabot.yml"))
+    (pip,) = [u for u in config["updates"] if u["package-ecosystem"] == "pip"]
+    assert pip.get("directories", [pip.get("directory")]) == ["/"], pip
+
+
 @needs_github
 def test_python_versions_agree_across_ci_classifiers_and_requires_python():
     """CI 矩陣的每個 Python 版本都有 classifier，且矩陣最低版本等於 requires-python 的下限。
@@ -304,11 +349,13 @@ def test_a_pin_with_extras_is_read_with_its_name_and_version():
 def test_the_sandbox_lock_is_compiled_against_requirements_lock():
     """沙盒鎖定檔裡凡是 requirements.lock 也有的套件，`# via` 都要列出 `-c requirements.lock`：少了就是編譯時沒帶
     `-c requirements.lock`。Dependabot 編譯 `/docker` 時不帶它（#304 的沙盒鎖定檔沒有 `-c` 的 via 行），版本湊巧相同時
-    其他檢查都是綠的；這裡讓那種 PR 的 lint 變紅，照 CONTRIBUTING 另開 PR 取代。
+    其他檢查都是綠的。它對 `/docker` 的版本更新已經停用，只剩安全更新還可能開這種 PR；這裡讓那種 PR 的 lint 變紅，照
+    CONTRIBUTING 另開 PR 取代。
     Every package of the sandbox lock that requirements.lock also holds lists `-c requirements.lock` under `# via`:
     when it does not, the lock was compiled without `-c requirements.lock`. Dependabot compiles `/docker` without it
     (#304's sandbox lock had no `-c` via lines), and every other check stayed green as long as the versions happened
-    to match; this turns such a PR's lint red, so it is superseded as CONTRIBUTING describes."""
+    to match. Its version updates for `/docker` are off, so only a security update could still open such a PR; this
+    turns that PR's lint red, so it is superseded as CONTRIBUTING describes."""
     lock = _pins(_read("requirements.lock"))
     blocks = _requirement_blocks(_read("docker", "sandbox-requirements.txt"))
     shared = [b for b in blocks if next(iter(_pins(b[0]))) in lock]

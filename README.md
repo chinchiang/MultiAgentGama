@@ -183,7 +183,7 @@ VibeHarness 本身就是一個 LLM 應用：待審程式碼是每個審查、驗
 MultiAgentGama/
 ├── .github/
 │   ├── CODEOWNERS               # 預設審查者
-│   ├── dependabot.yml           # 每週提議 Actions、requirements*.txt／requirements.lock、pre-commit hook、沙盒基底映像與 docker/sandbox-requirements.* 的更新
+│   ├── dependabot.yml           # 每週提議 Actions、requirements*.txt／requirements.lock、pre-commit hook 與沙盒基底映像的更新
 │   ├── ISSUE_TEMPLATE/          # 錯誤回報／功能提議模板
 │   ├── PULL_REQUEST_TEMPLATE.md
 │   └── workflows/
@@ -199,7 +199,7 @@ MultiAgentGama/
 │   ├── sandbox.Dockerfile       # docker 沙盒的基底映像（以 digest 釘死的 python:3.12-slim，USER 65534；pytest / pytest-cov / requests / hypothesis）
 │   ├── sandbox-node.Dockerfile  # docker Node 沙盒的基底映像（以 digest 釘死的 node:22-slim，USER 65534；執行 JS/TS 測試）
 │   ├── sandbox-requirements.in  # 沙盒映像鎖定檔的直接輸入（以 requirements.lock 為約束）
-│   └── sandbox-requirements.txt # 帶雜湊的沙盒相依套件鎖定檔（以 --require-hashes 安裝）
+│   └── sandbox-requirements.txt # 帶雜湊的沙盒相依套件鎖定檔（以 --require-hashes 安裝；pip-audit 使用；沒有 Dependabot 版本更新，手動升版）
 ├── vibeharness/                 # 唯一的頂層套件（pip install 後 site-packages 只多這一個目錄）
 │   ├── __init__.py              # 套件版本號（__version__，pyproject 的唯一來源）
 │   ├── __main__.py              # 讓 `python -m vibeharness …` 等同 vibeharness 指令
@@ -601,7 +601,7 @@ python -m pytest --cov=vibeharness --cov-fail-under=93
 
 ```bash
 pip install "$(grep '^pip-audit==' requirements-dev.txt)"
-python -m pip_audit -r requirements.lock --disable-pip --require-hashes
+python -m pip_audit -r requirements.lock -r docker/sandbox-requirements.txt --disable-pip --require-hashes
 ```
 
 可選：安裝 [pre-commit](https://pre-commit.com/) 讓每次 `git commit` 前自動執行 ruff 與 mypy 檢查（貢獻流程見 [CONTRIBUTING.md](https://github.com/chinchiang/MultiAgentGama/blob/master/CONTRIBUTING.md)，弱點通報見 [SECURITY.md](https://github.com/chinchiang/MultiAgentGama/blob/master/SECURITY.md)）：

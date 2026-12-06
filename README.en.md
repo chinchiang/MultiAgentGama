@@ -183,7 +183,7 @@ VibeHarness-MAS is itself an LLM application: the target's code is untrusted inp
 MultiAgentGama/
 ├── .github/
 │   ├── CODEOWNERS               # default reviewers
-│   ├── dependabot.yml           # weekly update proposals for Actions, requirements*.txt / requirements.lock, the pre-commit hooks, the sandbox base images and docker/sandbox-requirements.*
+│   ├── dependabot.yml           # weekly update proposals for Actions, requirements*.txt / requirements.lock, the pre-commit hooks and the sandbox base images
 │   ├── ISSUE_TEMPLATE/          # bug report / feature request templates
 │   ├── PULL_REQUEST_TEMPLATE.md
 │   └── workflows/
@@ -199,7 +199,7 @@ MultiAgentGama/
 │   ├── sandbox.Dockerfile       # Base image for the docker sandbox (digest-pinned python:3.12-slim, USER 65534; pytest / pytest-cov / requests / hypothesis)
 │   ├── sandbox-node.Dockerfile  # Base image for the docker Node sandbox (digest-pinned node:22-slim, USER 65534; runs JS/TS tests)
 │   ├── sandbox-requirements.in  # Direct inputs of the sandbox image's lock (constrained by requirements.lock)
-│   └── sandbox-requirements.txt # Hash-locked sandbox dependencies (installed with --require-hashes)
+│   └── sandbox-requirements.txt # Hash-locked sandbox dependencies (installed with --require-hashes; pip-audit; no Dependabot version updates, bumped by hand)
 ├── vibeharness/                 # the only top-level package (the sole directory a pip install adds to site-packages)
 │   ├── __init__.py              # package version (__version__, pyproject's single source)
 │   ├── __main__.py              # makes `python -m vibeharness …` the same as the vibeharness command
@@ -601,7 +601,7 @@ Supply-chain check (the CI `audit` job runs the same command against the locked 
 
 ```bash
 pip install "$(grep '^pip-audit==' requirements-dev.txt)"
-python -m pip_audit -r requirements.lock --disable-pip --require-hashes
+python -m pip_audit -r requirements.lock -r docker/sandbox-requirements.txt --disable-pip --require-hashes
 ```
 
 Optional: install [pre-commit](https://pre-commit.com/) to run ruff and mypy automatically before every `git commit` (see [CONTRIBUTING.md](https://github.com/chinchiang/MultiAgentGama/blob/master/CONTRIBUTING.md) for the contribution workflow and [SECURITY.md](https://github.com/chinchiang/MultiAgentGama/blob/master/SECURITY.md) for vulnerability reporting):
