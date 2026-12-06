@@ -398,7 +398,8 @@ def test_design_section_15_2_lists_no_action_or_tool_version(design):
     pinned to a commit SHA."""
     section = _design_section(design, "### 15.2", "### 15.3")
     assert _VERSION_RE.findall(section) == [], "versions belong in the workflows and requirements-dev.txt"
-    assert "commit SHA" in section
+    pinned = {"docs/design.md": "所有 action 以 commit SHA 釘版", "docs/design.en.md": "every action pinned to a commit SHA"}
+    assert pinned[design] in section, "the section no longer says every action is pinned to a commit SHA"
 
 
 def test_upload_sarif_examples_and_design_16_4_match_the_codeql_workflow_pin():
