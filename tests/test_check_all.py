@@ -147,6 +147,19 @@ def test_every_step_passing_exits_zero(tmp_path):
     assert _verdict(log.read_text(encoding="utf-8").splitlines()) == "== all steps exited 0"
 
 
+def test_the_venv_is_compared_with_the_lock_before_any_other_step():
+    """第一步用同一個 Python 跑 `scripts/check_venv_lock.py`：環境和 requirements.lock 不同時，後面每一步的結果都跑在
+    另一組依賴上，所以先寫出這件事（#357 時本機 venv 有 14 個套件和 lock 不同）。整份輸出都留在摘要裡。
+    The first step runs `scripts/check_venv_lock.py` with the same Python: when the environment differs from
+    requirements.lock, every later step ran on another set of dependencies, so that is reported first (during #357 the
+    local venv differed from the lock in 14 packages). Its whole output stays in the summary."""
+    name, cmd = tool.steps(sys.executable, "master")[0]
+    assert (name, cmd) == ("venv_lock", [sys.executable, os.path.join("scripts", "check_venv_lock.py")])
+    assert tool.STEP_NAMES[0] == "venv_lock"
+    assert tool.key_lines("venv_lock", "2 of 9 locked packages differ\n  a  locked 1  installed 2\n", True) == [
+        "2 of 9 locked packages differ", "  a  locked 1  installed 2"]
+
+
 def test_a_failing_or_timed_out_step_makes_the_exit_code_non_zero(tmp_path):
     """有一步不是 0、有一步逾時，結束碼是 1，摘要寫出兩者，結論行點名它們；完整輸出寫進 `.full.log`。
     One step exiting non-zero and one timing out exit 1; the summary names both, its verdict line lists them, and the

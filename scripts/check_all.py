@@ -1,6 +1,7 @@
 """依序跑開 PR 前的完整檢查，把每一步的結束碼與關鍵行寫進摘要 log（完整檢查的單一來源）。
 
-步驟與參數在 `steps()`：pytest 與覆蓋率、ruff、mypy、pip-audit、`scripts/test_sdist.py`、`scripts/check_bi_english.py`、
+步驟與參數在 `steps()`：`scripts/check_venv_lock.py`（執行這個 script 的 Python 裝的版本要等於 requirements.lock，
+否則後面每一步跑的是另一組依賴）、pytest 與覆蓋率、ruff、mypy、pip-audit、`scripts/test_sdist.py`、`scripts/check_bi_english.py`、
 `scripts/recite_design_refs.py --check`、`scripts/golden/run.py --against <rev>` 與
 `scripts/check_new_tests_red_on_base.py --against <rev>`，全部用執行這個 script 的 Python 跑。mypy 與 pytest 覆蓋率
 的參數要和 `.github/workflows/tests.yml` 相同（`tests/test_repo_docs.py` 會檢查）。
@@ -34,8 +35,10 @@ while listing untracked files: <git 的警告>」。git 的警告每一行各算
 Runs the full check before a PR in order and writes each step's exit code and key lines to a summary log (the single
 source of the full check).
 
-The steps and their arguments are in `steps()`: pytest with coverage, ruff, mypy, pip-audit, `scripts/test_sdist.py`,
-`scripts/check_bi_english.py`, `scripts/recite_design_refs.py --check`, `scripts/golden/run.py --against <rev>` and
+The steps and their arguments are in `steps()`: `scripts/check_venv_lock.py` (the Python running this script must
+have requirements.lock's versions installed, or every later step runs on another set of dependencies), pytest with
+coverage, ruff, mypy, pip-audit, `scripts/test_sdist.py`, `scripts/check_bi_english.py`,
+`scripts/recite_design_refs.py --check`, `scripts/golden/run.py --against <rev>` and
 `scripts/check_new_tests_red_on_base.py --against <rev>`, all run with the Python running this script. The mypy and
 pytest coverage arguments must equal those in `.github/workflows/tests.yml` (`tests/test_repo_docs.py` checks).
 
@@ -98,6 +101,7 @@ _PYTEST_KEYS = re.compile(r"^(FAILED|ERROR) |^TOTAL\s|^\d+ (passed|failed|errors
 # 每一步要留在摘要裡的行；None 表示整份輸出都留（輸出本身就是摘要）
 # The lines each step keeps in the summary; None keeps the whole output (the output is the summary)
 _KEYS = {
+    "venv_lock": None,
     "pytest": _PYTEST_KEYS,
     "ruff": re.compile(r"All checks passed|^Found \d+ error"),
     "mypy": re.compile(r"^Success: |^Found \d+ error"),
@@ -116,6 +120,7 @@ def steps(python: str, against: str) -> List[Tuple[str, List[str]]]:
     """完整檢查的步驟：名稱與要跑的命令，依執行順序。
     The full check's steps: name and command, in run order."""
     return [
+        ("venv_lock", [python, os.path.join("scripts", "check_venv_lock.py")]),
         ("pytest", [python, "-m", "pytest", "-q", "--cov=vibeharness", "--cov-fail-under=93", "--cov-precision=2"]),
         ("ruff", [python, "-m", "ruff", "check", "."]),
         ("mypy", [python, "-m", "mypy", "vibeharness/", "main.py"]),
