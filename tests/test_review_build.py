@@ -16,7 +16,9 @@ WORKFLOWS = os.path.join(REPO_ROOT, ".github", "workflows")
 needs_github = pytest.mark.skipif(not os.path.isdir(WORKFLOWS), reason=".github/ is not shipped in the sdist")
 
 _SHA_PIN_RE = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
-_REQ_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)")
+# 名稱後面可以有 extras（`coverage[toml]==…`），讀不到就會默默跳過那個套件
+# The name may carry extras (`coverage[toml]==…`); a pin not read is a package skipped quietly
+_REQ_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;\\]+)")
 
 
 def _read(*parts):
@@ -286,6 +288,34 @@ def test_sandbox_requirements_match_requirements_lock():
     sandbox_only = {"hypothesis", "sortedcontainers"}
     assert sandbox_only.isdisjoint(lock)
     assert {name: v for name, v in sandbox.items() if name not in sandbox_only and lock.get(name) != v} == {}
+
+
+def test_a_pin_with_extras_is_read_with_its_name_and_version():
+    """`coverage[toml]==7.16.2` 這種帶 extras 的釘版也要讀得到：讀不到時，鎖定檔之間的比對與雜湊檢查都會默默跳過那個
+    套件（#304 的沙盒鎖定檔把 coverage 寫成 `coverage[toml]`，兩項檢查都沒看到它）。
+    A pin with extras such as `coverage[toml]==7.16.2` is read too: when it is not, the comparison between the locks
+    and the hash check skip that package quietly (#304's sandbox lock wrote coverage as `coverage[toml]`, and neither
+    check saw it)."""
+    text = "coverage[toml]==7.16.2 \\\n    --hash=sha256:aaaa\n    # via pytest-cov\nPyYAML==6.0.3 \\\n"
+    assert _pins(text) == {"coverage": "7.16.2", "pyyaml": "6.0.3"}
+    assert [block[0] for block in _requirement_blocks(text)] == ["coverage[toml]==7.16.2 \\", "PyYAML==6.0.3 \\"]
+
+
+def test_the_sandbox_lock_is_compiled_against_requirements_lock():
+    """沙盒鎖定檔裡凡是 requirements.lock 也有的套件，`# via` 都要列出 `-c requirements.lock`：少了就是編譯時沒帶
+    `-c requirements.lock`。Dependabot 就是這樣編譯 `/docker` 的（#304：沒有 `-c` 的 via、`coverage[toml]`、少了
+    win32 的 colorama），版本湊巧相同時其他檢查都是綠的；這裡讓那種 PR 的 lint 變紅，照 CONTRIBUTING 另開 PR 取代。
+    Every package of the sandbox lock that requirements.lock also holds lists `-c requirements.lock` under `# via`:
+    when it does not, the lock was compiled without `-c requirements.lock`. That is how Dependabot compiles `/docker`
+    (#304: via lines without `-c`, `coverage[toml]`, no win32 colorama), and every other check stayed green as long as
+    the versions happened to match; this turns such a PR's lint red, so it is superseded as CONTRIBUTING describes."""
+    lock = _pins(_read("requirements.lock"))
+    blocks = _requirement_blocks(_read("docker", "sandbox-requirements.txt"))
+    shared = [b for b in blocks if next(iter(_pins(b[0]))) in lock]
+    assert len(shared) > 5, [b[0] for b in blocks]
+    unconstrained = [b[0].split(" ")[0] for b in shared if not any("-c requirements.lock" in line for line in b)]
+    assert unconstrained == [], ("compiled without -c requirements.lock; regenerate with the command in "
+                                 f"docker/sandbox-requirements.in: {unconstrained}")
 
 
 @pytest.mark.parametrize("dockerfile", ["sandbox.Dockerfile", "sandbox-node.Dockerfile"])
