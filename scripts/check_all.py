@@ -35,10 +35,10 @@ while listing untracked files: <git 的警告>」。git 的警告每一行各算
 Runs the full check before a PR in order and writes each step's exit code and key lines to a summary log (the single
 source of the full check).
 
-The steps and their arguments are in `steps()`: `scripts/check_venv_lock.py` (the Python running this script must have
-requirements.lock's versions installed, or every later step runs on another set of dependencies), pytest with
-coverage, ruff, mypy, pip-audit, `scripts/test_sdist.py`,
-`scripts/check_bi_english.py`, `scripts/recite_design_refs.py --check`, `scripts/golden/run.py --against <rev>` and
+The steps and their arguments are in `steps()`: `scripts/check_venv_lock.py` (the Python running this script must
+have requirements.lock's versions installed, or every later step runs on another set of dependencies), pytest with
+coverage, ruff, mypy, pip-audit, `scripts/test_sdist.py`, `scripts/check_bi_english.py`,
+`scripts/recite_design_refs.py --check`, `scripts/golden/run.py --against <rev>` and
 `scripts/check_new_tests_red_on_base.py --against <rev>`, all run with the Python running this script. The mypy and
 pytest coverage arguments must equal those in `.github/workflows/tests.yml` (`tests/test_repo_docs.py` checks).
 

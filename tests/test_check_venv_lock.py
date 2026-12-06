@@ -103,11 +103,37 @@ def test_main_exits_0_when_every_applicable_package_matches(tmp_path, capsys):
     assert "All 3 locked packages that apply here match" in out and "colorama" in out
 
 
-def test_the_real_lock_parses_into_packages():
-    """repo 的 requirements.lock 讀得出套件，而且每個名稱只出現在不重疊的 marker 下（讀法沒有漏行或重複）。
-    The repository's requirements.lock parses into packages, each name at most once per marker (no line lost or
-    doubled)."""
+def test_an_installed_version_outside_pep_440_is_a_difference_not_a_crash():
+    """已安裝的版本不是 PEP 440 時改用字串比較：和 lock 不同就是差異，不丟出 InvalidVersion。
+    An installed version outside PEP 440 is compared as a string: other than the lock's, it is a difference, and no
+    InvalidVersion is raised."""
+    entries = [("pkg", "1.0", None)]
+    assert tool.compare(entries, _installed({"pkg": "1.0-local-build!"}), LINUX).differences == [
+        ("pkg", "1.0", "1.0-local-build!")]
+
+
+def test_a_package_line_it_cannot_read_stops_the_check_with_exit_2(tmp_path, capsys):
+    """第 0 欄不是註解、卻讀不出名稱與 `==` 版本的行（例如直接引用的 URL）不能默默跳過，否則那個套件永遠不會被比對：
+    exit 2（無法檢查），並印出那一行。
+    A line at column 0 that is not a comment but yields no name and `==` version (a direct URL reference, say) cannot
+    be skipped quietly, or that package is never compared: exit 2 (could not check), printing the line."""
+    lock = tmp_path / "requirements.lock"
+    lock.write_text(LOCK + "foo @ https://example.invalid/foo-1.0-py3-none-any.whl \\\n    --hash=sha256:ffff\n",
+                    encoding="utf-8")
+    code = tool.main(["--lock", str(lock)], installed=_installed({}), environment=LINUX)
+    out = capsys.readouterr().out
+    assert code == 2, out
+    assert "cannot read 1 package line" in out and "foo @ https://example.invalid/" in out
+
+
+def test_the_real_lock_parses_every_package_line():
+    """repo 的 requirements.lock 每一個第 0 欄的套件行（不是註解的行）都讀得出來，數量相同；每個名稱只出現在不重疊的
+    marker 下。
+    Every package line at column 0 of the repository's requirements.lock (every line that is not a comment) is read,
+    the counts match, and each name appears at most once per marker."""
     with open(os.path.join(REPO_ROOT, "requirements.lock"), encoding="utf-8") as f:
-        entries = tool.parse_lock(f.read())
-    assert len(entries) > 50
+        text = f.read()
+    package_lines = [line for line in text.splitlines() if line and not line[0].isspace() and line[0] != "#"]
+    entries = tool.parse_lock(text)
+    assert len(entries) == len(package_lines) > 50
     assert len({(name, marker) for name, _, marker in entries}) == len(entries)
