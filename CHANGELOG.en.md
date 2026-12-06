@@ -24,7 +24,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Engineering
 
 - `.pre-commit-config.yaml` gains a `staged-tests` hook that runs pytest on the `tests/test_*.py` modules a commit stages, so a commit whose new or changed test is red is refused; helper modules such as `tests/conftest.py` are not run. Apart from the three modules the `repo-structure` hook always runs, no hook ran a changed test module: a commit on #351 went in with its new test red.
-- `.github/workflows/tests.yml` can also be run by hand (`workflow_dispatch`), so a branch with no PR yet can run the whole matrix, Windows included: `gh workflow run tests.yml --ref <branch>`. #351's Windows failures only showed once its PR was open.
+- `.github/workflows/tests.yml` can also be run by hand (`workflow_dispatch`), so a branch with no PR yet can run the whole matrix, Windows included: `gh workflow run tests.yml --ref <branch>`. #351's Windows failures only showed once its PR was open. A manual run tests the branch head under the same check names as the required checks; once a PR is open, the PR's own run, which tests the merge commit, is the one that counts.
 
 ## [0.16.0] - 2026-12-04
 

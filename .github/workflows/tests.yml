@@ -9,14 +9,19 @@ on:
   # publish.yml 在發布前以 reusable workflow 呼叫，對 tag 指向的 commit 跑同一套檢查
   # publish.yml calls this as a reusable workflow before a release, running the same checks on the tagged commit
   workflow_call:
-  # 手動執行：還沒開 PR 的分支也能在整個矩陣（例如 Windows）上跑，`gh workflow run tests.yml --ref <分支>`
-  # Manual runs: a branch with no PR yet can run on the whole matrix (Windows, say), `gh workflow run tests.yml --ref <branch>`
+  # 手動執行：還沒開 PR 的分支也能在整個矩陣（例如 Windows）上跑，`gh workflow run tests.yml --ref <分支>`。它測的是分支
+  # 本身，檢查名稱卻和必要檢查相同；PR 的執行測的是合併後的 commit，所以開了 PR 之後要看 PR 的執行，手動執行不能取代它
+  # Manual runs: a branch with no PR yet can run on the whole matrix (Windows, say), `gh workflow run tests.yml --ref <branch>`.
+  # It tests the branch itself under the same check names as the required checks, while a PR run tests the merge
+  # commit; once a PR is open, its own run is the one that counts, and a manual run does not replace it
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# 同一個 PR／分支的新 push 會取消被取代的執行 ／ A newer push to the same PR / branch cancels the superseded run
+# 同一個 PR／分支的新執行（push 或手動）會取消被取代的執行；在 master 上手動執行也會和 push 互相取消
+# A newer run (push or manual) for the same PR / branch cancels the superseded one; on master a manual run and a push
+# run cancel each other too
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true

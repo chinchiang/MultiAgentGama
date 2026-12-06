@@ -179,8 +179,10 @@ def test_tests_workflow_triggers_include_a_manual_run():
     tests = yaml.safe_load(_read(".github", "workflows", "tests.yml"))
     # PyYAML 把 `on` 讀成 True ／ PyYAML reads the `on` key as True
     triggers = tests[True]
+    assert isinstance(triggers, dict), f"`on:` is not a mapping: {triggers!r}"
     assert set(triggers) == {"push", "pull_request", "workflow_call", "workflow_dispatch"}, triggers
     assert (triggers["push"] or {}).get("branches") == ["master"], f"push trigger: {triggers['push']!r}"
+    assert not triggers["pull_request"], f"pull_request is filtered: {triggers['pull_request']!r}"
 
 
 @needs_github
