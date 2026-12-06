@@ -29,6 +29,7 @@
 - 新增 `.github/workflows/audit.yml`：每天對 master、手動時對選定的 ref，跑和 `tests.yml` 的 `audit` job 相同的 pip-audit（job `scheduled-audit`，不在 PR 上跑）。`audit` 以前只在 PR、push 與手動時跑，`filelock` 的新公告因此先讓只改 GLOSSARY 的 #356 失敗；Dependabot 也沒有發 alert，因為 GitHub 的依賴圖沒有列出只在 lock 裡的間接依賴。現在新公告會先讓 master 的排程執行變紅，失敗通知寄給最後修改 cron 那一行的使用者。
 - `docker/sandbox-requirements.txt` 照 CONTRIBUTING 的指令（含 `-c requirements.lock`）重新產生。Dependabot 的 #304 編譯時沒帶 `-c`，拿掉了 `-c requirements.lock` 的 via 行；它的鎖定檔也少了只在 win32 安裝的 `colorama`，並把 `coverage` 寫成 `coverage[toml]`，但目前的 uv 不帶 `-c` 時不會這樣寫。版本都沒變。`tests/test_review_build.py` 新增一支測試，沙盒鎖定檔沒帶 `-c` 編譯時讓 `lint` 變紅；測試讀釘版的寫法也讀得懂 extras，`coverage[toml]==` 不再被鎖定檔比對與雜湊檢查跳過。#357 時把這些變動歸因於 uv 版本，其實 uv 0.12.23 與 0.13.13 產生的鎖定檔完全相同。
 - `actions/setup-node` 升到 v7.2.0（`8fccf15`），`tests.yml` 與設計文件 §15.2 都改；沙盒鎖定檔的 `hypothesis` 升到 6.170.27，以 `-c requirements.lock` 編譯。取代 Dependabot 的 #362（漏改 §15.2，仍寫 v7.1.0）與 #363（沙盒鎖定檔沒帶 `-c` 編譯）。
+- 設計文件 §15.2（中英）不再列 action、ruff 與 mypy 的版本號，版本以 workflow 與 `requirements-dev.txt` 為單一來源，Dependabot 升版時不會再因為這一節讓 `lint` 變紅（#362 就因此要由 #364 取代）。`tests/test_r2_packaging.py` 改成檢查這一節沒有版本號，另一支測試檢查每個 action 在各 workflow 與 `action.yml` 只用一個版本，這原本也由舊的版本比對順帶保證。CONTRIBUTING 的 Dependabot 段落一併更新。
 
 ## [0.16.0] - 2026-12-04
 
