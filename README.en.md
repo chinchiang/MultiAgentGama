@@ -191,7 +191,7 @@ MultiAgentGama/
 │       ├── codeql.yml           # CodeQL code scanning (Python and the workflows, security-extended queries); Analyze (python) / Analyze (actions) are required checks on master
 │       ├── required-checks.yml  # On pushes to master and weekly: compare the required checks the workflows produce, CONTRIBUTING's count and the ruleset (never on PRs)
 │       ├── tests.yml            # CI: lint (ruff / mypy), audit (pip-audit), package (sdist + wheel: wheel smoke test, suite run from the sdist), test (Ubuntu / Windows × Python 3.11–3.14 plus macOS × 3.12, 93% coverage floor)
-│       ├── audit.yml            # Daily and by hand: the same pip-audit as tests.yml's audit against master's requirements.lock, so a new advisory turns master red first (not run on PRs)
+│       ├── audit.yml            # Daily (master) and by hand (the chosen ref): the same pip-audit as tests.yml's audit, so a new advisory turns master red first (not run on PRs)
 │       ├── publish.yml          # Release: on tag push, run tests.yml first, verify the version matches, build sdist / wheel, smoke-test the wheel in a clean venv, upload to the GitHub Release (its body taken from the matching CHANGELOG.en.md section) and publish to PyPI via Trusted Publishing
 │       ├── pr-issue-link.yml    # A behaviour-changing PR (fix / feat / perf, refactor touching vibeharness/) must link an issue; issue-link is a required check on master
 │       └── live-smoke.yml       # Manual: one live / hybrid run of a target (default examples) with the repo's provider secrets, reports uploaded

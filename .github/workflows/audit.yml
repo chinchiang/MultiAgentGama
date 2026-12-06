@@ -1,16 +1,25 @@
 name: audit
 
 # 每天對 master 的 requirements.lock 跑和 tests.yml 的 audit job 相同的 pip-audit。tests.yml 只在 PR、push 與手動時
-# 跑它，新公告的漏洞因此先出現在某張不相關的 PR 上（#356 只改 GLOSSARY，卻因 filelock 的新公告失敗）；排程讓 master
-# 先變紅，失敗時 GitHub 會通知維護者，修法是開一張升級鎖定檔的 PR。不在 PR 上跑：PR 已經有 tests.yml 的 audit。
+# 跑它，新公告的漏洞因此先出現在某張不相關的 PR 上（#356 只改 GLOSSARY，卻因 filelock 的新公告失敗）；Dependabot
+# 也發不出 alert：GitHub 的依賴圖沒有列出只在 lock 裡的間接依賴。排程讓 master 先變紅，修法是開一張升級鎖定檔的 PR。
+# 失敗的通知只寄給最後修改 cron 那一行的使用者（要開啟 Actions 通知）；其他人在 Actions 頁籤與 master 的 commit 上看得到。
+# 不在 PR 上跑：PR 已經有 tests.yml 的 audit。
 # Runs the same pip-audit as tests.yml's audit job against master's requirements.lock every day. tests.yml runs it
 # only on PRs, pushes and by hand, so a newly published advisory first showed up on an unrelated PR (#356 only changed
-# GLOSSARY and still failed on filelock's new advisories); the schedule turns master red first, GitHub notifies the
-# maintainers on a failure, and the fix is a PR bumping the lock. Not on PRs: they already have tests.yml's audit.
+# GLOSSARY and still failed on filelock's new advisories); Dependabot raises no alert either, as GitHub's dependency
+# graph does not list the indirect dependencies only the lock holds. The schedule turns master red first, and the fix
+# is a PR bumping the lock. A failure notifies only the user who last changed the cron line (if their Actions
+# notifications are on); others see it in the Actions tab and on master's commit. Not on PRs: they already have
+# tests.yml's audit.
 on:
-  # 每天一次（UTC）；排程只在預設分支上跑 ／ Daily (UTC); scheduled runs use the default branch
+  # 每天一次（UTC），跑預設分支的最新 commit；公開 repo 60 天沒有活動時 GitHub 會停用排程
+  # Daily (UTC) on the default branch's latest commit; GitHub disables the schedule after 60 days without repository
+  # activity in a public repository
   schedule:
     - cron: '41 5 * * *'
+  # 手動執行跑觸發時選的 ref（預設是 master）：`gh workflow run audit.yml --ref <分支>`
+  # A manual run uses the ref it is dispatched on (master by default): `gh workflow run audit.yml --ref <branch>`
   workflow_dispatch:
 
 permissions:

@@ -198,6 +198,8 @@ def test_the_audit_workflow_runs_the_ci_audit_on_a_schedule_and_by_hand():
     assert isinstance(triggers, dict), f"`on:` is not a mapping: {triggers!r}"
     assert set(triggers) == {"schedule", "workflow_dispatch"}, triggers
     assert triggers["schedule"] and all(set(entry) == {"cron"} for entry in triggers["schedule"]), triggers["schedule"]
+    # 每天：日、月、星期三欄都是 `*` ／ Daily: the day-of-month, month and weekday fields are all `*`
+    assert all(entry["cron"].split()[2:] == ["*", "*", "*"] for entry in triggers["schedule"]), triggers["schedule"]
     assert doc["permissions"] == {"contents": "read"}
     (name, job), = doc["jobs"].items()
     assert name == "scheduled-audit", "a job named like tests.yml's required `audit` check would read as that check"
