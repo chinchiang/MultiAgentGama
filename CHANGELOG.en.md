@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Security
+
+- `requirements.lock` bumps `filelock` 4.2.5 → 4.3.0 (a dependency of `huggingface-hub`): `pip-audit` reports 30 known vulnerabilities in 4.2.5, all fixed by 4.3.0. No other package version changes, and `docker/sandbox-requirements.txt` does not hold `filelock`.
+
 ### Fixed
 
 - A confirmed finding without a usable model-generated test now gets an offline None-input probe of its own symbol only (when that symbol can be probed), and the probe's rationale names the finding. The probes used to cover up to ten functions of the whole target, so an unrelated function such as `add(a, b)` crashing on `None` made the run NEEDS_FIXES. A real finding that names no target symbol gets no probe. Simulated output still probes the whole target, so simulation mode keeps its probes; in a hybrid run the real findings' symbols come first. The TestGenerator warning 'No executable model-generated test for finding {id}; will use target-derived probes.' now ends 'target-derived probes may be used.' (#350).

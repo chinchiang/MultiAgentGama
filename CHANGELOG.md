@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 資安
+
+- `requirements.lock` 把 `filelock` 從 4.2.5 升到 4.3.0（`huggingface-hub` 的依賴）：`pip-audit` 回報 4.2.5 有 30 個已知漏洞，4.3.0 全部修正。其他套件版本不變，`docker/sandbox-requirements.txt` 沒有 `filelock`。
+
 ### 修正
 
 - 沒有可用模型測試的已確認發現，離線 None 輸入探針只探測它自己的符號（該符號可以探測時），探針的理由寫出代替的是哪筆發現。以前探針涵蓋整個目標最多十個函式，不相干的函式（例如 `add(a, b)`）被 `None` 打壞，就讓判定變成 NEEDS_FIXES。對不上任何目標符號的真實發現不探測；模擬輸出照舊探測整個目標，模擬模式才保有探針；hybrid 執行裡真實發現的符號排在前面。TestGenerator 的警告英文半由 'No executable model-generated test for finding {id}; will use target-derived probes.' 改成以 'target-derived probes may be used.' 結尾（#350）。
