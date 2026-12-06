@@ -170,6 +170,22 @@ def test_publish_grants_write_only_to_the_release_job_and_gates_on_tests():
 
 
 @needs_github
+def test_tests_workflow_triggers_include_a_manual_run():
+    """tests workflow 的觸發條件固定為這四個：push 只對 master、所有 PR、publish 的 workflow_call，加上手動的
+    workflow_dispatch，讓還沒開 PR 的分支也能在 CI 矩陣（例如 Windows）上跑（#351 的 Windows 失敗要開 PR 才看得到）。
+    The tests workflow has exactly these four triggers: push for master only, every PR, publish's workflow_call, and
+    a manual workflow_dispatch, so a branch with no PR yet can run on the CI matrix (Windows, say); #351's Windows
+    failures only showed once its PR was open."""
+    tests = yaml.safe_load(_read(".github", "workflows", "tests.yml"))
+    # PyYAML 把 `on` 讀成 True ／ PyYAML reads the `on` key as True
+    triggers = tests[True]
+    assert isinstance(triggers, dict), f"`on:` is not a mapping: {triggers!r}"
+    assert set(triggers) == {"push", "pull_request", "workflow_call", "workflow_dispatch"}, triggers
+    assert (triggers["push"] or {}).get("branches") == ["master"], f"push trigger: {triggers['push']!r}"
+    assert not triggers["pull_request"], f"pull_request is filtered: {triggers['pull_request']!r}"
+
+
+@needs_github
 def test_python_versions_agree_across_ci_classifiers_and_requires_python():
     """CI 矩陣的每個 Python 版本都有 classifier，且矩陣最低版本等於 requires-python 的下限。
     Every Python version in the CI matrix has a classifier, and the lowest matrix version equals requires-python's floor."""
