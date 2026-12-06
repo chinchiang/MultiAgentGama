@@ -372,11 +372,6 @@ def _workflow_pins():
     return pins
 
 
-# 版本號：`v7.2.0`、`0.17.6`（不含 `3.12` 這種兩段的 Python 版本）
-# A version number: `v7.2.0`, `0.17.6` (not a two-part Python version such as `3.12`)
-_VERSION_RE = re.compile(r"\bv?\d+\.\d+\.\d+\b")
-
-
 @needs_github
 def test_every_action_uses_one_version_across_the_workflows():
     """同一個第三方 action 在所有 workflow 與 action.yml 裡只用一個版本：Dependabot 只升了其中幾個檔案時，這裡會紅。
@@ -387,13 +382,18 @@ def test_every_action_uses_one_version_across_the_workflows():
     assert {repo: versions for repo, versions in pins.items() if len(versions) != 1} == {}
 
 
+# 版本號：`v7`、`v4.39`、`v7.2.0`、`0.17.6`、`0.17.6rc1`（不含 `3.12` 這種兩段的 Python 版本）
+# A version number: `v7`, `v4.39`, `v7.2.0`, `0.17.6`, `0.17.6rc1` (not a two-part Python version such as `3.12`)
+_VERSION_RE = re.compile(r"\bv\d+(?:\.\d+)*\b|\b\d+\.\d+\.\d+(?:[a-z]+\d*)?\b")
+
+
 @pytest.mark.parametrize("design", ["docs/design.md", "docs/design.en.md"])
 def test_design_section_15_2_lists_no_action_or_tool_version(design):
-    """設計文件 §15.2 不列 action、ruff、mypy 的版本號：版本以 workflow 檔與 requirements-dev.txt 為單一來源，
+    """設計文件 §15.2 不列 action、ruff、mypy 的版本號：這些版本留在 workflow 檔與 requirements-dev.txt，
     Dependabot 升版時不必改文件（#362 只改 workflow，§15.2 還寫舊版本，lint 因此變紅、要另開 PR 取代）。這一節仍要
     寫明每個 action 以 commit SHA 釘版。
-    Design §15.2 lists no version of an action, ruff or mypy: the workflow files and requirements-dev.txt are the
-    single source of those versions, so a Dependabot bump needs no doc edit (#362 changed only the workflow, §15.2 still
+    Design §15.2 lists no version of an action, ruff or mypy: those versions stay in the workflow files and
+    requirements-dev.txt, so a Dependabot bump needs no doc edit (#362 changed only the workflow, §15.2 still
     named the old version, lint went red and the PR had to be superseded). The section still says every action is
     pinned to a commit SHA."""
     section = _design_section(design, "### 15.2", "### 15.3")
