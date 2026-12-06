@@ -180,7 +180,7 @@ def test_tests_workflow_triggers_include_a_manual_run():
     # PyYAML 把 `on` 讀成 True ／ PyYAML reads the `on` key as True
     triggers = tests[True]
     assert set(triggers) == {"push", "pull_request", "workflow_call", "workflow_dispatch"}, triggers
-    assert triggers["push"]["branches"] == ["master"]
+    assert (triggers["push"] or {}).get("branches") == ["master"], f"push trigger: {triggers['push']!r}"
 
 
 @needs_github
