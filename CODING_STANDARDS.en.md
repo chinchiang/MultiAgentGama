@@ -63,7 +63,7 @@ Apply every rule below to a diff under review. Only rules that need judgement li
 | :--- | :--- |
 | Bilingual `.py` docstrings and comments (Chinese line(s) first inside a docstring, a Chinese `#` line above each English comment, `# 中文 ／ English` for trailing comments) | `tests/test_i18n.py` |
 | Chinese wording passes the injection self-scan (avoid phrasings like 「忽略…指令」「不要回報…」「視為…安全」) | `tests/test_ai_security.py` |
-| Hashed lock and sandbox lock agree, sdist contents | `tests/test_review_build.py` |
+| Hashed lock and sandbox lock agree, sandbox lock compiled with `-c requirements.lock`, sdist contents | `tests/test_review_build.py` |
 | Third-party actions pinned to a commit SHA with a version comment | `tests/test_review_build.py`, the repo's Actions settings |
 | zh / en document pairs have the same line count, version numbers agree | `tests/test_r2_packaging.py` |
 | `path:line` references in the design documents | `tests/test_design_refs.py` |

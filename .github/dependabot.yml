@@ -16,13 +16,14 @@ updates:
     # 根目錄：requirements.txt、requirements-dev.txt、requirements.lock 與 requirements-build.in／.txt；/docker：沙盒映像的
     # docker/sandbox-requirements.in／.txt。兩者在同一個分組 PR 裡升版，讓版本保持一致
     # （tests/test_review_build.py 會檢查沙盒鎖定檔與 requirements.lock 的版本相同）。
-    # 兩份鎖定檔都是 uv 編譯、帶雜湊的通用鎖定檔；Dependabot 無法重新產生時，照各自檔頭的
-    # uv pip compile 指令手動重建。
+    # 兩份鎖定檔都是 uv 編譯、帶雜湊的通用鎖定檔；Dependabot 編譯 /docker 時不帶 -c requirements.lock，
+    # tests/test_review_build.py 會讓那種 PR 的 lint 變紅，照 CONTRIBUTING 另開 PR、用檔頭的 uv pip compile 指令重建。
     # Root: requirements.txt, requirements-dev.txt, requirements.lock and requirements-build.in / .txt; /docker: the sandbox image's
     # docker/sandbox-requirements.in / .txt. Both are bumped in the same grouped PR so their versions stay
     # aligned (tests/test_review_build.py checks the sandbox lock matches requirements.lock). Both locks are
-    # uv-compiled, hashed universal locks; when Dependabot cannot regenerate one, rebuild it by hand with
-    # the uv pip compile command in its header.
+    # uv-compiled, hashed universal locks; Dependabot compiles /docker without -c requirements.lock, which
+    # tests/test_review_build.py turns red in lint, so such a PR is superseded as CONTRIBUTING describes, rebuilding the
+    # lock with the uv pip compile command in its header.
     directories: ["/", "/docker"]
     schedule:
       interval: weekly
