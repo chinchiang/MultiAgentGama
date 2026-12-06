@@ -63,7 +63,7 @@
 | :--- | :--- |
 | `.py` 的 docstring 與註解雙語（docstring 內先中文行再英文行；獨立註解在英文上方加一行中文；行尾註解 `# 中文 ／ English`） | `tests/test_i18n.py` |
 | 中文用詞通過注入自掃（避免「忽略…指令」「不要回報…」「視為…安全」這類句型） | `tests/test_ai_security.py` |
-| 雜湊鎖定檔與沙盒鎖定檔一致、sdist 內容 | `tests/test_review_build.py` |
+| 雜湊鎖定檔與沙盒鎖定檔一致、沙盒鎖定檔以 `-c requirements.lock` 編譯、sdist 內容 | `tests/test_review_build.py` |
 | 第三方 action 釘 commit SHA 並附版本註解 | `tests/test_review_build.py`、repo 的 Actions 設定 |
 | 中英文件成對的行數相同、版本號一致 | `tests/test_r2_packaging.py` |
 | 設計文件的 `path:line` 引用 | `tests/test_design_refs.py` |

@@ -27,7 +27,7 @@
 - `.github/workflows/tests.yml` 也可以手動執行（`workflow_dispatch`），還沒開 PR 的分支也能跑整個矩陣（包括 Windows）：`gh workflow run tests.yml --ref <分支>`。#351 的 Windows 失敗要開 PR 後才看得到。手動執行測的是分支的 HEAD，檢查名稱卻和必要檢查相同；開了 PR 之後，要看 PR 自己的執行（測的是合併後的 commit）。
 - `scripts/check_all.py` 的第一步改跑新的 `scripts/check_venv_lock.py`：比對執行它的 Python 裝的版本與 `requirements.lock`，有任何一個不同就 exit 1，列出每一個並印出同步指令；lock 有讀不出的套件行時 exit 2。CI 的測試矩陣與 sdist 那一段照 lock 安裝，本機 venv 偏離 lock 時，本機的綠燈跑的是另一組依賴：#357 時本機 venv 有 14 個套件和 lock 不同。
 - 新增 `.github/workflows/audit.yml`：每天對 master、手動時對選定的 ref，跑和 `tests.yml` 的 `audit` job 相同的 pip-audit（job `scheduled-audit`，不在 PR 上跑）。`audit` 以前只在 PR、push 與手動時跑，`filelock` 的新公告因此先讓只改 GLOSSARY 的 #356 失敗；Dependabot 也沒有發 alert，因為 GitHub 的依賴圖沒有列出只在 lock 裡的間接依賴。現在新公告會先讓 master 的排程執行變紅，失敗通知寄給最後修改 cron 那一行的使用者。
-- `docker/sandbox-requirements.txt` 照 CONTRIBUTING 的指令（含 `-c requirements.lock`）重新產生。Dependabot 的 #304 編譯時沒帶 `-c`，拿掉了 `-c requirements.lock` 的 via 行與只在 win32 安裝的 `colorama`，並把 `coverage` 寫成 `coverage[toml]`；版本都沒變。`tests/test_review_build.py` 新增一支測試，沙盒鎖定檔沒帶 `-c` 編譯時讓 `lint` 變紅；測試讀釘版的寫法也讀得懂 extras，`coverage[toml]==` 不再被鎖定檔比對與雜湊檢查跳過。#357 時把這些變動歸因於 uv 版本，其實 uv 0.12.23 與 0.13.13 產生的鎖定檔完全相同。
+- `docker/sandbox-requirements.txt` 照 CONTRIBUTING 的指令（含 `-c requirements.lock`）重新產生。Dependabot 的 #304 編譯時沒帶 `-c`，拿掉了 `-c requirements.lock` 的 via 行；它的鎖定檔也少了只在 win32 安裝的 `colorama`，並把 `coverage` 寫成 `coverage[toml]`，但目前的 uv 不帶 `-c` 時不會這樣寫。版本都沒變。`tests/test_review_build.py` 新增一支測試，沙盒鎖定檔沒帶 `-c` 編譯時讓 `lint` 變紅；測試讀釘版的寫法也讀得懂 extras，`coverage[toml]==` 不再被鎖定檔比對與雜湊檢查跳過。#357 時把這些變動歸因於 uv 版本，其實 uv 0.12.23 與 0.13.13 產生的鎖定檔完全相同。
 
 ## [0.16.0] - 2026-12-04
 

@@ -303,12 +303,12 @@ def test_a_pin_with_extras_is_read_with_its_name_and_version():
 
 def test_the_sandbox_lock_is_compiled_against_requirements_lock():
     """沙盒鎖定檔裡凡是 requirements.lock 也有的套件，`# via` 都要列出 `-c requirements.lock`：少了就是編譯時沒帶
-    `-c requirements.lock`。Dependabot 就是這樣編譯 `/docker` 的（#304：沒有 `-c` 的 via、`coverage[toml]`、少了
-    win32 的 colorama），版本湊巧相同時其他檢查都是綠的；這裡讓那種 PR 的 lint 變紅，照 CONTRIBUTING 另開 PR 取代。
+    `-c requirements.lock`。Dependabot 編譯 `/docker` 時不帶它（#304 的沙盒鎖定檔沒有 `-c` 的 via 行），版本湊巧相同時
+    其他檢查都是綠的；這裡讓那種 PR 的 lint 變紅，照 CONTRIBUTING 另開 PR 取代。
     Every package of the sandbox lock that requirements.lock also holds lists `-c requirements.lock` under `# via`:
-    when it does not, the lock was compiled without `-c requirements.lock`. That is how Dependabot compiles `/docker`
-    (#304: via lines without `-c`, `coverage[toml]`, no win32 colorama), and every other check stayed green as long as
-    the versions happened to match; this turns such a PR's lint red, so it is superseded as CONTRIBUTING describes."""
+    when it does not, the lock was compiled without `-c requirements.lock`. Dependabot compiles `/docker` without it
+    (#304's sandbox lock had no `-c` via lines), and every other check stayed green as long as the versions happened
+    to match; this turns such a PR's lint red, so it is superseded as CONTRIBUTING describes."""
     lock = _pins(_read("requirements.lock"))
     blocks = _requirement_blocks(_read("docker", "sandbox-requirements.txt"))
     shared = [b for b in blocks if next(iter(_pins(b[0]))) in lock]
