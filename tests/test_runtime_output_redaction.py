@@ -156,6 +156,32 @@ def test_a_secret_in_the_output_of_a_run_without_a_report_is_redacted(tmp_path):
     assert leaking_fields == {}, f"secrets in result fields: {leaking_fields}"
 
 
+def test_a_secret_cut_by_the_node_runner_output_tail_leaves_no_fragment(tmp_path):
+    """Node 的檔案層級載入失敗只保留執行器 stdout 的最後 6,000 字元：機密跨在這條界線上時，先遮蔽再保留尾段，留下的
+    文字裡沒有它的任何片段，尾端的錯誤訊息照樣保留。
+    A Node file-level load failure keeps only the last 6,000 characters of the runner's stdout: with a secret across
+    that limit, redaction comes before the tail is kept, so no fragment of it is left, and the error at the end is
+    still kept."""
+    from vibeharness.runners.attribution import ModuleOutcome, attribute_module
+
+    error = "\nReferenceError: boom is not defined\n"
+    # 截斷點落在金鑰裡，留下它最後 20 個字元 ／ The cut falls inside the key, keeping its last 20 characters
+    after_key = " " + "y" * (6000 - 20 - 1 - len(error)) + error
+    runner_stdout = "x" * 100 + " " + API_KEY + after_key
+    assert len(runner_stdout) - runner_stdout.index(API_KEY) - len(API_KEY) == 6000 - 20  # 前提 ／ premise
+    junit = ('<testsuite><testcase classname="test_vh_000" name="/run/test_vh_000.mjs">'
+             '<failure message="fail"/></testcase></testsuite>')
+    outcome = ModuleOutcome.from_sandbox(module="test_vh_000", language="javascript", exit_code=1,
+                                         stdout=runner_stdout, stderr="", junit_xml=junit, timeout=30)
+    js_test = _TEST.model_copy(update={"language": "javascript"})
+    result = attribute_module(js_test, "BB-1", outcome)
+    # 尾段照舊保留：失敗原因取自它結尾的錯誤 ／ The tail is still kept: the failure reason comes from the error at its end
+    assert "boom" in (result.failure_reason or ""), (result.failure_reason or "")[:120]
+    fragment = API_KEY[-20:]
+    leaking = [f for f in ("traceback", "failure_reason") if fragment in (getattr(result, f) or "")]
+    assert leaking == [], f"a fragment of the key is left in: {leaking}"
+
+
 _STRAIGHT_CASES = {
     # 案例 -> (放機密的輸入, 檢查的結果欄位, 界線) ／ case -> (input holding the secret, result field checked, limit)
     "stdout": ("stdout", "stdout", 500),
@@ -172,16 +198,13 @@ _STRAIGHT_CASES = {
 @pytest.mark.parametrize("case", list(_STRAIGHT_CASES))
 def test_a_secret_straddling_the_truncation_limit_leaves_no_recognisable_prefix(case, tmp_path):
     """機密跨在截斷的界線上（stdout、stderr 留 500 字元，traceback 留 2,000 字元，失敗原因裡的失敗訊息第一行留 300 字元、
-    沙盒的 stderr 留 200 字元）：先遮蔽再截斷，留下的文字裡沒有它的任何可辨識的開頭。先截斷的話，`sk-proj-` 與金鑰的
-    前幾個字元會留下來，遮蔽的樣式也認不出這個殘段。
+    沙盒的 stderr 留 200 字元）：先遮蔽再截斷，留下的文字裡沒有它的任何可辨識的開頭。
     A secret straddling the truncation limit (stdout and stderr keep 500 characters, the traceback 2,000, the failure
     reason 300 of the message's first line or 200 of the sandbox's stderr): redaction comes before truncation, so no
-    recognisable prefix of it is left. Truncating first would keep `sk-proj-` and the key's first characters, a
-    fragment the redaction patterns no longer match."""
+    recognisable prefix of it is left."""
     source, field, limit = _STRAIGHT_CASES[case]
-    # 金鑰前面要有分隔字元：`openai-key` 的樣式不認緊接在英數字後面的 `sk-`；金鑰後面的 TAIL 證明截斷照舊
-    # The key needs a separator before it: the `openai-key` pattern does not match `sk-` right after an
-    # alphanumeric; the TAIL after the key shows truncation still applies
+    # 金鑰前面放一個分隔字元，像真正的輸出；金鑰後面的 TAIL 證明截斷照舊
+    # A separator goes before the key, as in real output; the TAIL after the key shows truncation still applies
     straddling = "x" * (limit - 13) + " " + API_KEY + " TAIL"
     if source == "sandbox stderr":
         sandbox = _Sandbox(None, stderr=straddling)

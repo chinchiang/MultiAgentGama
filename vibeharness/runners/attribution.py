@@ -203,8 +203,11 @@ def parse_junit(junit_xml: Optional[str], language: str = "python", module: Opti
             elif child.tag == "system-err":
                 err += child.text or ""
         if is_file_case and outcome == "failure" and runner_stdout is not None:
-            # 保留尾端輸出（Node 實際載入錯誤在末尾；#324） ／ Keep tail of stdout (Node's actual load error is at the end; #324)
-            details = f"{runner_stdout[-6000:]}\n{details or ''}"
+            # 保留尾端輸出（Node 實際載入錯誤在末尾；#324），先遮蔽再保留，界線上的機密才不會只剩認不出的結尾
+            # （GHSA-9h3c-796f-7xmr）
+            # Keep tail of stdout (Node's actual load error is at the end; #324), redacted before the tail is kept so a
+            # secret across the limit cannot leave an end the patterns no longer match (GHSA-9h3c-796f-7xmr)
+            details = f"{redact_secrets(runner_stdout)[-6000:]}\n{details or ''}"
         if is_file_case and outcome == "passed":
             grouped.setdefault(group, [])  # 檔案有執行，但裡面沒有 test()：沒有可計算的東西 ／ the file ran, but no test() inside it: nothing to count
             continue
