@@ -16,7 +16,7 @@ branding:
 #     security-events: write
 #   steps:
 #   - id: audit
-#     uses: chinchiang/MultiAgentGama@v0.16.0
+#     uses: chinchiang/MultiAgentGama@v0.17.0
 #     with:
 #       target: src
 #       mode: hybrid
