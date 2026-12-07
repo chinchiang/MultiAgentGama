@@ -23,7 +23,8 @@
 
 - 送進提示詞的不可信內容，一律以 `Untrusted(Content.X, text)` 傳給 `vibeharness/core/agent_call.py` 的 `ask`／`ask_text`，由它依種類包進標示來源的通道並附上對應的 policy。
 - 模型寫的文字進報告前，要經 `markdown_safe`（`vibeharness/core/sanitize.py`）或報告產生器的 `_cell`／`_code_span`／`_cell_code`。
-- 違規的樣子：用 f-string 把檔案內容或模型回答直接接進提示詞；繞過 `ask` 自己呼叫 `untrusted_block`；模型文字原樣寫進 Markdown 或 SARIF。
+- 目標在執行期產生的文字（測試輸出、執行器的 stdout 與 stderr），在被截斷、接合或往下傳之前先經過 `redact_secrets`。改動會遮蔽、清理或跳脫資料時，審查要列出這份資料在路上每一個截斷（`[:N]`、`[-N:]`）、接合或交出去的地方，逐一確認遮蔽都在它前面；先截斷再遮蔽，跨在界線上的機密會留下沒有樣式認得出的殘段（GHSA-9h3c-796f-7xmr 漏了三處：300 字元的摘要、200 字元的 stderr 與 6,000 字元的尾段）。
+- 違規的樣子：用 f-string 把檔案內容或模型回答直接接進提示詞；繞過 `ask` 自己呼叫 `untrusted_block`；模型文字原樣寫進 Markdown 或 SARIF；目標的輸出先截斷才遮蔽。
 
 ## 4. 設定錯誤在啟動時大聲失敗
 
