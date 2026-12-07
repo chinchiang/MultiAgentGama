@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Security
 
 - `requirements.lock` bumps `filelock` 4.2.5 → 4.3.0 (a dependency of `huggingface-hub`): `pip-audit` reports 30 known vulnerabilities in 4.2.5, all fixed by 4.3.0. No other package version changes, and `docker/sandbox-requirements.txt` does not hold `filelock`.
+- The output of executed tests (failure message, traceback, stdout, stderr and the reproduction script) has secrets redacted as the JUnit cases are read and where the result is built, before any truncation, so the JSON and Markdown reports, the SARIF and the hardening classification prompt only get redacted text (`parse_junit` and `_result` in `vibeharness/runners/attribution.py`; GHSA-9h3c-796f-7xmr). `tests/test_runtime_output_redaction.py` runs a failing test with fake secrets in its output through the real executor and checks each result field and the four output channels, and that a secret straddling a truncation limit (the failure reason's 300 characters and the sandbox stderr's 200 included) leaves no prefix.
 
 ### Fixed
 
