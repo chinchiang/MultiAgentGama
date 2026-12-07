@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-07
+
 ### 資安
 
 - `requirements.lock` 把 `filelock` 從 4.2.5 升到 4.3.0（`huggingface-hub` 的依賴）：`pip-audit` 回報 4.2.5 有 30 個已知漏洞，4.3.0 全部修正。其他套件版本不變，`docker/sandbox-requirements.txt` 沒有 `filelock`。
@@ -801,7 +803,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.13.0...v0.14.0

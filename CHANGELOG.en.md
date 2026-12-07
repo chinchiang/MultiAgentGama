@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-07
+
 ### Security
 
 - `requirements.lock` bumps `filelock` 4.2.5 → 4.3.0 (a dependency of `huggingface-hub`): `pip-audit` reports 30 known vulnerabilities in 4.2.5, all fixed by 4.3.0. No other package version changes, and `docker/sandbox-requirements.txt` does not hold `filelock`.
@@ -801,7 +803,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.13.0...v0.14.0
