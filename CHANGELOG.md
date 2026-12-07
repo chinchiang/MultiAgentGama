@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 工程
+
+- `CONTRIBUTING.md`（中英）補上資安修正的流程：在 advisory 的暫存私密 fork 上修正，commit 與 PR 用 `Refs GHSA-…`、不寫利用細節；fork 不跑 CI，合併前在本機跑完整檢查與兩軸審查；advisory 頁面的合併會被 `master` 的兩個 ruleset 擋下，略過名單沒有用，要先備份、暫時設成 disabled、合併後立刻改回並核對；新版發到 PyPI 後才補 advisory 的版本與嚴重度並發布。這是 GHSA-9h3c-796f-7xmr 實際走過的步驟。
+
 ## [0.17.0] - 2026-12-07
 
 ### 資安

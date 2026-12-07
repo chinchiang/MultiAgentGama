@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Engineering
+
+- `CONTRIBUTING.md` (zh and en) describes the security fix flow: the fix is made in the advisory's temporary private fork, with `Refs GHSA-…` and no exploitation detail in commits and the PR; the fork runs no CI, so the full check and the two-axis review run locally before the merge; the advisory's merge is blocked by the two rulesets on `master`, bypass lists do not help, so they are backed up, disabled for the merge, restored straight after and compared; the advisory gets its versions and severity and is published only once the new version is on PyPI. These are the steps GHSA-9h3c-796f-7xmr took.
+
 ## [0.17.0] - 2026-12-07
 
 ### Security
