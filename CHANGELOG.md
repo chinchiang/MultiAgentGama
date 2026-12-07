@@ -31,6 +31,7 @@
 - `actions/setup-node` 升到 v7.2.0（`8fccf15`），`tests.yml` 與設計文件 §15.2 都改；沙盒鎖定檔的 `hypothesis` 升到 6.170.27，以 `-c requirements.lock` 編譯。取代 Dependabot 的 #362（漏改 §15.2，仍寫 v7.1.0）與 #363（沙盒鎖定檔沒帶 `-c` 編譯）。
 - 設計文件 §15.2（中英）不再列 action、ruff 與 mypy 的版本號，這些版本留在 workflow 與 `requirements-dev.txt`，Dependabot 升版時不會再因為這一節讓 `lint` 變紅（#362 就因此要由 #364 取代）。`tests/test_r2_packaging.py` 改成檢查這一節沒有版本號，另一支測試檢查每個 action 在各 workflow 與 `action.yml` 只用一個版本，舊的比對只對它列的 7 個 action 順帶保證這點，現在涵蓋每一個 action。CONTRIBUTING 的 Dependabot 段落一併更新。
 - Dependabot 的 pip 生態系只管根目錄，`.github/dependabot.yml` 拿掉 `/docker`。它編譯沙盒鎖定檔時從不帶 `-c requirements.lock`，它的 12 張 pip PR 有 10 張改了沙盒鎖定檔，9 張沒合併就關閉，直接合併的 #304 讓鎖定檔少了 `-c`（#361 修正），7 張只升 `hypothesis`；12 張都沒動過 `requirements.lock`。停用的只是版本更新：GitHub 的依賴圖仍讀得到沙盒鎖定檔，安全更新還可能開出改 `/docker` 的 PR，屆時由 #361 的測試擋下。沙盒鎖定檔改為手動升版，並納入 pip-audit：`tests.yml` 的 `audit`、每天的 `audit.yml` 與 `scripts/check_all.py` 都跑 `pip-audit -r requirements.lock -r docker/sandbox-requirements.txt`，只有沙盒鎖定檔才有的 `hypothesis`、`sortedcontainers` 出現漏洞時會變紅。兩件事都有測試鎖住。
+- `scripts/check_new_tests_red_on_base.py`（`check_all.py` 的 `red_on_base`）不再選只改了 docstring 的測試：比對測試函式的 AST 時拿掉它自己開頭的 docstring，改字、新增或刪掉 docstring 的測試邏輯和基準相同，在基準上必然是綠的，原本卻會讓這一步回傳 1（#366 只改了 #361 守護測試的 docstring）。被略過的測試另起一行 `docstring-only:` 點名，不影響結束碼。
 
 ## [0.16.0] - 2026-12-04
 

@@ -224,6 +224,92 @@ def test_adding_one_and_one():
     assert out.splitlines() == ["red    tests/test_calc.py::test_adding_one_and_one  assert 0 == 2"], out
 
 
+def test_a_change_only_to_a_docstring_does_not_select_the_test_and_is_named(make_repo, tmp_path, capsys):
+    """只改了 docstring（改字、新增或刪掉，也包括 `Test*` 類別裡的方法）的測試，邏輯和基準相同，在基準上必然是綠的：
+    不選它，另起一行點名，不影響結束碼（#366 的 #361 守護測試只改了 docstring，red-on-base 因此 exit 1）。docstring 和
+    斷言一起改的照樣要跑。
+    A test whose only change is its docstring (reworded, added or removed, a method of a `Test*` class included) has
+    the base's logic and is green there by construction: it is not selected, a line of its own names it, and the exit
+    code is unaffected (#366 only reworded #361's guard's docstring, and red-on-base exited 1). One whose docstring
+    and assertion both change still runs."""
+    repo = make_repo(tmp_path / "repo", tests=BASE_TESTS + '''
+
+def test_adding_one_and_one():
+    """Old."""
+    assert add(1, 1) == 2
+
+
+def test_adding_two_and_two():
+    """Old."""
+    assert add(2, 2) == 4
+
+
+def test_adding_three():
+    """Old."""
+    assert add(3, 0) == 3
+
+
+class TestDoubling:
+    def test_doubling_one(self):
+        """Old."""
+        assert add(1, 1) == 2
+''')
+    (repo / "calc.py").write_text(FIXED, encoding="utf-8")
+    (repo / "tests" / "test_calc.py").write_text('''\
+from calc import add
+
+
+def test_adding_zero_keeps_the_number():
+    """Added."""
+    assert add(5, 0) == 5
+
+
+def test_adding_one_and_one():
+    """Reworded."""
+    assert add(1, 1) == 2
+
+
+def test_adding_two_and_two():
+    assert add(2, 2) == 4
+
+
+def test_adding_three():
+    """Reworded too."""
+    assert add(3, 3) == 6
+
+
+class TestDoubling:
+    def test_doubling_one(self):
+        """Reworded in a class."""
+        assert add(1, 1) == 2
+''', encoding="utf-8")
+    code = tool.main(["--against", "HEAD"], repo=str(repo))
+    out, err = capsys.readouterr()
+    assert code == 0, out + err
+    assert out.splitlines() == [
+        "docstring-only: 4 tests not selected, only the docstring changed: "
+        "tests/test_calc.py::test_adding_zero_keeps_the_number, tests/test_calc.py::test_adding_one_and_one, "
+        "tests/test_calc.py::test_adding_two_and_two, tests/test_calc.py::TestDoubling::test_doubling_one",
+        "red    tests/test_calc.py::test_adding_three  assert 0 == 6"], out
+
+
+def test_a_branch_whose_only_test_change_is_a_docstring_names_it_and_says_no_test_is_new_or_changed(
+        make_repo, tmp_path, capsys):
+    """只有一個測試改了 docstring：點名它（單數），並說沒有新增或改動的測試，結束碼是 0。
+    Only one test's docstring changes: it is named (singular), the run says no test is new or changed, and the exit
+    code is 0."""
+    repo = make_repo(tmp_path / "repo")
+    (repo / "tests" / "test_calc.py").write_text(BASE_TESTS.replace(
+        "keeps_the_number():\n", 'keeps_the_number():\n    """Added."""\n'), encoding="utf-8")
+    code = tool.main(["--against", "HEAD"], repo=str(repo))
+    out, err = capsys.readouterr()
+    assert code == 0, out + err
+    assert out.splitlines() == [
+        "docstring-only: 1 test not selected, only the docstring changed: "
+        "tests/test_calc.py::test_adding_zero_keeps_the_number",
+        "no new or changed tests under tests/"], out
+
+
 def test_a_test_red_only_because_its_import_is_missing_on_the_base_shows_the_import_error(make_repo, tmp_path, capsys):
     """新測試匯入基準還沒有的函式：整個測試檔在基準上收集不到，這個測試仍列成紅的，但失敗原因是 `ImportError`，
     讓人看得出它是因為錯的理由紅，而不是被當成一個好的回歸測試悄悄算過。

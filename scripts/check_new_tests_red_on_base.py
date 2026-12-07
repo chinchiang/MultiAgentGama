@@ -10,7 +10,10 @@ skipped。紅的附上失敗原因，看得出是不是因為錯的理由紅（�
 `refactor:` 的測試本來就該兩邊都綠。
 
 挑選的範圍：只看 `tests/` 底下的 `test_*.py`，其中最上層的 `test*` 函式，以及最上層 `Test*` 類別裡的 `test*`
-方法；「改了」是指函式本身的 AST 不同。只改 fixture、helper 或 `conftest.py` 時，用到它們的測試不會被選到。
+方法；「改了」是指函式本身的 AST 不同，不算它自己開頭的 docstring：只改了 docstring（改字、新增或刪掉）的測試邏輯和
+基準相同、在基準上必然是綠的，不會被選到，另起一行 `docstring-only:` 點名，不影響結束碼（#366）。已知限制：讀自己
+`__doc__` 的測試，行為會隨 docstring 改變，只改 docstring 時卻不會被選到（目前 `tests/` 裡沒有）。
+只改 fixture、helper 或 `conftest.py` 時，用到它們的測試不會被選到。
 分支改了 `tests/` 底下 `test_*.py` 以外的檔案時，基準那一邊用的也是分支的那份檔案：綠的與 skipped 的結果後面加上
 `[shared test files changed]`，最後一行 `note:` 點名改了的檔案，提醒修正前會紅要用別的方式證明（#277）。
 
@@ -42,11 +45,14 @@ red. For branches that add regression tests (a `fix:`, or a `chore:` or `test:` 
 keeps its tests green on both sides on purpose.
 
 What it selects: only `test_*.py` under `tests/`, and in them the top-level `test*` functions and the `test*` methods
-of top-level `Test*` classes; "changed" means the function's own AST differs. A change only to a fixture, a helper or
-`conftest.py` does not select the tests that use it. When the branch changes a file under `tests/` other than
-`test_*.py`, the base run uses the branch's copy of it too: green and skipped results get
-`[shared test files changed]`, and a last `note:` line names the changed file, as a reminder to prove the fix
-red another way (#277).
+of top-level `Test*` classes; "changed" means the function's own AST differs, its own leading docstring aside: a test
+whose only change is its docstring (reworded, added or removed) has the base's logic and is green there by
+construction, so it is not selected, and a `docstring-only:` line names it without affecting the exit code (#366).
+Known limit: a test reading its own `__doc__` behaves differently once its docstring changes, yet a change only to
+its docstring does not select it (`tests/` has none today). A change only to a fixture, a helper or `conftest.py`
+does not select the tests that use it. When the branch changes a file under `tests/` other than `test_*.py`, the
+base run uses the branch's copy of it too: green and skipped results get `[shared test files changed]`, and a last
+`note:` line names the changed file, as a reminder to prove the fix red another way (#277).
 
 When a file fails to collect on the base, the other files still run (`--continue-on-collection-errors`) and the file's
 selected tests are red with the collection error; when a test is not collected, the could-not-compare message also
@@ -71,6 +77,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import fnmatch
 import os
 import shutil
@@ -161,35 +168,55 @@ def _git(repo: str, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, encoding="utf-8").stdout
 
 
-def test_functions(source: str, filename: str = "<unknown>") -> dict[str, str]:
-    """一個測試檔裡每個測試函式的 pytest 名稱（`test_x` 或 `TestY::test_x`）對到它的 AST 傾印，比對內容是否改過。
-    Each test function of a test file, by its pytest name (`test_x` or `TestY::test_x`), mapped to its AST dump, to
-    tell whether its content changed."""
-    found: dict[str, str] = {}
+class _Dumps(NamedTuple):
+    """一個測試函式的兩種 AST 傾印：`logic` 拿掉它自己開頭的 docstring，`full` 是完整的。
+    A test function's two AST dumps: `logic` without its own leading docstring, `full` in full."""
+    logic: str
+    full: str
+
+
+def _dumps(node: ast.FunctionDef | ast.AsyncFunctionDef) -> _Dumps:
+    """`node` 的兩種 AST 傾印（見 `_Dumps`）。
+    `node`'s two AST dumps (see `_Dumps`)."""
+    logic = copy.copy(node)
+    if ast.get_docstring(node, clean=False) is not None:
+        logic.body = node.body[1:]
+    return _Dumps(logic=ast.dump(logic), full=ast.dump(node))
+
+
+def test_functions(source: str, filename: str = "<unknown>") -> dict[str, _Dumps]:
+    """一個測試檔裡每個測試函式的 pytest 名稱（`test_x` 或 `TestY::test_x`）對到它的兩種 AST 傾印（見 `_dumps`），
+    比對邏輯或 docstring 是否改過。
+    Each test function of a test file, by its pytest name (`test_x` or `TestY::test_x`), mapped to its two AST dumps
+    (see `_dumps`), to tell whether its logic or its docstring changed."""
+    found: dict[str, _Dumps] = {}
     for node in ast.parse(source, filename=filename).body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            found[node.name] = ast.dump(node)
+            found[node.name] = _dumps(node)
         elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test"):
-                    found[f"{node.name}::{item.name}"] = ast.dump(item)
+                    found[f"{node.name}::{item.name}"] = _dumps(item)
     return found
 
 
-def new_and_changed(repo: str, base: str) -> list[str]:
-    """工作目錄的 `tests/` 裡，相對於 base 新增或內容改了的測試，寫成 pytest 的 node id。
-    The tests in the working tree's `tests/` that are new or changed relative to base, as pytest node ids."""
-    selected = []
+def new_and_changed(repo: str, base: str) -> tuple[list[str], list[str]]:
+    """工作目錄的 `tests/` 裡，相對於 base 新增或邏輯改了的測試，以及只改了 docstring 的測試，都寫成 pytest 的 node id。
+    The tests in the working tree's `tests/` that are new or whose logic changed relative to base, and those whose only
+    change is their docstring, both as pytest node ids."""
+    selected, docstring_only = [], []
     for path in sorted(Path(repo, "tests").rglob("test_*.py")):
         rel = path.relative_to(repo).as_posix()
         try:
             old = test_functions(_git(repo, "show", f"{base}:{rel}"), f"{base[:7]}:{rel}")
         except subprocess.CalledProcessError:
             old = {}
-        for name, dump in test_functions(path.read_text(encoding="utf-8"), rel).items():
-            if old.get(name) != dump:
+        for name, dumps in test_functions(path.read_text(encoding="utf-8"), rel).items():
+            if name not in old or old[name].logic != dumps.logic:
                 selected.append(f"{rel}::{name}")
-    return selected
+            elif old[name].full != dumps.full:
+                docstring_only.append(f"{rel}::{name}")
+    return selected, docstring_only
 
 
 def shared_test_files(repo: str, base: str) -> list[str]:
@@ -461,7 +488,14 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
     worktree = scratch / "base"
     try:
         base = _git(repo, "merge-base", args.against, "HEAD").strip()
-        node_ids = new_and_changed(repo, base)
+        node_ids, docstring_only = new_and_changed(repo, base)
+        if docstring_only:
+            # 只改 docstring 的測試邏輯和基準相同，在基準上必然是綠的：不跑，但點名，看得出它們被略過（#366）
+            # A test whose only change is its docstring has the base's logic and is green there by construction: it
+            # does not run, but is named, so skipping it is visible (#366)
+            noun = "test" if len(docstring_only) == 1 else "tests"
+            print(f"docstring-only: {len(docstring_only)} {noun} not selected, only the docstring changed: "
+                  + ", ".join(docstring_only))
         if not node_ids:
             print("no new or changed tests under tests/")
             return 0
