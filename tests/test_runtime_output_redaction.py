@@ -1,0 +1,196 @@
+"""測試執行的輸出（失敗訊息、traceback、stdout、stderr 與重現腳本）由目標在執行期產生，可能帶著機密：它在進入結果
+之前就要遮蔽，JSON／Markdown 報告、SARIF 與送往強化建議分類者的提示都只拿到遮蔽過的文字（GHSA-9h3c-796f-7xmr）。
+The output of executed tests (failure message, traceback, stdout, stderr and the reproduction script) is produced by
+the target at run time and can hold secrets: it is redacted before it enters the result, so the JSON / Markdown
+reports, the SARIF and the prompt sent to the hardening classifiers only ever get redacted text
+(GHSA-9h3c-796f-7xmr)."""
+
+import json
+import os
+import re
+from xml.sax.saxutils import escape, quoteattr
+
+import pytest
+
+from vibeharness.agents.blackbox.hardening import HardeningClassifier, on_the_floor
+from vibeharness.agents.whitebox.debater import MultiModelDebater
+from vibeharness.core.llm_gateway import LLMGateway
+from vibeharness.core.models import (
+    FindingSeverity, GeneratedTest, MultiModelDebateResult, STRIDECategory, TestStatus, ThreatItem,
+    ThreatModelReport, VibeHarnessSummary,
+)
+from vibeharness.core.sandbox import SandboxRun
+from vibeharness.reports.report_generator import ReportGenerator
+from vibeharness.runners.test_executor import TestSuiteExecutor
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONFIG = os.path.join(REPO_ROOT, "vibeharness", "config", "agents_config.yaml")
+
+# 假的機密，拼接而成，repo 自己的 secret scanning 不會把它們當真 ／ Fake secrets, built by concatenation so the repo's
+# own secret scanning does not take them for real ones
+DB_PASSWORD = "s3" + "cret-" + "db-pass"
+DB_URL = "postgres://app:" + DB_PASSWORD + "@db/prod"
+API_KEY = "sk-" + "proj-" + "Zq7" * 12
+SECRETS = {"url-credentials": DB_PASSWORD, "openai-key": API_KEY}
+
+_THREAT = ThreatItem(
+    threat_id="T1", stride_category=STRIDECategory.TAMPERING, title="config tampering", description="",
+    asset_at_risk="db", attack_vector="GET /health", trust_boundary_crossed="b", severity=FindingSeverity.HIGH,
+    attack_scenario="", test_verification_goal="",
+)
+_TEST = GeneratedTest(
+    test_id="BB-1", test_type="blackbox_security", target_component="svc.connect", title="config tampering probe",
+    code="def test_a():\n    assert False\n", rationale="r", expected_outcome="e", source_ref="T1",
+)
+
+
+def _junit_case(message, details, stdout, stderr, name="test_a"):
+    """一個以自己的斷言失敗的 testcase（pytest 的 JUnit 形狀），各欄位照原樣放進 XML。
+    One testcase that failed on its own assertion (pytest's JUnit shape), each field put into the XML as given."""
+    return (
+        "<testsuites><testsuite>"
+        f"<testcase classname='test_vh_000' name={quoteattr(name)} time='0.1'>"
+        f"<failure message={quoteattr(message)}>{escape(details)}</failure>"
+        f"<system-out>{escape(stdout)}</system-out><system-err>{escape(stderr)}</system-err>"
+        "</testcase></testsuite></testsuites>"
+    )
+
+
+class _Sandbox:
+    """回傳固定 JUnit 與 stderr 的沙盒；`junit` 是 None 時，沙盒沒有寫出報告。
+    A sandbox returning a fixed JUnit and stderr; with `junit` None, the sandbox wrote no report."""
+    timeout_seconds = 30
+
+    def __init__(self, junit, stderr="", stdout=""):
+        self.junit = junit
+        self.stderr = stderr
+        self.stdout = stdout
+
+    def execute_pytest_files(self, files, **kw):
+        return SandboxRun(1, self.stdout, self.stderr, 0.2, None, self.junit)
+
+
+def _run(junit, tmp_path):
+    """經過真正的執行器與歸因，回傳唯一的結果。
+    Runs through the real executor and attribution, and returns the only result."""
+    (result,) = TestSuiteExecutor(sandbox=_Sandbox(junit)).execute_test_suite([_TEST], working_dir=str(tmp_path)).results
+    return result
+
+
+def _leaked(text):
+    """`text` 裡出現的假機密名稱（排序過）。
+    The names of the fake secrets that appear in `text` (sorted)."""
+    return sorted(name for name, secret in SECRETS.items() if secret in text)
+
+
+def _defect_votes(request):
+    """分類者的回答：對請求裡列出的每一支測試都投 defect ／ A classifier's answer: defect on every test listed."""
+    listed = re.findall(r"^\[(\d+)\] ", request.messages[1]["content"], re.MULTILINE)
+    return {"verdicts": [{"index": int(i), "verdict": "defect", "reason": "r"} for i in listed]}
+
+
+def test_a_secret_in_test_output_reaches_no_report_sarif_or_hardening_prompt(scripted, tmp_path):
+    """目標在執行期印出的機密（失敗訊息、traceback、stdout、stderr 與參數化測試名稱裡的資料庫 URL 密碼與 API 金鑰）在結果的每個欄位
+    都已遮蔽，JSON 報告、Markdown 報告、SARIF 與送往每位強化建議分類者的提示裡都找不到它們，只看得到遮蔽的標記。
+    A secret the target prints at run time (a database URL password and an API key in the failure message, the
+    traceback, stdout and stderr, and in a parametrized test's name) is redacted in every field of the result, and none of them is found in the JSON
+    report, the Markdown report, the SARIF or the prompt sent to each hardening classifier; only the redaction marker
+    is."""
+    result = _run(_junit_case(
+        message=f"AssertionError: connect failed for {DB_URL}",
+        details=f"def test_a():\n>       assert connect()\nE       AssertionError: connect failed for {DB_URL}\n"
+                f"E       using key {API_KEY}\n\ntest_vh_000.py:5: AssertionError",
+        stdout=f"DATABASE_URL={DB_URL}\nOPENAI_API_KEY={API_KEY}\n",
+        stderr=f"warning: retrying {DB_URL} with {API_KEY}\n",
+        name=f"test_a[{DB_URL}]",
+    ), tmp_path)
+    # 前提：這是一個資安突破，威脅不在底線上（底線上的不送分類，#231），所以會送去強化建議分類
+    # Premise: it is a Breach and its threat is off the floor (threats on the floor are never classified, #231), so
+    # it is sent to the hardening classification
+    assert result.status == TestStatus.FAILED and result.is_security_exploit_confirmed, result
+    assert not on_the_floor(_THREAT)
+
+    fields = ("failure_reason", "traceback", "stdout", "stderr", "reproduction_poc")
+    # 只列出洩漏的欄位，失敗訊息就點名它們 ／ Only the leaking fields are listed, so the failure message names them
+    leaking_fields = {f: leaked for f in fields if (leaked := _leaked(getattr(result, f) or ""))}
+    assert leaking_fields == {}, f"secrets in result fields: {leaking_fields}"
+
+    summary = VibeHarnessSummary(
+        overall_status="BLOCKED_CRITICAL_RISK", total_whitebox_findings=0, confirmed_whitebox_bugs=0,
+        whitebox_tests_passed=0, whitebox_tests_failed=0, total_threats_modeled=1, critical_threats_count=0,
+        blackbox_tests_passed=0, blackbox_security_breaches=1,
+    )
+    args = (summary, MultiModelDebateResult(consensus_summary="", confirmed_findings=[]),
+            ThreatModelReport(system_description="s", threats=[_THREAT]), [], [result], str(tmp_path))
+    generator = ReportGenerator()
+    transport = scripted({"whitebox_verifier_*": _defect_votes})
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers).classify([result], [_TEST], [_THREAT], [], None)
+    assert transport.requests, "the Breach was not sent to any hardening classifier"
+    channels = {
+        "json": generator.generate_json_report(*args, blackbox_tests=[_TEST]),
+        "markdown": generator.generate_markdown_report(*args, blackbox_tests=[_TEST]),
+        "sarif": generator.generate_sarif_report(*args),
+        "hardening prompt": "\n".join(m["content"] for r in transport.requests for m in r.messages),
+    }
+    # 前提：每個通道都帶著這個結果的失敗訊息 ／ Premise: every channel carries this result's failure message
+    assert {name: "connect failed for" in text for name, text in channels.items()} == {name: True for name in channels}
+    leaking_channels = {name: leaked for name, text in channels.items() if (leaked := _leaked(text))}
+    assert leaking_channels == {}, f"secrets in output channels: {leaking_channels}"
+    # Markdown 把 `<` 跳脫成 `&lt;`，所以比對標記裡 `<` 之後的部分 ／ Markdown escapes `<` as `&lt;`, so the marker is
+    # matched from after its `<`
+    assert {name: "REDACTED:url-credentials>" in text for name, text in channels.items()} == {name: True for name in channels}
+    json.loads(channels["sarif"])  # 遮蔽不會弄壞 SARIF ／ redaction does not break the SARIF
+
+
+def test_a_secret_in_the_output_of_a_run_without_a_report_is_redacted(tmp_path):
+    """沙盒沒有寫出報告時，結果帶著那次執行原始的 stdout 與 stderr，不經過 JUnit 的解析：它們在結果裡同樣已遮蔽。
+    When the sandbox writes no report, the result carries that run's raw stdout and stderr, which never go through the
+    JUnit parsing: they are redacted in the result all the same."""
+    sandbox = _Sandbox(None, stdout=f"DATABASE_URL={DB_URL}\n", stderr=f"retrying with {API_KEY}\n")
+    (result,) = TestSuiteExecutor(sandbox=sandbox).execute_test_suite([_TEST], working_dir=str(tmp_path)).results
+    # 前提：這是「未執行」的結果，輸出確實帶進了結果 ／ Premise: a Not run result that does carry the output
+    assert result.status == TestStatus.ERROR and result.stdout and result.stderr, result
+    leaking_fields = {f: leaked for f in ("stdout", "stderr", "failure_reason")
+                      if (leaked := _leaked(getattr(result, f) or ""))}
+    assert leaking_fields == {}, f"secrets in result fields: {leaking_fields}"
+
+
+_STRAIGHT_CASES = {
+    # 案例 -> (放機密的輸入, 檢查的結果欄位, 界線) ／ case -> (input holding the secret, result field checked, limit)
+    "stdout": ("stdout", "stdout", 500),
+    "stderr": ("stderr", "stderr", 500),
+    "traceback": ("details", "traceback", 2000),
+    # 失敗原因取失敗訊息的第一行，截成 300 字元 ／ The failure reason is the message's first line, cut to 300
+    "failure message": ("message", "failure_reason", 300),
+    # 沙盒沒有寫出報告時，失敗原因帶著 stderr 的前 200 字元 ／ With no report from the sandbox, the failure reason
+    # carries stderr's first 200 characters
+    "sandbox stderr": ("sandbox stderr", "failure_reason", 200),
+}
+
+
+@pytest.mark.parametrize("case", list(_STRAIGHT_CASES))
+def test_a_secret_straddling_the_truncation_limit_leaves_no_recognisable_prefix(case, tmp_path):
+    """機密跨在截斷的界線上（stdout、stderr 留 500 字元，traceback 留 2,000 字元，失敗原因裡的失敗訊息第一行留 300 字元、
+    沙盒的 stderr 留 200 字元）：先遮蔽再截斷，留下的文字裡沒有它的任何可辨識的開頭。先截斷的話，`sk-proj-` 與金鑰的
+    前幾個字元會留下來，遮蔽的樣式也認不出這個殘段。
+    A secret straddling the truncation limit (stdout and stderr keep 500 characters, the traceback 2,000, the failure
+    reason 300 of the message's first line or 200 of the sandbox's stderr): redaction comes before truncation, so no
+    recognisable prefix of it is left. Truncating first would keep `sk-proj-` and the key's first characters, a
+    fragment the redaction patterns no longer match."""
+    source, field, limit = _STRAIGHT_CASES[case]
+    # 金鑰前面要有分隔字元：`openai-key` 的樣式不認緊接在英數字後面的 `sk-`；金鑰後面的 TAIL 證明截斷照舊
+    # The key needs a separator before it: the `openai-key` pattern does not match `sk-` right after an
+    # alphanumeric; the TAIL after the key shows truncation still applies
+    straddling = "x" * (limit - 13) + " " + API_KEY + " TAIL"
+    if source == "sandbox stderr":
+        sandbox = _Sandbox(None, stderr=straddling)
+        (result,) = TestSuiteExecutor(sandbox=sandbox).execute_test_suite([_TEST], working_dir=str(tmp_path)).results
+    else:
+        fields = {"message": "AssertionError: boundary breached", "details": "E       AssertionError: boundary breached\n",
+                  "stdout": "", "stderr": ""}
+        fields[source] = straddling
+        result = _run(_junit_case(**fields), tmp_path)
+    kept = getattr(result, field) or ""
+    assert "TAIL" not in kept, kept[-60:]  # 截斷照舊 ／ truncation still applies
+    assert "sk-proj" not in kept and "Zq7" not in kept, kept[-60:]

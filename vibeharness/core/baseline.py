@@ -123,6 +123,11 @@ def _keys_from_report(payload: Dict[str, Any]) -> Baseline:
             continue
         key = item.get("fingerprint")
         if not isinstance(key, str):
+            # 這裡建的結果不遮蔽機密（attribution._result 會遮蔽）：它只用來算指紋，用完就丟，不會進報告、SARIF 或提示；
+            # 指紋（breach_key、finding_key、probe_key）也不讀任何輸出欄位，遮不遮蔽結果都一樣（GHSA-9h3c-796f-7xmr）。
+            # The results built here are not redacted (attribution._result redacts): they only compute a fingerprint
+            # and are dropped, never reaching a report, the SARIF or a prompt; no fingerprint (breach_key,
+            # finding_key, probe_key) reads an output field, so redacting would change nothing (GHSA-9h3c-796f-7xmr).
             try:
                 result = TestExecutionResult(**item)
             except Exception:
@@ -153,6 +158,7 @@ def _keys_from_report(payload: Dict[str, Any]) -> Baseline:
             continue
         key = item.get("fingerprint")
         if not isinstance(key, str):
+            # 不遮蔽的原因同上方白箱結果 ／ Not redacted, for the reason given at the white-box results above
             try:
                 result = TestExecutionResult(**item)
             except Exception:

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from vibeharness.core.i18n import bi
 from vibeharness.core.models import GeneratedTest, TestExecutionResult, TestStatus
 from vibeharness.core.sandbox import TIMEOUT_EXIT_CODE
-from vibeharness.core.sanitize import clean_model_text
+from vibeharness.core.sanitize import clean_model_text, redact_secrets
 
 # 與執行器同一個紀錄器名稱：log 格式會印出名稱，搬家不能改變輸出
 # The executor's logger name: the log format prints the name, so the move must not change the output
@@ -214,14 +214,18 @@ def parse_junit(junit_xml: Optional[str], language: str = "python", module: Opti
                 case_time = 0.0
         except (TypeError, ValueError):
             case_time = 0.0  # 這份 XML 來自執行不受信任程式碼的容器；絕不能因它崩潰 ／ the XML came from a container running untrusted code; never crash on it
+        # 測試輸出由目標在執行期產生，可能帶著機密：讀進來就遮蔽，之後擷取摘要（截成 300 字元）時才不會切在機密中間
+        # 留下開頭（GHSA-9h3c-796f-7xmr）
+        # Test output comes from the target at run time and can hold secrets: it is redacted as it is read, so a summary
+        # cut later (to 300 characters) never cuts through a secret and keeps its prefix (GHSA-9h3c-796f-7xmr)
         grouped.setdefault(group, []).append({
             "name": tc.get("name"),
             "time": case_time,
             "outcome": outcome,
-            "message": message,
-            "details": details,
-            "stdout": out,
-            "stderr": err,
+            "message": redact_secrets(message) if message else message,
+            "details": redact_secrets(details) if details else details,
+            "stdout": redact_secrets(out),
+            "stderr": redact_secrets(err),
         })
     return grouped
 
@@ -629,17 +633,24 @@ def _result(
     is_exploit: bool = False,
     poc: Optional[str] = None
 ) -> TestExecutionResult:
+    """一支測試的結果。輸出欄位由目標在執行期產生，可能帶著機密：每個欄位在這裡遮蔽一次（JUnit 案例的欄位在
+    `parse_junit` 讀進來時已先遮蔽），之後的報告、SARIF 與強化建議的提示都只拿到遮蔽過的文字；先遮蔽再截斷，跨在界線上
+    的機密才不會留下認不出的開頭（GHSA-9h3c-796f-7xmr）。
+    One test's result. The output fields are produced by the target at run time and can hold secrets: each is redacted
+    here, once (a JUnit case's fields were already redacted as `parse_junit` read them), so the reports, the SARIF and
+    the hardening prompt only ever get redacted text; redaction comes before truncation, so a secret straddling the
+    limit cannot leave a prefix the patterns no longer match (GHSA-9h3c-796f-7xmr)."""
     return TestExecutionResult(
         test_id=test_id,
         test_type=test.test_type,
         status=status,
         duration_seconds=duration,
-        stdout=stdout[:500],
-        stderr=stderr[:500],
-        traceback=traceback[:2000] if traceback else None,
-        failure_reason=failure_reason,
+        stdout=redact_secrets(stdout)[:500],
+        stderr=redact_secrets(stderr)[:500],
+        traceback=redact_secrets(traceback)[:2000] if traceback else None,
+        failure_reason=redact_secrets(failure_reason) if failure_reason else failure_reason,
         is_security_exploit_confirmed=is_exploit,
-        reproduction_poc=poc,
+        reproduction_poc=redact_secrets(poc) if poc else poc,
         source_ref=test.source_ref,
         language=test.language,
     )
@@ -754,7 +765,7 @@ def not_run_for_sandbox(
     return not_run(
         test, test_id,
         f"{bi('沙盒執行沒有產生報告', 'Sandbox run produced no report')}: "
-        f"{stderr.strip()[:200] or f'exit code {exit_code}'}",
+        f"{redact_secrets(stderr.strip())[:200] or f'exit code {exit_code}'}",
         stdout=stdout, stderr=stderr
     )
 

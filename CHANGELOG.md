@@ -9,6 +9,7 @@
 ### 資安
 
 - `requirements.lock` 把 `filelock` 從 4.2.5 升到 4.3.0（`huggingface-hub` 的依賴）：`pip-audit` 回報 4.2.5 有 30 個已知漏洞，4.3.0 全部修正。其他套件版本不變，`docker/sandbox-requirements.txt` 沒有 `filelock`。
+- 執行測試的輸出（失敗訊息、traceback、stdout、stderr 與重現腳本）在讀進 JUnit 案例與建立結果時先遮蔽機密，再截斷：JSON 與 Markdown 報告、SARIF 與強化建議分類的提示都只拿到遮蔽過的文字（`vibeharness/runners/attribution.py` 的 `parse_junit` 與 `_result`；GHSA-9h3c-796f-7xmr）。`tests/test_runtime_output_redaction.py` 以真正的執行器跑一支帶假機密輸出的失敗測試，檢查結果的每個欄位與四個輸出通道，並檢查跨在截斷界線上（含截成 300 字元的失敗原因與沙盒 stderr 的 200 字元）的機密不留下開頭。
 
 ### 修正
 
