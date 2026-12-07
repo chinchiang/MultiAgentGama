@@ -59,7 +59,7 @@ Repo-specific rules, not part of the setup template.
   - `## Acceptance`: checkable conditions, at least how the regression test is red before and green after. For a refactor: how "behaviour unchanged" is proved, normally `python scripts/golden/run.py --against master` reporting 0 differing lines (its limits are in `CONTRIBUTING.md`, under Golden diff).
   - `## Out of scope`, only when the boundary is contested.
 - **A review round** gets one issue, with a checkbox per finding. **Urgent fixes** are no exception; the issue can be three lines.
-- **Linking**: at least one commit message carries `Refs #N` (`/code-review` finds the spec in commit messages), and the PR description says `Closes #N`. `.github/workflows/pr-issue-link.yml` (job `issue-link`) checks both and that #N is an existing issue, not a PR.
+- **Linking**: at least one commit message carries `Refs #N` (`/code-review` finds the spec in commit messages), and the PR description says `Closes #N`. `.github/workflows/pr-issue-link.yml` (job `issue-link`) checks both and that #N is an existing issue, not a PR. **Security fixes** are the exception: a vulnerability gets no public issue, and its fix carries `Refs GHSA-xxxx-xxxx-xxxx` instead (the steps are under **Security fixes** in `CONTRIBUTING.md`).
 
 ## Spec source for `/code-review`
 
