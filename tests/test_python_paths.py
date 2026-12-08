@@ -86,6 +86,31 @@ def test_two_python_paths_entries_naming_one_directory_stop_before_the_audit(tmp
         commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
 
 
+def test_an_entry_on_another_drive_stops_before_the_audit_instead_of_crashing(tmp_path, monkeypatch):
+    """#374：Windows 上 junction 可以指到另一個磁碟，os.path.commonpath 對不同磁碟的路徑拋 ValueError；那是在目標之外，
+    要以 exit 5 結束，不是 traceback。這裡用只對這一項觸發的假 commonpath 模擬，並確認它真的觸發了。
+    #374: on Windows a junction can lead to another drive, and os.path.commonpath raises ValueError for paths on
+    different drives; that is outside the target and must end with exit 5, not a traceback. A fake commonpath that
+    fires for this entry only simulates it, and the test checks it fired."""
+    import vibeharness.core.sandbox as sandbox_module
+
+    target = _target(tmp_path)
+    real_commonpath = os.path.commonpath
+    fired = []
+
+    def other_drive(paths):
+        if any(str(p).endswith(os.sep + "app") for p in paths):
+            fired.append(paths)
+            raise ValueError("Paths don't have the same drive")
+        return real_commonpath(paths)
+
+    monkeypatch.setattr(sandbox_module.os.path, "commonpath", other_drive)
+    commander = _commander(tmp_path, ["app"])
+    with pytest.raises(ConfigError, match="'app' is outside the work directory"):
+        commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
+    assert fired, "the fake commonpath never fired"
+
+
 def test_a_python_paths_symlink_inside_the_target_stops_before_the_audit(tmp_path):
     """#374：副本也略過指向目錄的 symlink，所以就算它指向目標內的目錄，也在稽核開始前以 exit 5 結束。
     #374: the copy leaves out symlinks to directories too, so even one pointing inside the target ends with exit 5

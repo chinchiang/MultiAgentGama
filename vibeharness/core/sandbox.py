@@ -394,6 +394,15 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_p
     return sorted(found)
 
 
+def _inside(root: str, path: str) -> bool:
+    """`path` 是否在 `root` 底下；Windows 上兩者在不同磁碟時 commonpath 拋 ValueError，算在外面。
+    Whether `path` lies under `root`; on Windows commonpath raises ValueError for two drives, which counts as outside."""
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:
+        return False
+
+
 def same_directory(a: str, b: str) -> bool:
     """`a` 與 `b` 是不是同一個目錄：用 samefile 比較，在不分大小寫的檔案系統上 `app` 與 `APP` 也算同一個；讀不到時比較字串。
     Whether `a` and `b` are one directory: compared with samefile, so on a case-insensitive file system `app` and
@@ -434,7 +443,7 @@ def check_python_paths(work_dir: str, python_paths: Sequence[str]) -> None:
         resolved = os.path.realpath(path)
         if resolved == root:
             zh, en = "就是工作目錄本身", "is the work directory itself"
-        elif os.path.commonpath([root, resolved]) != root:
+        elif not _inside(root, resolved):
             zh, en = "在工作目錄之外", "is outside the work directory"
         elif _left_out_of_the_copy(work_dir, entry):
             zh, en = ("不在沙盒的副本裡（路徑上有 SKIPPED_DIRS、以 . 開頭的目錄或 symlink）",
