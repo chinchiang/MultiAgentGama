@@ -693,6 +693,14 @@ class LocalSubprocessSandbox:
             coverage_percent, js_coverage = self._collect_coverage(
                 run_dir, stdout, exec_dir, coverage_target
             ) if collect_coverage else (None, None)
+            import_record = None
+            if support_files:
+                # 記錄同樣是被測程式碼碰得到的檔案：安全讀回，拒絕的原因放進 stderr；先讀記錄，JUnit 報告的原因才會在最前面
+                # The record is reachable by the code under test too: read safely, with a refusal's reason in stderr; the
+                # record is read first so the JUnit report's reason stays at the front
+                import_record, refusal = read_untrusted_file(os.path.join(run_dir, IMPORT_RECORD_NAME), MAX_REPORT_BYTES)
+                if refusal:
+                    stderr = f"{refusal}\n{stderr}" if stderr else refusal
             # 被測程式碼可以把 junit.xml 換成 symlink、FIFO 或巨大的檔案：安全地讀回，拒絕時把原因放在 stderr 最前面
             # （「沙盒沒有產生報告」的原因只顯示 stderr 的開頭）
             # The code under test can swap junit.xml for a symlink, a FIFO or a huge file: it is read back safely, and a
@@ -703,10 +711,6 @@ class LocalSubprocessSandbox:
                 stderr = f"{refusal}\n{stderr}" if stderr else refusal
             if junit_xml is not None and copy_root is not None:
                 junit_xml = map_copy_paths_back(junit_xml, copy_root, _copy_name(base_dir), base_dir)
-            import_record = None
-            if support_files:
-                # 記錄同樣是被測程式碼碰得到的檔案：安全讀回 ／ the record is reachable by the code under test too: read safely
-                import_record, _ = read_untrusted_file(os.path.join(run_dir, IMPORT_RECORD_NAME), MAX_REPORT_BYTES)
             return SandboxRun(returncode, stdout, stderr, duration, coverage_percent, junit_xml, js_coverage,
                               import_record)
         except Exception as e:

@@ -168,6 +168,11 @@ def test_a_record_over_the_size_cap_counts_every_module_as_unchecked(tmp_path, m
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
         _two_modules(), working_dir=str(tmp_path))
     assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (2, [])
+    # 拒絕的原因和 JUnit 報告的一樣併進 stderr，這裡經由 ERROR 的原因看得到（JUnit 報告也超過了這個上限）
+    # The refusal's reason goes into stderr as the JUnit report's does, seen here through the ERROR reason (the JUnit
+    # report exceeds this cap too)
+    assert all(sandbox_module.IMPORT_RECORD_NAME in (r.failure_reason or "") for r in suite.results), [
+        r.failure_reason for r in suite.results]
 
 
 def test_a_complete_record_leaves_no_module_unchecked(tmp_path):
