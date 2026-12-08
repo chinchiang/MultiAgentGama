@@ -1,16 +1,19 @@
 """同一批次裡測試之間的 sys.path 汙染（#375）：harness 寫進執行目錄的 conftest 原始碼，以及讀回它的記錄。
 
-一個步驟是一個產生的測試模組的收集（它的 import），或它的一個測試的 setup／call／teardown。步驟 M 加上、不在基準集合裡的
-路徑，若是較晚的另一個步驟 N 載入的模組的 import 根（`__file__` 扣掉點分名稱的路徑），就記一筆：N 只靠 M 才 import
-得到，換個順序結果就可能不同。conftest 只 import `os`、`sys` 與 `pytest`：載入 conftest 時它們都已經載入，目標裡同名的
+一個步驟是一個產生的測試模組的收集（它的 import），或它的一個測試的 setup／call／teardown；步驟以模組名稱命名，所以同一個
+模組的 import 與它的測試算同一個步驟（模組裡的順序由它自己的程式碼決定，換批次順序或拆開重跑都不變）。步驟 M 加上、不在
+基準集合裡的路徑，若是較晚、屬於另一個模組的步驟 N 載入的模組的 import 根（`__file__` 扣掉點分名稱的路徑），而 N 自己沒有
+再加一次那條路徑，就記一筆：N 只靠 M 才 import 得到，換個順序結果就可能不同。M 載入套件、N 才載入它的子模組時也算。conftest 只 import `os`、`sys` 與 `pytest`：載入 conftest 時它們都已經載入，目標裡同名的
 模組取代不了它們。
 sys.path leaks between the tests of one batch (#375): the source of the conftest the harness writes into the run
 directory, and reading its record back.
 
-A step is the collection of one generated test module (its import), or one of its tests' setup / call / teardown. An
-entry that step M added and that is not in the baseline, when it is the import root (the `__file__` minus the path of
-the dotted name) of a module a later, different step N loads, is recorded: N imports only through M, so another order
-could change its result. The conftest imports only `os`, `sys` and `pytest`: all three are loaded by the time the
+A step is the collection of one generated test module (its import), or one of its tests' setup / call / teardown;
+steps are named by module, so a module's import and its tests count as one step (the order inside a module comes from
+its own code and stays the same whatever the batch order or a split rerun). An entry that step M added and that is not
+in the baseline, when it is the import root (the `__file__` minus the path of the dotted name) of a module a later step
+N of another module loads, and N did not add that entry again itself, is recorded: N imports only through M, so another
+order could change its result. M loading a package and N only its submodule counts too. The conftest imports only `os`, `sys` and `pytest`: all three are loaded by the time the
 conftest is, so a same-named module in the target cannot replace them."""
 import ast
 import os
