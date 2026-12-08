@@ -140,8 +140,8 @@ class TestSuiteExecutor:
         self._js_runner_problem = None
         self._logged_test_dirs = set()
 
-    def _log_test_dirs(self, working_dir: str) -> None:
-        for d in prepend_test_dirs(working_dir):
+    def _log_test_dirs(self, test_dirs: List[str]) -> None:
+        for d in test_dirs:
             if d not in self._logged_test_dirs:
                 self._logged_test_dirs.add(d)
                 logger.info(bi(f"目標的測試目錄放上 sys.path，可用裸名稱匯入（pytest 的 prepend 模式）：{d}",
@@ -217,7 +217,7 @@ class TestSuiteExecutor:
         per-test rerun after a timeout (a mutant with an endless loop would make that rerun very slow). Returns
         "killed" (a test failed, or the batch timed out), "survived" (all passed) or "invalid" (no report, an
         unparsable report, or the mutant broke import/load so nothing can be concluded)."""
-        header = self._python_header(working_dir)
+        header = self._python_header(working_dir, prepend_test_dirs(working_dir))
         files: Dict[str, str] = {}
         for idx, t in enumerate(tests):
             preamble, body = split_future_imports(t.code)
@@ -233,7 +233,10 @@ class TestSuiteExecutor:
         return mutant_outcome(parse_junit(run.junit_xml, "python"))
 
     @staticmethod
-    def _python_header(working_dir: str) -> str:
+    def _python_header(working_dir: str, test_dirs: List[str]) -> str:
+        """`test_dirs` 是 prepend_test_dirs(working_dir) 的結果，由呼叫端算一次，記錄與 header 共用（#373）。
+        `test_dirs` is prepend_test_dirs(working_dir), computed once by the caller and shared by the log and the header
+        (#373)."""
         abs_target = os.path.abspath(working_dir)
         parent_dir = os.path.dirname(abs_target)
         return "\n".join([
@@ -254,7 +257,7 @@ class TestSuiteExecutor:
             # 目標的測試目錄排在目標與父目錄之後（#373）：目標根目錄裡同名的模組仍然優先
             # The target's test directories go after the target and its parent (#373): a same-named module in the
             # target root still wins
-            *(f"sys.path.insert(2, {d!r})" for d in reversed(prepend_test_dirs(abs_target))),
+            *(f"sys.path.insert(2, {d!r})" for d in reversed(test_dirs)),
             "# --- VibeHarness Auto-Generated Test ---",
         ])
 
@@ -287,7 +290,9 @@ class TestSuiteExecutor:
         stay unique across groups) and fills `results` for those indices. Returns (line coverage, why JS/TS coverage
         was collected but could not be computed)."""
         is_js = language != "python"
-        header = self._js_header(working_dir) if is_js else self._python_header(working_dir)
+        # 每批只走訪目標一次，結果給 header 也給記錄 ／ The target is walked once per batch, for the header and the log
+        test_dirs = [] if is_js else prepend_test_dirs(working_dir)
+        header = self._js_header(working_dir) if is_js else self._python_header(working_dir, test_dirs)
         ext = ".mjs" if is_js else ".py"
         comment = "//" if is_js else "#"
         files: Dict[str, str] = {}
@@ -315,7 +320,7 @@ class TestSuiteExecutor:
         if not files:
             return None, None
         if not is_js:
-            self._log_test_dirs(working_dir)
+            self._log_test_dirs(test_dirs)
         logger.info(bi(f"在沙盒中執行 {len(files)} 個 {language} 測試模組（coverage={collect_coverage}）...",
                        f"Executing {len(files)} {language} test module(s) in sandbox (coverage={collect_coverage})..."))
         if is_js:
