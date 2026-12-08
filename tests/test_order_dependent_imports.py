@@ -42,7 +42,7 @@ def test_an_import_through_an_entry_an_earlier_module_added_is_recorded(tmp_path
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
     assert suite.order_dependent_imports == [
-        OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib")),
+        OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"), added_during="import"),
     ]
 
 
@@ -59,7 +59,7 @@ def test_a_package_imported_through_an_entry_another_module_added_is_recorded(tm
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
     assert suite.order_dependent_imports == [
-        OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib")),
+        OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"), added_during="import"),
     ]
 
 
@@ -88,7 +88,7 @@ def test_an_entry_a_test_adds_at_run_time_is_recorded_for_a_later_test(tmp_path)
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
     assert suite.order_dependent_imports == [
-        OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib")),
+        OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"), added_during="test"),
     ]
 
 
@@ -125,6 +125,8 @@ def _two_modules():
     ("not a python literal (", 2),
     ("{'steps': 1, 'records': []}", 2),
     ("{'steps': ['test_vh_000'], 'records': [('x', 'y')]}", 2),
+    # 階段只能是 import 或 test ／ the phase can only be import or test
+    ("{'steps': ['test_vh_000', 'test_vh_001'], 'records': [('test_vh_001', 'test_vh_000', 'lib', 'later')]}", 2),
     # 被測程式碼可以寫出這種記錄：literal_eval 對不可雜湊的鍵拋 TypeError，不能讓整次稽核中止
     # The code under test can write such a record: literal_eval raises TypeError for an unhashable key, which must not
     # stop the audit
@@ -217,7 +219,7 @@ def test_a_target_module_named_like_a_serializer_does_not_change_the_record(tmp_
         _two_modules(), working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
     assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (
-        0, [OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"))])
+        0, [OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"), added_during="import")])
 
 
 def _two_findings_responder():
@@ -357,7 +359,7 @@ def test_a_recorded_entry_is_redacted_then_cut(tmp_path, monkeypatch, entry):
     def with_record(files, **kwargs):
         run = real(files, **kwargs)
         replaced.append(True)
-        record = {"steps": ["test_vh_000", "test_vh_001"], "records": [("test_vh_001", "test_vh_000", entry)]}
+        record = {"steps": ["test_vh_000", "test_vh_001"], "records": [("test_vh_001", "test_vh_000", entry, "import")]}
         return dataclasses.replace(run, import_record=repr(record))
 
     monkeypatch.setattr(executor.sandbox, "execute_pytest_files", with_record)

@@ -375,11 +375,15 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
         first_by_test: Dict[str, OrderDependentImport] = {}
         for leak in ex.order_dependent_imports:
             first_by_test.setdefault(leak.test_id, leak)
-        listed = [f"{x.test_id} (via {x.entry}, added by {x.added_by})" for x in list(first_by_test.values())[:5]]
-        shown = ", ".join(listed) + (" …" if len(first_by_test) > 5 else "")
+        first = list(first_by_test.values())[:5]
+        more = " …" if len(first_by_test) > 5 else ""
+        shown_zh = "、".join(f"{x.test_id}（經由 {x.entry}，由 {x.added_by} 在"
+                            f"{'測試中' if x.added_during == 'test' else '匯入時'}加上）" for x in first) + more
+        shown = ", ".join(f"{x.test_id} (via {x.entry}, added by {x.added_by} "
+                          f"{'in a test' if x.added_during == 'test' else 'at import'})" for x in first) + more
         gap(GapCode.ORDER_DEPENDENT_IMPORTS, bi(
             f"{len(first_by_test)} 個產生的測試只靠同批次另一個測試加上的 sys.path 路徑才匯入得到模組，"
-            f"結果取決於批次的順序：{shown}",
+            f"結果取決於批次的順序：{shown_zh}",
             f"{len(first_by_test)} generated test(s) imported a module only through a sys.path entry another test of "
             f"the batch added, so their results depend on the batch order: {shown}"
         ))

@@ -346,7 +346,7 @@ def test_container_records_an_import_through_an_entry_another_module_added(tmp_p
     ], working_dir=str(target))
     assert [r.status for r in suite.results] == [TestStatus.PASSED, TestStatus.PASSED], [
         r.failure_reason for r in suite.results]
-    assert suite.order_dependent_imports == [OrderDependentImport(test_id="B", added_by="A", entry=str(target / "lib"))]
+    assert suite.order_dependent_imports == [OrderDependentImport(test_id="B", added_by="A", entry=str(target / "lib"), added_during="import")]
 
 
 @docker_only

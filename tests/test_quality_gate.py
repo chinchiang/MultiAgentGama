@@ -156,8 +156,8 @@ _capped = getattr(_models, "CappedHits", lambda *fields: fields)
 _order_import_model = getattr(_models, "OrderDependentImport", None)
 
 
-def _order_import(test_id, added_by, entry):
-    return _order_import_model(test_id=test_id, added_by=added_by, entry=entry)
+def _order_import(test_id, added_by, entry, added_during="import"):
+    return _order_import_model(test_id=test_id, added_by=added_by, entry=entry, added_during=added_during)
 
 GAP_CASES = {
     GapCode.BUDGET_EXHAUSTED: lambda e: replace(e, call_log=[_call("simulated", BUDGET_EXHAUSTED_REASON)]),
@@ -273,7 +273,10 @@ def test_order_dependent_import_gaps_name_the_tests_the_adding_test_and_the_entr
     gaps = {g.code: g.message for g in evaluate(evidence).gaps}
     leak = gaps[GapCode.ORDER_DEPENDENT_IMPORTS]
     assert "6 generated test(s) imported a module only through a sys.path entry another test of the batch added" in leak
-    assert "WB-T-01 (via /srv/app/lib, added by WB-T-00)" in leak and "WB-T-05" in leak, leak
+    assert "WB-T-01 (via /srv/app/lib, added by WB-T-00 at import)" in leak and "WB-T-05" in leak, leak
+    in_test = _with(clean(), "execution", order_dependent_imports=[_order_import("WB-T-01", "WB-T-00", "/l", "test")])
+    assert "added by WB-T-00 in a test" in next(g.message for g in evaluate(in_test).gaps
+                                                 if g.code is GapCode.ORDER_DEPENDENT_IMPORTS)
     assert "WB-T-06" not in leak and "/srv/app/more" not in leak and leak.endswith(" …"), leak
     assert "3 Python test module(s)" in gaps[GapCode.IMPORT_ORDER_UNCHECKED], gaps[GapCode.IMPORT_ORDER_UNCHECKED]
 

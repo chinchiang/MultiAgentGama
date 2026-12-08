@@ -76,20 +76,20 @@ def _path_counts():
     return counts
 
 
-def _after(step, path_before, modules_before):
+def _after(step, phase, path_before, modules_before):
     _STEPS.append(step)
     # 次數增加就是這個步驟加的，即使別的步驟先加過 ／ a count that grew means this step added it, even if another did first
     added_here = {{e for e, n in _path_counts().items() if n > path_before.get(e, 0) and e not in _BASE}}
     for entry in added_here:
-        _ADDED.setdefault(entry, step)
+        _ADDED.setdefault(entry, (step, phase))
     for name in set(sys.modules) - modules_before:
         path = getattr(sys.modules.get(name), "__file__", None)
         if not isinstance(path, str):
             continue
         root = _import_root(name, path)
-        added_by = _ADDED.get(root)
-        if added_by is not None and added_by != step and root not in added_here and root not in _BASE:
-            _RECORDS.add((step, added_by, _shown(root)))
+        added = _ADDED.get(root)
+        if added is not None and added[0] != step and root not in added_here and root not in _BASE:
+            _RECORDS.add((step, added[0], _shown(root), added[1]))
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -101,7 +101,7 @@ def pytest_make_collect_report(collector):
     path_before = _path_counts()
     modules_before = set(sys.modules)
     yield
-    _after(_module_name(path), path_before, modules_before)
+    _after(_module_name(path), "import", path_before, modules_before)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -109,7 +109,7 @@ def pytest_runtest_protocol(item, nextitem):
     path_before = _path_counts()
     modules_before = set(sys.modules)
     yield
-    _after(_module_name(item.path), path_before, modules_before)
+    _after(_module_name(item.path), "test", path_before, modules_before)
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -127,11 +127,12 @@ def conftest_source(target_dir: str, baseline_dirs: Sequence[str]) -> str:
                             baseline=[os.path.abspath(d) for d in baseline_dirs])
 
 
-def parse_record(text: Optional[str]) -> Optional[Tuple[List[str], List[Tuple[str, str, str]]]]:
-    """(步驟, (步驟, 加上路徑的步驟, 路徑) 的清單)；沒有記錄、解析不了或形狀不對時是 None。路徑在目標內時是以 `/` 分隔的
-    相對路徑，否則是絕對路徑。
-    (steps, a list of (step, adding step, entry)); None when there is no record or it cannot be parsed or has the
-    wrong shape. An entry inside the target is a `/`-separated relative path, otherwise absolute."""
+def parse_record(text: Optional[str]) -> Optional[Tuple[List[str], List[Tuple[str, str, str, str]]]]:
+    """(步驟, (步驟, 加上路徑的步驟, 路徑, 階段) 的清單)；沒有記錄、解析不了或形狀不對時是 None。路徑在目標內時是以 `/`
+    分隔的相對路徑，否則是絕對路徑；階段是 "import" 或 "test"。
+    (steps, a list of (step, adding step, entry, phase)); None when there is no record or it cannot be parsed or has
+    the wrong shape. An entry inside the target is a `/`-separated relative path, otherwise absolute; the phase is
+    "import" or "test"."""
     if text is None:
         return None
     try:
@@ -147,7 +148,8 @@ def parse_record(text: Optional[str]) -> Optional[Tuple[List[str], List[Tuple[st
     if not isinstance(steps, list) or not all(isinstance(s, str) for s in steps):
         return None
     if not isinstance(records, list) or not all(
-            isinstance(r, tuple) and len(r) == 3 and all(isinstance(x, str) for x in r) for r in records):
+            isinstance(r, tuple) and len(r) == 4 and all(isinstance(x, str) for x in r) and r[3] in ("import", "test")
+            for r in records):
         return None
     return steps, records
 

@@ -409,8 +409,9 @@ class TestSuiteExecutor:
                     import_order.imports.extend(
                         OrderDependentImport(test_id=unique_ids[module_to_idx[step]],
                                              added_by=unique_ids[module_to_idx[added_by]],
-                                             entry=shown_entry(working_dir, entry))
-                        for step, added_by, entry in (record[1] if record is not None else [])
+                                             entry=shown_entry(working_dir, entry),
+                                             added_during="test" if phase == "test" else "import")
+                        for step, added_by, entry, phase in (record[1] if record is not None else [])
                         if step in module_to_idx and added_by in module_to_idx
                     )
                 batch_timeout = sandbox.timeout_seconds if run.exit_code == TIMEOUT_EXIT_CODE else None
