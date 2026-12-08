@@ -259,6 +259,7 @@ MultiAgentGama/
 │   ├── runners/
 │   │   ├── __init__.py
 │   │   ├── attribution.py           # Result attribution: JUnit report → each test's status, Breach and reproduction PoC (no sandbox, no I/O beyond logging)
+│   │   ├── import_order.py          # The harness conftest recording sys.path leaks between the tests of one batch, and reading its record back (#375)
 │   │   └── test_executor.py         # Sandboxed test executor (pytest; JS/TS via node:test; shared by white-box and black-box); one SuiteResult per suite
 │   ├── reports/
 │   │   ├── __init__.py
@@ -329,6 +330,7 @@ MultiAgentGama/
 │   ├── test_model_output.py            # Parsing and shape checking through model_output: wrappings, type specs, the list rule, any_of, Simulated output fits
 │   ├── test_model_output_robustness.py # Graceful degradation on malformed model output, shape errors re-asked then invalid, probe-fallback disclosure
 │   ├── test_node_runtime.py            # Choosing the Node runtime: build_node_sandbox, probing the version inside docker, the harness's factory, SuiteResult.node_runtime
+│   ├── test_order_dependent_imports.py # An import that resolves only through a sys.path entry another test of the batch added is recorded, then an Evidence gap (#375)
 │   ├── test_p0_regressions.py          # Executor correctness, self-repair and result-provenance honesty regressions
 │   ├── test_parallel_and_budgets.py    # Parallel test generation, model-call budget, file / worker caps
 │   ├── test_pr_issue_link.py           # Which PRs need an issue, closing keywords, commit Refs, the workflow's read-only permissions

@@ -2,14 +2,15 @@ import math
 import os
 import time
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, List, Sequence, Set, Tuple, Optional, Dict
-from vibeharness.core.models import GeneratedTest, TestExecutionResult, unique_test_ids
+from vibeharness.core.models import GeneratedTest, OrderDependentImport, TestExecutionResult, unique_test_ids
 from vibeharness.core.sandbox import (
     REASON_JS_COVERAGE_UNSUPPORTED as REASON_JS_COVERAGE_UNSUPPORTED, NodeRuntime, Sandbox, SandboxUnavailableError,
     TIMEOUT_EXIT_CODE, python_path_dirs, same_directory,
 )
 from vibeharness.core.codecheck import prepare_test_code, split_future_imports
+from vibeharness.runners.import_order import CONFTEST_NAME, conftest_source, host_entry, parse_record
 from vibeharness.core.settings import SKIPPED_DIRS
 # 使用者可見的原因字串與工具匯入 ／ user-visible reason strings and helper imports
 from vibeharness.core.jscoverage import JsLineCoverage
@@ -62,13 +63,15 @@ class SuiteResult:
     `js_coverage_pct` are only set with collect_coverage (each covers its own language only), and
     `js_coverage_problem` says why JS/TS coverage was collected but could not be computed; `js_runner_problem` is only
     set when the suite holds JS/TS tests and no JS runner is available; `node_runtime` is the Node runtime resolved when
-    the suite holds JS/TS tests (None when the factory raised or none is configured)."""
+    the suite holds JS/TS tests (None when the factory raised or none is configured). `order_dependent_imports` lists
+    the Python tests whose import resolved only through a sys.path entry another test of the batch added (#375)."""
     results: List[TestExecutionResult]
     python_coverage_pct: Optional[float] = None
     js_coverage_pct: Optional[float] = None
     js_coverage_problem: Optional[str] = None
     js_runner_problem: Optional[str] = None
     node_runtime: Optional[NodeRuntime] = None
+    order_dependent_imports: List[OrderDependentImport] = field(default_factory=list)
 
 
 def _collected_by_pytest(name: str) -> bool:
@@ -195,8 +198,9 @@ class TestSuiteExecutor:
         py_idx = [i for i, t in enumerate(tests) if t.language == "python"]
         js_idx = [i for i, t in enumerate(tests) if t.language != "python"]
 
+        order_imports: List[OrderDependentImport] = []
         coverage_pct, _ = self._run_group(tests, py_idx, unique_ids, results, working_dir, collect_coverage,
-                                          "python", self.sandbox) if py_idx else (None, None)
+                                          "python", self.sandbox, order_imports) if py_idx else (None, None)
         js_coverage_pct: Optional[float] = None
         js_coverage_problem: Optional[str] = None
         if js_idx:
@@ -219,6 +223,7 @@ class TestSuiteExecutor:
             js_coverage_pct=js_coverage_pct, js_coverage_problem=js_coverage_problem,
             js_runner_problem=self._js_runner_problem if js_idx else None,
             node_runtime=self._node_runtime if js_idx else None,
+            order_dependent_imports=order_imports,
         )
 
     def run_mutant_batch(self, tests: List[GeneratedTest], working_dir: str, timeout_seconds: int) -> str:
@@ -303,6 +308,7 @@ class TestSuiteExecutor:
         collect_coverage: bool,
         language: str,
         sandbox: Sandbox,
+        order_imports: Optional[List[OrderDependentImport]] = None,
     ) -> Tuple[Optional[float], Optional[str]]:
         """把某一語言的測試當作一個沙盒批次執行（模組名稱使用全域索引，所以 id
         在各群組間保持唯一），並為這些索引填入 `results`。回傳 (行涵蓋率, 收集了卻算不出 JS/TS 涵蓋率的原因)。
@@ -359,12 +365,25 @@ class TestSuiteExecutor:
                                    f"JS/TS line coverage {coverage_pct:.1f}% ({len(js_coverage.files)} loaded target "
                                    f"file(s), {js_coverage.covered_lines}/{js_coverage.instrumented_lines} lines)"))
         else:
+            # harness 的 conftest 記錄測試之間的 sys.path 汙染（#375）；基準是 header 會插入的路徑
+            # The harness conftest records sys.path leaks between tests (#375); the baseline is what the header inserts
+            abs_target = os.path.abspath(working_dir)
+            conftest = conftest_source(abs_target, [abs_target, os.path.dirname(abs_target), *listed, *test_dirs])
             run = sandbox.execute_pytest_files(
                 files,
                 working_dir=working_dir,
                 collect_coverage=collect_coverage,
-                coverage_target=working_dir
+                coverage_target=working_dir,
+                support_files={CONFTEST_NAME: conftest},
             )
+            record = parse_record(run.import_record)
+            if record is not None and order_imports is not None:
+                order_imports.extend(
+                    OrderDependentImport(test_id=unique_ids[module_to_idx[step]],
+                                         added_by=unique_ids[module_to_idx[added_by]],
+                                         entry=host_entry(working_dir, entry))
+                    for step, added_by, entry in record[1] if step in module_to_idx and added_by in module_to_idx
+                )
             coverage_pct = run.coverage_pct
             if run.exit_code == TIMEOUT_EXIT_CODE and len(files) > 1:
                 # 一個卡住的測試不能讓整個批次作廢：用各自的預算重跑每個模組

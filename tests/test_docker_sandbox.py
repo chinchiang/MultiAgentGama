@@ -325,6 +325,31 @@ def test_container_imports_through_a_listed_python_path(tmp_path, python_paths, 
 
 
 @docker_only
+def test_container_records_an_import_through_an_entry_another_module_added(tmp_path):
+    """#375：容器裡也一樣，模組 B 只靠模組 A（匯入 scripts.adder）加上的 lib/ 才 import 得到 helper，記成一筆；
+    路徑換回主機上的路徑。
+    #375: the same holds in the container: module B imports helper only through the lib/ module A added (by importing
+    scripts.adder), which is recorded, with the entry mapped back to the host path."""
+    from vibeharness.core.models import OrderDependentImport
+
+    target = tmp_path / "proj"
+    (target / "scripts").mkdir(parents=True)
+    (target / "scripts" / "adder.py").write_text(
+        "import os, sys\n"
+        "sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'lib'))\n",
+        encoding="utf-8")
+    (target / "lib").mkdir()
+    (target / "lib" / "helper.py").write_text("X = 1\n", encoding="utf-8")
+    suite = TestSuiteExecutor(DockerSandbox(timeout_seconds=120)).execute_test_suite([
+        _test("A", "import scripts.adder\n\ndef test_a():\n    assert True\n"),
+        _test("B", "import helper\n\ndef test_b():\n    assert helper.X == 1\n"),
+    ], working_dir=str(target))
+    assert [r.status for r in suite.results] == [TestStatus.PASSED, TestStatus.PASSED], [
+        r.failure_reason for r in suite.results]
+    assert suite.order_dependent_imports == [OrderDependentImport(test_id="B", added_by="A", entry=str(target / "lib"))]
+
+
+@docker_only
 def test_container_is_killed_on_timeout(tmp_path, monkeypatch):
     """逾時後這次執行自己的容器不能殘留。只看自己的容器名稱：主機上其他 harness 容器（同時跑的另一份 pytest、真的執行）
     與這個測試無關（#116）。

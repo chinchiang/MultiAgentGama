@@ -1,0 +1,145 @@
+"""同一批次裡測試之間的 sys.path 汙染（#375）：harness 寫進執行目錄的 conftest 原始碼，以及讀回它的記錄。
+
+一個步驟是一個產生的測試模組的收集（它的 import），或它的一個測試的 setup／call／teardown。步驟 M 加上、不在基準集合裡的
+路徑，若是較晚的另一個步驟 N 載入的模組的 import 根（`__file__` 扣掉點分名稱的路徑），就記一筆：N 只靠 M 才 import
+得到，換個順序結果就可能不同。conftest 只 import `os`、`sys` 與 `pytest`：載入 conftest 時它們都已經載入，目標裡同名的
+模組取代不了它們。
+sys.path leaks between the tests of one batch (#375): the source of the conftest the harness writes into the run
+directory, and reading its record back.
+
+A step is the collection of one generated test module (its import), or one of its tests' setup / call / teardown. An
+entry that step M added and that is not in the baseline, when it is the import root (the `__file__` minus the path of
+the dotted name) of a module a later, different step N loads, is recorded: N imports only through M, so another order
+could change its result. The conftest imports only `os`, `sys` and `pytest`: all three are loaded by the time the
+conftest is, so a same-named module in the target cannot replace them."""
+import ast
+import os
+from typing import List, Optional, Sequence, Tuple
+
+from vibeharness.core.sandbox import IMPORT_RECORD_NAME
+
+# 執行目錄裡 harness 的 conftest 檔名 ／ The name of the harness conftest in the run directory
+CONFTEST_NAME = "conftest.py"
+
+_CONFTEST = '''# --- VibeHarness import-order recorder (#375) ---
+import os
+import sys
+
+import pytest
+
+_TARGET = {target!r}
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_RECORD = os.path.join(_HERE, {record!r})
+
+
+def _norm(path):
+    return os.path.normcase(os.path.abspath(path)) if path else path
+
+
+_BASE = {{_norm(p) for p in sys.path}} | {{_norm(p) for p in {baseline!r}}} | {{_norm(_HERE)}}
+_ADDED = {{}}
+_STEPS = []
+_RECORDS = set()
+
+
+def _import_root(name, path):
+    root = os.path.dirname(os.path.abspath(path))
+    depth = name.count(".") + (1 if os.path.basename(path).startswith("__init__.") else 0)
+    for _ in range(depth):
+        root = os.path.dirname(root)
+    return _norm(root)
+
+
+def _shown(entry):
+    target = _norm(_TARGET)
+    try:
+        inside = os.path.commonpath([target, entry]) == target
+    except ValueError:
+        inside = False
+    return os.path.relpath(entry, target).replace(os.sep, "/") if inside else entry
+
+
+def _module_name(path):
+    return os.path.splitext(os.path.basename(str(path)))[0]
+
+
+def _after(step, path_before, modules_before):
+    _STEPS.append(step)
+    for entry in sys.path:
+        entry = _norm(entry)
+        if entry and entry not in path_before and entry not in _BASE:
+            _ADDED.setdefault(entry, step)
+    for name in set(sys.modules) - modules_before:
+        path = getattr(sys.modules.get(name), "__file__", None)
+        if not isinstance(path, str):
+            continue
+        root = _import_root(name, path)
+        added_by = _ADDED.get(root)
+        if added_by is not None and added_by != step and root not in _BASE:
+            _RECORDS.add((step, added_by, _shown(root)))
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    path = getattr(collector, "path", None)
+    if not isinstance(collector, pytest.Module) or not _module_name(path).startswith("test_vh_"):
+        yield
+        return
+    path_before = {{_norm(p) for p in sys.path}}
+    modules_before = set(sys.modules)
+    yield
+    _after(_module_name(path), path_before, modules_before)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    path_before = {{_norm(p) for p in sys.path}}
+    modules_before = set(sys.modules)
+    yield
+    _after(_module_name(item.path), path_before, modules_before)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    with open(_RECORD, "w", encoding="utf-8") as f:
+        f.write(repr({{"steps": _STEPS, "records": sorted(_RECORDS)}}))
+'''
+
+
+def conftest_source(target_dir: str, baseline_dirs: Sequence[str]) -> str:
+    """harness 的 conftest 原始碼。`target_dir` 與 `baseline_dirs`（header 會插入的路徑）是主機路徑，寫成 literal，
+    沙盒寫入時會和測試程式碼一樣改寫成副本或容器裡的路徑。
+    The harness conftest's source. `target_dir` and `baseline_dirs` (the entries the header inserts) are host paths
+    written as literals, which the sandbox rewrites to the copy's or the container's paths as it does the test code."""
+    return _CONFTEST.format(target=os.path.abspath(target_dir), record=IMPORT_RECORD_NAME,
+                            baseline=[os.path.abspath(d) for d in baseline_dirs])
+
+
+def parse_record(text: Optional[str]) -> Optional[Tuple[List[str], List[Tuple[str, str, str]]]]:
+    """(步驟, (步驟, 加上路徑的步驟, 路徑) 的清單)；沒有記錄、解析不了或形狀不對時是 None。路徑在目標內時是以 `/` 分隔的
+    相對路徑，否則是絕對路徑。
+    (steps, a list of (step, adding step, entry)); None when there is no record or it cannot be parsed or has the
+    wrong shape. An entry inside the target is a `/`-separated relative path, otherwise absolute."""
+    if text is None:
+        return None
+    try:
+        data = ast.literal_eval(text)
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    steps, records = data.get("steps"), data.get("records")
+    if not isinstance(steps, list) or not all(isinstance(s, str) for s in steps):
+        return None
+    if not isinstance(records, list) or not all(
+            isinstance(r, tuple) and len(r) == 3 and all(isinstance(x, str) for x in r) for r in records):
+        return None
+    return steps, records
+
+
+def host_entry(working_dir: str, entry: str) -> str:
+    """記錄裡的路徑換回主機路徑：相對路徑接在 `working_dir` 底下。
+    An entry from the record as a host path: a relative one goes under `working_dir`."""
+    if os.path.isabs(entry):
+        return entry
+    return os.path.normpath(os.path.join(os.path.abspath(working_dir), entry))
+
