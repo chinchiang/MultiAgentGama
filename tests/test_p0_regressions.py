@@ -99,6 +99,24 @@ def test_a_listed_python_path_lets_a_generated_test_import_through_it(tmp_path, 
         assert "No module named 'backend'" in results[0].failure_reason
 
 
+def test_the_python_paths_are_logged_once_per_run_and_again_after_a_reset(tmp_path, caplog):
+    """#374：python_paths 每次執行在 INFO 記一行；同一次執行再跑一批不再記，reset_run_state 之後的下一次執行再記。
+    #374: the python_paths are logged in one INFO line per run; another batch in the same run does not log them again,
+    and the next run after reset_run_state does."""
+    (tmp_path / "app").mkdir()
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60), python_paths=("app",))
+    suite = [_test("A", "def test_a():\n    assert True", test_type="whitebox_unit")]
+    with caplog.at_level("INFO", logger="VibeHarness.TestExecutor"):
+        executor.execute_test_suite(suite, working_dir=str(tmp_path))
+        executor.execute_test_suite(suite, working_dir=str(tmp_path))
+        once = [r.getMessage() for r in caplog.records if "global.python_paths on sys.path" in r.getMessage()]
+        executor.reset_run_state()
+        executor.execute_test_suite(suite, working_dir=str(tmp_path))
+    lines = [r.getMessage() for r in caplog.records if "global.python_paths on sys.path" in r.getMessage()]
+    assert (len(once), len(lines)) == (1, 2), lines
+    assert str(tmp_path / "app") in lines[0]
+
+
 def test_a_mutant_batch_also_imports_through_the_listed_python_paths(tmp_path):
     """#374：突變批次的 header 也放上 python_paths（對應到它跑的那份目錄），通過的測試照樣 import 得到 backend.db，
     沒有變異的目標結果是 survived；少了這些路徑，import 壞掉就成了 invalid。
