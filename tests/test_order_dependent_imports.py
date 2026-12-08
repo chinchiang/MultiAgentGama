@@ -259,3 +259,27 @@ def test_a_run_whose_tests_depend_on_batch_order_is_an_evidence_gap(clean_live_r
     reason = assert_only_gap(summary, "only through a sys.path entry another test of the batch added")
     assert reason.startswith("1 generated test(s)") or "1 個產生的測試" in reason, reason
     assert f"(via {clean_live_run.target / 'lib'}, added by WB-" in reason, reason
+
+
+def test_a_run_with_an_unreadable_import_record_is_an_evidence_gap(clean_live_run, monkeypatch):
+    """#375：整個 pipeline 跑完：白箱批次的兩個模組讀不到 import 記錄（用只對這次觸發的假 parse_record 模擬，並確認它
+    觸發了），判定是 INCONCLUSIVE，唯一的缺口是 import_order_unchecked。
+    #375: the whole pipeline: the white-box batch's two modules have no readable import record (simulated by a fake
+    parse_record, which the test checks fired), so the Verdict is INCONCLUSIVE and the only gap is
+    import_order_unchecked."""
+    import vibeharness.runners.test_executor as executor_module
+    from clean_live import assert_only_gap
+
+    fired = []
+
+    def unreadable(text):
+        fired.append(text)
+        return None
+
+    monkeypatch.setattr(executor_module, "parse_record", unreadable)
+    summary = clean_live_run({"scripts/adder.py": _ADDER, "lib/helper.py": "X = 1\n",
+                              "more.py": 'def sub(a, b):\n    """Return a minus b."""\n    return a - b\n'},
+                             responder=_two_findings_responder())
+    reason = assert_only_gap(summary, "Python test module(s) is missing or could not be read")
+    assert "The import record of 2 Python test module(s)" in reason, reason
+    assert fired, "the fake parse_record never fired"

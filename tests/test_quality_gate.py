@@ -266,13 +266,15 @@ def test_order_dependent_import_gaps_name_the_tests_the_adding_test_and_the_entr
     寫出無法確認的模組數。
     #375: the order_dependent_imports message gives the number of affected tests, the first 5 ids, the adding test and
     the entry; import_order_unchecked gives the number of unchecked modules."""
-    leaks = [_order_import(f"WB-T-0{i}", "WB-T-00", "/srv/app/lib") for i in range(1, 7)]
+    # WB-T-01 有兩筆（兩條路徑）：仍然算一個測試、只列第一筆 ／ WB-T-01 has two (two entries): still one test, first listed
+    leaks = [_order_import("WB-T-01", "WB-T-00", "/srv/app/lib"), _order_import("WB-T-01", "WB-T-00", "/srv/app/more"),
+             *(_order_import(f"WB-T-0{i}", "WB-T-00", "/srv/app/lib") for i in range(2, 7))]
     evidence = _with(clean(), "execution", order_dependent_imports=leaks, unchecked_import_modules=3)
     gaps = {g.code: g.message for g in evaluate(evidence).gaps}
     leak = gaps[GapCode.ORDER_DEPENDENT_IMPORTS]
     assert "6 generated test(s) imported a module only through a sys.path entry another test of the batch added" in leak
     assert "WB-T-01 (via /srv/app/lib, added by WB-T-00)" in leak and "WB-T-05" in leak, leak
-    assert "WB-T-06" not in leak and leak.endswith(" …"), leak
+    assert "WB-T-06" not in leak and "/srv/app/more" not in leak and leak.endswith(" …"), leak
     assert "3 Python test module(s)" in gaps[GapCode.IMPORT_ORDER_UNCHECKED], gaps[GapCode.IMPORT_ORDER_UNCHECKED]
 
 
