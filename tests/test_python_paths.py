@@ -67,9 +67,10 @@ def test_a_python_paths_symlink_to_a_directory_outside_stops_before_the_audit(tm
         commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
 
 
-def _with_python_paths(entries):
+def _with_python_paths(entries, exclude=()):
     def edit(cfg):
         cfg["global"]["python_paths"] = entries
+        cfg["global"]["exclude"] = list(exclude)
     return edit
 
 
@@ -77,12 +78,19 @@ _IMPORT_BACKEND = "import backend.db\n\n\ndef test_backend_db_loads():\n    asse
 _BACKEND = {"app/backend/__init__.py": "", "app/backend/db.py": "NAME = 'db'\n"}
 
 
-@pytest.mark.parametrize("entries, expected", [(["app"], "PASSED"), ([], "ERROR")])
-def test_the_configured_python_paths_reach_the_generated_tests(clean_live_run, tmp_path, entries, expected):
+@pytest.mark.parametrize("entries, exclude, expected", [
+    (["app"], (), "PASSED"),
+    ([], (), "ERROR"),
+    # 與稽核範圍無關：被 exclude 排除的目錄照樣放上 sys.path ／ independent of the audit scope: an excluded directory
+    # still goes on sys.path
+    (["app"], ("app/*",), "PASSED"),
+])
+def test_the_configured_python_paths_reach_the_generated_tests(clean_live_run, tmp_path, entries, exclude, expected):
     """#374：設定檔的 python_paths 一路接到執行器：產生的白箱測試 `import backend.db` 經由 app/ 解析得到；沒列時是 ERROR。
+    exclude 排除了 app/ 也一樣解析得到。
     #374: the config's python_paths reach the executor: a generated white-box test's `import backend.db` resolves
-    through app/; unlisted, it ends as ERROR."""
-    clean_live_run(_BACKEND, config=_with_python_paths(entries), report="r.json", output_format="json",
+    through app/; unlisted, it ends as ERROR. It resolves even when exclude leaves app/ out."""
+    clean_live_run(_BACKEND, config=_with_python_paths(entries, exclude), report="r.json", output_format="json",
                    responder=respond_with(whitebox_code=lambda _user: _IMPORT_BACKEND))
     report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
     [result] = report["whitebox"]["test_results"]
