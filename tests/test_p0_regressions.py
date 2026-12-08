@@ -113,6 +113,22 @@ def test_each_added_test_directory_is_logged_once_per_run(executor, tmp_path, ca
     assert "Target test directory on sys.path" in lines[0]
 
 
+def test_the_next_run_logs_the_test_directory_again(executor, tmp_path, caplog):
+    """#373：「每次執行記一次」以 reset_run_state 為界（harness 在每次 run 開頭呼叫），下一次執行要再記一次。
+    #373: "once per run" is bounded by reset_run_state (the harness calls it at the start of each run), so the next
+    run logs the directory again."""
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_b.py").write_text("x = 1\n", encoding="utf-8")
+    suite = [_test("A", "def test_a():\n    assert True", test_type="whitebox_unit")]
+    with caplog.at_level("INFO", logger="VibeHarness.TestExecutor"):
+        executor.execute_test_suite(suite, working_dir=str(tmp_path))
+        executor.reset_run_state()
+        executor.execute_test_suite(suite, working_dir=str(tmp_path))
+    lines = [r.getMessage() for r in caplog.records if str(tests_dir) in r.getMessage()]
+    assert len(lines) == 2, lines
+
+
 def test_a_target_root_module_wins_over_a_same_named_one_in_a_test_directory(executor, tmp_path):
     """#373：測試目錄排在目標根目錄之後，所以 `import utils` 拿到根目錄的 utils.py，不是 tests/utils.py。
     #373: test directories go after the target root, so `import utils` gets the root's utils.py, not tests/utils.py."""
