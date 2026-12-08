@@ -39,3 +39,50 @@ def test_an_import_through_an_entry_an_earlier_module_added_is_recorded(tmp_path
     assert suite.order_dependent_imports == [
         OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib")),
     ]
+
+
+def test_a_module_that_adds_an_entry_and_imports_through_it_itself_is_not_recorded(tmp_path):
+    """#375：同一個步驟自己加上路徑、自己 import，跟順序無關，不記錄。
+    #375: a step that adds an entry and imports through it itself does not depend on order and is not recorded."""
+    _adder_target(tmp_path)
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite([
+        _test("A", "import scripts.adder\nimport helper\n\ndef test_a():\n    assert helper.X == 1\n"),
+    ], working_dir=str(tmp_path))
+    assert suite.results[0].status.value == "PASSED", suite.results[0].failure_reason
+    assert suite.order_dependent_imports == []
+
+
+def test_an_entry_a_test_adds_at_run_time_is_recorded_for_a_later_test(tmp_path):
+    """#375：測試函式執行時加上的路徑也算：A 的測試匯入 scripts.adder，排在後面的 B 在測試函式裡 import helper。
+    #375: an entry added while a test runs counts too: A's test imports scripts.adder and B, later, imports helper
+    inside its test function."""
+    _adder_target(tmp_path)
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite([
+        _test("A", "def test_a():\n    import scripts.adder\n    assert scripts.adder\n"),
+        _test("B", "def test_b():\n    import helper\n    assert helper.X == 1\n"),
+    ], working_dir=str(tmp_path))
+    assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
+    assert suite.order_dependent_imports == [
+        OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib")),
+    ]
+
+
+def test_the_entries_the_header_inserts_never_trigger(tmp_path):
+    """#375：header 插入的路徑（目標、上層目錄、#373 的測試目錄、#374 的 python_paths）都在基準集合裡：從那裡 import
+    的模組不記錄，即使另一個模組先 import 過同一個目錄的別的模組。
+    #375: the entries the header inserts (the target, its parent, a #373 test directory, a #374 python_paths entry)
+    are in the baseline: modules imported from them are never recorded, even after another module imported something
+    else from the same directory."""
+    (tmp_path / "root_mod.py").write_text("R = 1\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_t.py").write_text("", encoding="utf-8")
+    (tmp_path / "tests" / "sibling.py").write_text("S = 1\n", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "listed.py").write_text("L = 1\n", encoding="utf-8")
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60), python_paths=("src",))
+    suite = executor.execute_test_suite([
+        _test("A", "def test_a():\n    assert True\n"),
+        _test("B", "import root_mod, sibling, listed\n\ndef test_b():\n    assert (root_mod.R, sibling.S, listed.L) == (1, 1, 1)\n"),
+    ], working_dir=str(tmp_path))
+    assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
+    assert suite.order_dependent_imports == []
