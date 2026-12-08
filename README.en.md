@@ -334,6 +334,7 @@ MultiAgentGama/
 │   ├── test_pr_issue_link.py           # Which PRs need an issue, closing keywords, commit Refs, the workflow's read-only permissions
 │   ├── test_prompt_context.py          # Live mode: prompts carry real code and import paths, gateway call robustness
 │   ├── test_probe_scope.py             # Offline probes: a located finding probes only its own symbol, an unresolved real finding none, Simulated output the whole target (#350)
+│   ├── test_python_paths.py            # global.python_paths through the harness: the pre-audit check (inside the target, an existing directory), wiring to the executor, the runner shadowing check (#374)
 │   ├── test_quality_fixes.py           # Packaging, model-output robustness, execution and SARIF fix regressions
 │   ├── test_quality_gate.py            # The quality gate through evaluate(): verdict rungs, every evidence-gap code, gap order, baseline split, recommendations; one pipeline wiring test
 │   ├── test_r2_cli_gateway.py          # Second review round: null confirmed count without verification, exit 5 on a broken install, reserved keys, call-log order, --target default, --init-config, config discovery

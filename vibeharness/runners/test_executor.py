@@ -3,11 +3,11 @@ import os
 import time
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, List, Set, Tuple, Optional, Dict
+from typing import Any, Callable, List, Sequence, Set, Tuple, Optional, Dict
 from vibeharness.core.models import GeneratedTest, TestExecutionResult, unique_test_ids
 from vibeharness.core.sandbox import (
     REASON_JS_COVERAGE_UNSUPPORTED as REASON_JS_COVERAGE_UNSUPPORTED, NodeRuntime, Sandbox, SandboxUnavailableError,
-    TIMEOUT_EXIT_CODE,
+    TIMEOUT_EXIT_CODE, python_path_dirs, same_directory,
 )
 from vibeharness.core.codecheck import prepare_test_code, split_future_imports
 from vibeharness.core.settings import SKIPPED_DIRS
@@ -115,8 +115,12 @@ class TestSuiteExecutor:
         sandbox: Sandbox,
         per_test_timeout_seconds: int = 30,
         js_sandbox_factory: Optional[Callable[[], NodeRuntime]] = None,
+        python_paths: Sequence[str] = (),
     ):
         self.sandbox = sandbox
+        # global.python_paths（#374）：相對於工作目錄、已驗證過的目錄 ／ global.python_paths (#374): validated directories
+        # relative to the work directory
+        self.python_paths = tuple(python_paths)
         self.per_test_timeout_seconds = per_test_timeout_seconds
         # 第一次使用時才建立（只有存在 JS/TS 測試時才需要 Node）；None 代表「無法執行 JS」
         # Built on first use (Node is only needed when a JS/TS test exists); None means "cannot run JS"
@@ -128,19 +132,27 @@ class TestSuiteExecutor:
         self._js_runner_problem: Optional[str] = None
         # 這次執行已記錄過的測試目錄（#373），每個只記一次 ／ Test directories already logged in this run (#373), once each
         self._logged_test_dirs: Set[str] = set()
+        # python_paths 這次執行記錄過了沒（#374），只記一行 ／ Whether this run logged the python_paths (#374): one line
+        self._logged_python_paths = False
 
     def reset_run_state(self) -> None:
         """重設延遲解析的 JS 沙盒快取，讓後續不同目標（例如 JS → TS）重新建立正確的 NodeRuntime（#317），並清空已記錄的
-        測試目錄（#373）。
+        測試目錄（#373）與「python_paths 已記錄」的旗標（#374），下一次執行會再記一次。
         Resets the lazily resolved JS sandbox cache so a subsequent run on another target (e.g. JS -> TS) builds a
-        fresh NodeRuntime (#317), and clears the logged test directories (#373)."""
+        fresh NodeRuntime (#317), and clears the logged test directories (#373) and the "python_paths logged" flag
+        (#374), so the next run logs them again."""
         self._js_sandbox = None
         self._node_runtime = None
         self._js_sandbox_resolved = False
         self._js_runner_problem = None
         self._logged_test_dirs = set()
+        self._logged_python_paths = False
 
-    def _log_test_dirs(self, test_dirs: List[str]) -> None:
+    def _log_import_dirs(self, listed: List[str], test_dirs: List[str]) -> None:
+        if listed and not self._logged_python_paths:
+            self._logged_python_paths = True
+            shown = ", ".join(listed)
+            logger.info(bi(f"global.python_paths 放上 sys.path：{shown}", f"global.python_paths on sys.path: {shown}"))
         for d in test_dirs:
             if d not in self._logged_test_dirs:
                 self._logged_test_dirs.add(d)
@@ -217,7 +229,7 @@ class TestSuiteExecutor:
         per-test rerun after a timeout (a mutant with an endless loop would make that rerun very slow). Returns
         "killed" (a test failed, or the batch timed out), "survived" (all passed) or "invalid" (no report, an
         unparsable report, or the mutant broke import/load so nothing can be concluded)."""
-        header = self._python_header(working_dir, prepend_test_dirs(working_dir))
+        header = self._python_header(working_dir, [d for group in self._import_dirs(working_dir) for d in group])
         files: Dict[str, str] = {}
         for idx, t in enumerate(tests):
             preamble, body = split_future_imports(t.code)
@@ -232,11 +244,19 @@ class TestSuiteExecutor:
             return "killed"
         return mutant_outcome(parse_junit(run.junit_xml, "python"))
 
+    def _import_dirs(self, working_dir: str) -> Tuple[List[str], List[str]]:
+        """(python_paths 在 working_dir 底下的絕對路徑，照設定的順序（#374）, prepend_test_dirs 扣掉已列在前者的目錄（#373）)。
+        (The python_paths as absolute paths under working_dir, in configured order (#374), prepend_test_dirs without
+        the directories already in the former (#373))."""
+        listed = python_path_dirs(working_dir, self.python_paths)
+        return listed, [d for d in prepend_test_dirs(working_dir) if not any(same_directory(d, x) for x in listed)]
+
     @staticmethod
-    def _python_header(working_dir: str, test_dirs: List[str]) -> str:
-        """`test_dirs` 是 prepend_test_dirs(working_dir) 的結果，由呼叫端算一次，記錄與 header 共用（#373）。
-        `test_dirs` is prepend_test_dirs(working_dir), computed once by the caller and shared by the log and the header
-        (#373)."""
+    def _python_header(working_dir: str, extra_dirs: List[str]) -> str:
+        """`extra_dirs` 依優先順序排在目標與父目錄之後：先是 python_paths（#374），再是 prepend_test_dirs(working_dir)
+        （#373），由呼叫端算一次，記錄與 header 共用。
+        `extra_dirs` go after the target and its parent, in priority order: the python_paths (#374), then
+        prepend_test_dirs(working_dir) (#373), computed once by the caller and shared by the log and the header."""
         abs_target = os.path.abspath(working_dir)
         parent_dir = os.path.dirname(abs_target)
         return "\n".join([
@@ -257,7 +277,7 @@ class TestSuiteExecutor:
             # 目標的測試目錄排在目標與父目錄之後（#373）：目標根目錄裡同名的模組仍然優先
             # The target's test directories go after the target and its parent (#373): a same-named module in the
             # target root still wins
-            *(f"sys.path.insert(2, {d!r})" for d in reversed(test_dirs)),
+            *(f"sys.path.insert(2, {d!r})" for d in reversed(extra_dirs)),
             "# --- VibeHarness Auto-Generated Test ---",
         ])
 
@@ -291,8 +311,8 @@ class TestSuiteExecutor:
         was collected but could not be computed)."""
         is_js = language != "python"
         # 每批只走訪目標一次，結果給 header 也給記錄 ／ The target is walked once per batch, for the header and the log
-        test_dirs = [] if is_js else prepend_test_dirs(working_dir)
-        header = self._js_header(working_dir) if is_js else self._python_header(working_dir, test_dirs)
+        listed, test_dirs = ([], []) if is_js else self._import_dirs(working_dir)
+        header = self._js_header(working_dir) if is_js else self._python_header(working_dir, listed + test_dirs)
         ext = ".mjs" if is_js else ".py"
         comment = "//" if is_js else "#"
         files: Dict[str, str] = {}
@@ -320,7 +340,7 @@ class TestSuiteExecutor:
         if not files:
             return None, None
         if not is_js:
-            self._log_test_dirs(test_dirs)
+            self._log_import_dirs(listed, test_dirs)
         logger.info(bi(f"在沙盒中執行 {len(files)} 個 {language} 測試模組（coverage={collect_coverage}）...",
                        f"Executing {len(files)} {language} test module(s) in sandbox (coverage={collect_coverage})..."))
         if is_js:

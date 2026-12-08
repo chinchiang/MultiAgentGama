@@ -25,7 +25,7 @@ from vibeharness.core.models import (
 from vibeharness.core.llm_gateway import LLMGateway, DEFAULT_CONFIG_PATH
 from vibeharness.core.sandbox import (
     LocalSubprocessSandbox, DockerSandbox, DEFAULT_DOCKER_IMAGE as DEFAULT_DOCKER_IMAGE, build_node_sandbox,
-    check_target_copy_size, shadowed_runner_modules,
+    check_python_paths, check_target_copy_size, shadowed_runner_modules,
 )
 from vibeharness.core.baseline import Baseline
 from vibeharness.core.gate import (
@@ -117,6 +117,7 @@ class VibeHarnessCommander:
         self.scenario_builder = ThreatScenarioBuilder(self.gateway)
         self.executor = TestSuiteExecutor(
             self.sandbox, per_test_timeout_seconds=settings.sandbox.per_test_timeout,
+            python_paths=settings.sandbox.python_paths,
             js_sandbox_factory=lambda: build_node_sandbox(
                 self.sandbox_node_provider, self.node_bin, self.settings.node.image, self.settings.sandbox,
                 has_typescript=any(f.lower().endswith((".ts", ".tsx", ".mts", ".cts"))
@@ -325,6 +326,9 @@ class VibeHarnessCommander:
         # 本機沙盒在目標的暫存副本裡執行測試：太大的目標在任何模型呼叫之前就以用法錯誤結束（#351）
         # The local sandboxes run tests in a throwaway copy of the target: a target too large for it ends as a usage
         # error before any model call (#351)
+        # global.python_paths 的每一項要是工作目錄內的目錄（#374） ／ each global.python_paths entry must be a directory
+        # inside the work directory (#374)
+        check_python_paths(self.work_dir_for(target_dir), self.settings.sandbox.python_paths)
         check_target_copy_size(self.work_dir_for(target_dir), self.settings.sandbox.max_copy_mb,
                                providers=(self.sandbox_provider, self.sandbox_node_provider))
         reviewer_models = self.multi_reviewer.distinct_models
@@ -754,7 +758,8 @@ class VibeHarnessCommander:
                 # docker 沙盒的 PYTHONPATH 只有目標；本機沙盒還有目標的父目錄
                 # The docker sandbox's PYTHONPATH holds the target only; the local one also its parent
                 runner_shadows=shadowed_runner_modules(
-                    work_dir, include_parent=not isinstance(self.sandbox, DockerSandbox)),
+                    work_dir, include_parent=not isinstance(self.sandbox, DockerSandbox),
+                    python_paths=self.settings.sandbox.python_paths),
             ),
         ))
         overall_status, inconclusive_reasons, recommendations = gate.verdict, gate.reasons, gate.recommendations

@@ -354,17 +354,28 @@ def _user_process_count() -> Optional[int]:
     return count
 
 
-def shadowed_runner_modules(base_dir: str, include_parent: bool = True) -> List[str]:
-    """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH）頂層與 RUNNER_MODULES 同名的模組，
+def python_path_dirs(work_dir: str, python_paths: Sequence[str]) -> List[str]:
+    """global.python_paths（#374，以 `/` 分隔的相對路徑）在 `work_dir` 底下的絕對路徑，照設定的順序；header、runner 遮蔽
+    檢查與稽核前的檢查共用這一份。
+    The global.python_paths (#374, `/`-separated relative paths) as absolute paths under `work_dir`, in configured
+    order; shared by the header, the runner shadowing check and the pre-audit check."""
+    root = os.path.abspath(work_dir)
+    return [os.path.normpath(os.path.join(root, p)) for p in python_paths]
+
+
+def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_paths: Sequence[str] = ()) -> List[str]:
+    """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH；還有 `python_paths`，相對於 base_dir
+    的 global.python_paths，#374）頂層與 RUNNER_MODULES 同名的模組，
     以 "<目錄>/<項目>" 列出並排序：`name.py`、`name.pyc`、含 `__init__.py` 的目錄，或 `name.*.so`／`.pyd` 擴充模組
     （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件）。讀不到的目錄略過。
     The top-level modules of `base_dir` (and, with include_parent, its parent: the local sandbox puts both on
-    PYTHONPATH) named like RUNNER_MODULES, listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a directory with
+    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES, listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a directory with
     `__init__.py`, or a `name.*.so` / `.pyd` extension (a directory without `__init__.py` is a namespace package,
     which loses to an installed regular package). An unreadable directory is skipped."""
     dirs = [os.path.abspath(base_dir)]
     if include_parent:
         dirs.append(os.path.dirname(dirs[0]))
+    dirs.extend(python_path_dirs(base_dir, python_paths))
     found = set()
     for directory in dict.fromkeys(dirs):
         try:
@@ -381,6 +392,70 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True) -> List[
             elif entry in RUNNER_MODULES and os.path.isfile(os.path.join(path, "__init__.py")):
                 found.add(path)
     return sorted(found)
+
+
+def _inside(root: str, path: str) -> bool:
+    """`path` 是否在 `root` 底下；Windows 上兩者在不同磁碟時 commonpath 拋 ValueError，算在外面。
+    Whether `path` lies under `root`; on Windows commonpath raises ValueError for two drives, which counts as outside."""
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:
+        return False
+
+
+def same_directory(a: str, b: str) -> bool:
+    """`a` 與 `b` 是不是同一個目錄：用 samefile 比較，在不分大小寫的檔案系統上 `app` 與 `APP` 也算同一個；讀不到時比較字串。
+    Whether `a` and `b` are one directory: compared with samefile, so on a case-insensitive file system `app` and
+    `APP` count as one; when either cannot be read, the strings are compared."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return a == b
+
+
+def _left_out_of_the_copy(work_dir: str, entry: str) -> bool:
+    """`entry`（以 `/` 分隔的相對路徑）是否落在目標副本略過的地方（`_copy_ignore`）：路徑上有 SKIPPED_DIRS 或以 `.` 開頭的
+    名稱，或有一段是 symlink。
+    Whether `entry` (a `/`-separated relative path) falls where the target copy leaves things out (`_copy_ignore`): a
+    SKIPPED_DIRS or dot name on the way, or a part that is a symlink."""
+    from vibeharness.core.settings import SKIPPED_DIRS
+    prefix = os.path.abspath(work_dir)
+    for part in entry.split("/"):
+        prefix = os.path.join(prefix, part)
+        if part in SKIPPED_DIRS or part.startswith(".") or os.path.islink(prefix):
+            return True
+    return False
+
+
+def check_python_paths(work_dir: str, python_paths: Sequence[str]) -> None:
+    """稽核開始前的檢查（#374）：global.python_paths 的每一項，realpath 都要在工作目錄內、不是工作目錄本身、不落在目標副本
+    略過的地方（SKIPPED_DIRS、以 `.` 開頭的目錄、symlink；不論用哪種沙盒，同一份設定的結果都一樣），而且是存在的目錄，
+    否則以 ConfigError（exit 5）結束。指向外面的 symlink 依 realpath 算在目錄外。
+    The pre-audit check (#374): each global.python_paths entry's realpath must lie inside the work directory, not be
+    the work directory itself, not fall where the target copy leaves things out (SKIPPED_DIRS, dot directories,
+    symlinks; whatever the sandbox, so one config behaves the same under both), and be an existing directory; otherwise
+    a ConfigError (exit 5). A symlink leading outside counts as outside by its realpath."""
+    from vibeharness.core.settings import ConfigError
+    root = os.path.realpath(work_dir)
+    checked: List[Tuple[str, str]] = []
+    for entry, path in zip(python_paths, python_path_dirs(work_dir, python_paths), strict=True):
+        same = next((prev for prev, prev_path in checked if same_directory(prev_path, path)), None)
+        resolved = os.path.realpath(path)
+        if resolved == root:
+            zh, en = "就是目標目錄本身", "is the target directory itself"
+        elif not _inside(root, resolved):
+            zh, en = "在目標目錄之外", "is outside the target directory"
+        elif _left_out_of_the_copy(work_dir, entry):
+            zh, en = ("不在沙盒的副本裡（路徑上有 SKIPPED_DIRS、以 . 開頭的目錄或 symlink）",
+                      "is left out of the sandbox copy (a SKIPPED_DIRS or dot directory, or a symlink, on its path)")
+        elif not os.path.isdir(resolved):
+            zh, en = "不是目錄", "is not a directory"
+        elif same is not None:
+            zh, en = f"和 {same!r} 是同一個目錄", f"names the same directory as {same!r}"
+        else:
+            checked.append((entry, path))
+            continue
+        raise ConfigError(bi(f"global.python_paths 的項目 {entry!r} {zh}", f"global.python_paths entry {entry!r} {en}"))
 
 
 def check_target_copy_size(work_dir: str, max_copy_mb: int, providers: Sequence[str]) -> None:
