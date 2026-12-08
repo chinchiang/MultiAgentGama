@@ -145,6 +145,25 @@ def test_only_a_directory_holding_files_pytest_collects_is_put_on_sys_path(execu
     assert results[0].status == TestStatus.PASSED, results[0].failure_reason
 
 
+def test_the_first_ancestor_without_an_init_file_is_put_on_sys_path(executor, tmp_path):
+    """#373：和 pytest 的 prepend 模式一樣，測試檔所在目錄是套件（有 __init__.py）時，放上 sys.path 的是往上第一個沒有
+    __init__.py 的目錄：tests/unit/test_u.py 讓 tests/ 上去，tests/ 自己沒有測試檔也一樣。
+    #373: as in pytest's prepend mode, when a test file's directory is a package (has __init__.py), the directory put on
+    sys.path is the first ancestor without __init__.py: tests/unit/test_u.py puts tests/ there, even though tests/
+    holds no test file itself."""
+    tests_dir = tmp_path / "tests"
+    unit = tests_dir / "unit"
+    unit.mkdir(parents=True)
+    (unit / "__init__.py").write_text("", encoding="utf-8")
+    (unit / "test_u.py").write_text("", encoding="utf-8")
+    (tests_dir / "helper.py").write_text("WHO = 'tests'\n", encoding="utf-8")
+    results = executor.execute_test_suite(
+        [_test("A", "import helper\n\ndef test_who():\n    assert helper.WHO == 'tests'", test_type="whitebox_unit")],
+        working_dir=str(tmp_path),
+    ).results
+    assert results[0].status == TestStatus.PASSED, results[0].failure_reason
+
+
 def test_a_test_directory_with_an_init_file_is_not_put_on_sys_path(executor, tmp_path):
     """#373：有 __init__.py 的測試目錄是套件，pytest 不把它本身放上 sys.path，所以它的 helper 不能用裸名稱匯入。
     #373: a test directory with an __init__.py is a package that pytest does not put on sys.path itself, so its

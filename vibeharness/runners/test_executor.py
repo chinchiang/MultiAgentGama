@@ -76,19 +76,26 @@ def _collected_by_pytest(name: str) -> bool:
 
 
 def prepend_test_dirs(target_dir: str) -> List[str]:
-    """目標底下（不含目標本身）放有 pytest 會收集的檔案（`test_*.py`、`*_test.py`、`conftest.py`）、又沒有
-    `__init__.py` 的目錄，排序後的絕對路徑：pytest 的 `prepend` 匯入模式會把這些目錄放上 sys.path，目標自己的測試
-    因此能用裸名稱匯入同層模組（#373）。略過 SKIPPED_DIRS 與以 `.` 開頭的目錄，不跟隨符號連結。
-    The sorted absolute paths of the directories under the target (not the target itself) that hold files pytest
-    collects (`test_*.py`, `*_test.py`, `conftest.py`) and have no `__init__.py`: pytest's `prepend` import mode puts
-    them on sys.path, so the target's own tests can import sibling modules by bare name (#373). SKIPPED_DIRS and
-    directories starting with `.` are skipped, and symbolic links are not followed."""
+    """pytest 的 `prepend` 匯入模式會放上 sys.path 的目標內目錄（不含目標本身），排序後的絕對路徑：對每個 pytest 會收集
+    的檔案（`test_*.py`、`*_test.py`、`conftest.py`），從它所在的目錄往上找第一個沒有 `__init__.py` 的目錄（pytest 的
+    basedir）。目標自己的測試因此能用裸名稱匯入這些目錄裡的模組（#373）。略過 SKIPPED_DIRS 與以 `.` 開頭的目錄，不跟隨
+    符號連結。
+    The sorted absolute paths of the directories inside the target (not the target itself) that pytest's `prepend`
+    import mode puts on sys.path: for each file pytest collects (`test_*.py`, `*_test.py`, `conftest.py`), the first
+    directory upwards from the file's own without an `__init__.py` (pytest's basedir). The target's own tests can
+    therefore import the modules in these directories by bare name (#373). SKIPPED_DIRS and directories starting with
+    `.` are skipped, and symbolic links are not followed."""
     root = os.path.abspath(target_dir)
-    found = []
+    found = set()
     for current, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and not d.startswith(".")]
-        if current != root and "__init__.py" not in files and any(_collected_by_pytest(f) for f in files):
-            found.append(current)
+        if not any(_collected_by_pytest(f) for f in files):
+            continue
+        basedir = current
+        while basedir != root and os.path.isfile(os.path.join(basedir, "__init__.py")):
+            basedir = os.path.dirname(basedir)
+        if basedir != root:
+            found.add(basedir)
     return sorted(found)
 
 
