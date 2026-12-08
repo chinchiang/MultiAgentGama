@@ -12,6 +12,7 @@ here; the old locations (the gateway, the harness, the extractor, mutation testi
 same name. This module loads no third-party package at import time (yaml is imported lazily)."""
 import math
 import os
+import posixpath
 import re
 import stat
 import tempfile
@@ -572,7 +573,7 @@ KNOWN_GLOBAL_KEYS = frozenset({
     "docker_pids_limit", "exclude", "execution_mode", "include", "max_concurrent_calls", "max_file_bytes", "max_files",
     "max_model_calls", "max_output_tokens", "max_retries", "mutation_max_copy_mb", "mutation_max_mutants",
     "mutation_min_score", "mutation_testing", "mutation_timeout_seconds", "node_bin", "per_test_timeout_seconds",
-    "retry_invalid_output", "sandbox_max_copy_mb", "sandbox_memory_mb", "sandbox_node_provider", "sandbox_provider",
+    "python_paths", "retry_invalid_output", "sandbox_max_copy_mb", "sandbox_memory_mb", "sandbox_node_provider", "sandbox_provider",
     "sandbox_timeout_seconds",
     "timeout_seconds",
 })
@@ -787,6 +788,10 @@ class SandboxSettings:
     docker: DockerSettings = field(default_factory=DockerSettings)
     # 本機沙盒的目標副本上限（MB），稽核開始前檢查（#351） ／ the local sandboxes' target-copy cap (MB), checked before the audit (#351)
     max_copy_mb: int = DEFAULT_MAX_COPY_MB
+    # global.python_paths（#374）：相對於工作目錄、以 / 分隔的正規化目錄；在目錄內、存在與否在稽核開始前檢查
+    # global.python_paths (#374): directories relative to the work directory, normalized with / separators; whether
+    # they lie inside it and exist is checked before the audit
+    python_paths: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1148,7 +1153,7 @@ def _sandbox_settings(g: Mapping[str, Any]) -> Tuple[SandboxSettings, NodeSettin
     )
     max_copy_mb = positive_int(g.get("sandbox_max_copy_mb"), "sandbox_max_copy_mb") or DEFAULT_MAX_COPY_MB
     sandbox = SandboxSettings(provider=provider, timeout=timeout, per_test_timeout=per_test, memory_mb=memory_mb, docker=docker,
-                              max_copy_mb=max_copy_mb)
+                              max_copy_mb=max_copy_mb, python_paths=_python_paths(g.get("python_paths")))
     return sandbox, node
 
 
@@ -1205,6 +1210,29 @@ def _mutation_settings(g: Mapping[str, Any], per_test: int) -> MutationSettings:
     max_copy_mb = positive_int(g.get("mutation_max_copy_mb"), "mutation_max_copy_mb") or DEFAULT_MAX_COPY_MB
     return MutationSettings(enabled=bool(enabled), max_mutants=max_mutants, timeout=timeout, min_score=float(min_score),
                             max_copy_mb=max_copy_mb)
+
+
+def _python_paths(value: Any) -> Tuple[str, ...]:
+    """global.python_paths（#374）：非空字串的清單，每一項都是相對路徑（`/` 與 `\\` 都接受），以 `/` 分隔正規化後不得重複。
+    global.python_paths (#374): a list of non-empty strings, each a relative path (`/` and `\\` both accepted), with no two
+    the same once normalized with `/` separators."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ConfigError(bi(f"global.python_paths 必須是相對於目標的目錄清單，實際得到 {value!r}",
+                             f"global.python_paths must be a list of directories relative to the target, got {value!r}"))
+    normalized: List[str] = []
+    for raw in value:
+        slashed = raw.strip().replace("\\", "/")
+        if slashed.startswith("/") or re.match(r"^[A-Za-z]:", slashed):
+            raise ConfigError(bi(f"global.python_paths 的項目必須是相對於目標的路徑，實際得到 {raw!r}",
+                                 f"global.python_paths entries must be relative to the target, got {raw!r}"))
+        path = posixpath.normpath(slashed)
+        if path in normalized:
+            raise ConfigError(bi(f"global.python_paths 重複列出同一個目錄：{path!r}",
+                                 f"global.python_paths lists the same directory twice: {path!r}"))
+        normalized.append(path)
+    return tuple(normalized)
 
 
 def _pattern_list(value: Any, key: str) -> Tuple[str, ...]:

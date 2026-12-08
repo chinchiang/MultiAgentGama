@@ -196,6 +196,20 @@ RULES = [
     ({"include": [" a/* ", "b"]}, "scope.include", ("a/*", "b")),
     ({"exclude": None}, "scope.exclude", ()),
     ({"exclude": [""]}, None, "global.exclude must be a list of glob patterns, got ['']"),
+    # #374：python_paths 是相對於工作目錄的目錄清單，存成以 / 分隔的正規化形式；存在與否在稽核開始前才查
+    # #374: python_paths is a list of directories relative to the work directory, stored normalized with / separators;
+    # whether they exist is checked before the audit
+    ({"python_paths": None}, "sandbox.python_paths", ()),
+    ({"python_paths": ["app", "a\\b/", "./c/../d"]}, "sandbox.python_paths", ("app", "a/b", "d")),
+    ({"python_paths": "app"}, None, "global.python_paths must be a list of directories relative to the target, "
+                                    "got 'app'"),
+    ({"python_paths": [""]}, None, "global.python_paths must be a list of directories relative to the target, got ['']"),
+    ({"python_paths": [3]}, None, "global.python_paths must be a list of directories relative to the target, got [3]"),
+    ({"python_paths": ["/abs"]}, None, "global.python_paths entries must be relative to the target, got '/abs'"),
+    ({"python_paths": ["C:\\abs"]}, None, "global.python_paths entries must be relative to the target, got 'C:\\\\abs'"),
+    ({"python_paths": ["\\\\srv\\share"]}, None,
+     "global.python_paths entries must be relative to the target, got '\\\\\\\\srv\\\\share'"),
+    ({"python_paths": ["a", "./a/"]}, None, "global.python_paths lists the same directory twice: 'a'"),
 ]
 
 
@@ -319,6 +333,14 @@ def test_a_discovered_copy_of_the_bundled_config_is_accepted_and_validated(tmp_p
     bad = _write(tmp_path, _config(global_={"sandbox_timeout_seconds": -1}), "bad.yaml")
     with pytest.raises(ConfigError, match="global.sandbox_timeout_seconds"):
         load_settings(bad, origin="discovered")
+
+
+def test_a_discovered_config_may_set_python_paths(tmp_path):
+    """#374：python_paths 侷限在工作目錄內，只能讓測試匯入目標本來就有的程式碼，所以探索到的設定檔可以設。
+    #374: python_paths stay inside the work directory and reach only code the target already holds, so a discovered
+    config may set them."""
+    path = _write(tmp_path, _config(global_={"python_paths": ["app"]}), "vibeharness.yaml")
+    assert load_settings(path, origin="discovered").sandbox.python_paths == ("app",)
 
 
 def test_the_policy_compares_against_the_given_reference(tmp_path):
