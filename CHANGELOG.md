@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- 產生的 Python 測試可以匯入「用裸名稱匯入同層模組」的目標測試模組（`tests/test_a.py` 裡的 `from test_b import x`），和 pytest 預設的 `prepend` 匯入模式一樣：header 另外把目標底下放著 pytest 會收集的檔案（`test_*.py`、`*_test.py`、`conftest.py`）又沒有 `__init__.py` 的每個目錄放上 `sys.path`，排在目標與其上層目錄之後，目標根目錄裡的同名模組仍然優先。本機與 docker 沙盒都一樣，每個加入的目錄每次執行在 INFO 記一次。之前這種測試會以 `ModuleNotFoundError` 結束為 ERROR（#373）。
+
 ### 工程
 
 - `CONTRIBUTING.md`（中英）補上資安修正的流程：在 advisory 的暫存私密 fork 上修正，commit 與 PR 用 `Refs GHSA-…`、不寫利用細節；fork 不跑 CI，合併前在本機跑完整檢查與兩軸審查；advisory 頁面的合併會被 `master` 的兩個 ruleset 擋下，略過名單沒有用，要在任何改動之前、兩者還是 active 時先備份，暫時設成 disabled，合併後立刻改回並核對；新版發到 PyPI 後才補 advisory 的版本與嚴重度並發布。這是 GHSA-9h3c-796f-7xmr 實際走過的步驟。`Refs #N` 的規則（這裡與 `docs/agents/issue-tracker.md`）和 `SECURITY.md` 講 `master` 保護的那句，都指向這個例外。

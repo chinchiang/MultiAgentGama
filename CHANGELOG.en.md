@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Generated Python tests can import a target test module that imports a sibling by bare name (`from test_b import x` in `tests/test_a.py`), as under pytest's default `prepend` import mode: the header now also puts on `sys.path` each directory under the target that holds files pytest collects (`test_*.py`, `*_test.py`, `conftest.py`) and has no `__init__.py`, after the target and its parent so a same-named module in the target root still wins. This holds in the local and the docker sandbox, and each added directory is logged once per run at INFO. Before, such a test ended as ERROR with `ModuleNotFoundError` (#373).
+
 ### Engineering
 
 - `CONTRIBUTING.md` (zh and en) describes the security fix flow: the fix is made in the advisory's temporary private fork, with `Refs GHSA-…` and no exploitation detail in commits and the PR; the fork runs no CI, so the full check and the two-axis review run locally before the merge; the advisory's merge is blocked by the two rulesets on `master` (bypass lists do not help), so the rulesets are backed up while still active, before any change, disabled for the merge, restored straight after and compared; the advisory gets its versions and severity and is published only once the new version is on PyPI. These are the steps GHSA-9h3c-796f-7xmr took. The `Refs #N` rule (here and in `docs/agents/issue-tracker.md`) and `SECURITY.md`'s note on `master`'s protection point to the exception.
