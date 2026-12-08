@@ -175,3 +175,20 @@ def test_a_single_module_batch_needs_no_record(tmp_path):
     ], working_dir=str(tmp_path))
     assert "timed out" in (suite.results[0].failure_reason or ""), suite.results[0].failure_reason
     assert suite.unchecked_import_modules == 0
+
+
+def test_a_target_module_named_like_a_serializer_does_not_change_the_record(tmp_path):
+    """#375：目標頂層的 pickle.py 排在標準函式庫前面，pytest 自己不載入它；conftest 只用載入時就已經載入的 os、sys、
+    pytest（記錄用 repr 寫、ast.literal_eval 讀），所以記錄照樣正確。（目標的 json.py 會讓 pytest 本身啟動失敗，
+    那是另一個問題，不在這裡。）
+    #375: a top-level pickle.py in the target sits ahead of the standard library and pytest itself does not load it;
+    the conftest only uses os, sys and pytest, which are loaded by then (the record is written with repr and read with
+    ast.literal_eval), so the record stays right. (A target json.py makes pytest itself fail to start, a separate
+    problem not covered here.)"""
+    _adder_target(tmp_path)
+    (tmp_path / "pickle.py").write_text("raise RuntimeError('the target pickle module was imported')\n", encoding="utf-8")
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
+        _two_modules(), working_dir=str(tmp_path))
+    assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
+    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (
+        0, [OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"))])
