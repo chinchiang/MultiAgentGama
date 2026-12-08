@@ -128,6 +128,23 @@ def test_a_target_root_module_wins_over_a_same_named_one_in_a_test_directory(exe
     assert results[0].status == TestStatus.PASSED, results[0].failure_reason
 
 
+@pytest.mark.parametrize("marker, added", [("conftest.py", True), ("helper_test.py", True), ("other.py", False)])
+def test_only_a_directory_holding_files_pytest_collects_is_put_on_sys_path(executor, tmp_path, marker, added):
+    """#373：只有放著 pytest 會收集的檔案（`test_*.py`、`*_test.py`、`conftest.py`）的目錄才加入；一般原始碼目錄不加入。
+    #373: only a directory holding files pytest collects (`test_*.py`, `*_test.py`, `conftest.py`) is added; a plain
+    source directory is not."""
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / marker).write_text("", encoding="utf-8")
+    (lib / "helper.py").write_text("", encoding="utf-8")
+    code = ("import importlib.util\n\ndef test_bare():\n"
+            f"    assert (importlib.util.find_spec('helper') is not None) is {added}")
+    results = executor.execute_test_suite(
+        [_test("A", code, test_type="whitebox_unit")], working_dir=str(tmp_path),
+    ).results
+    assert results[0].status == TestStatus.PASSED, results[0].failure_reason
+
+
 def test_a_test_directory_with_an_init_file_is_not_put_on_sys_path(executor, tmp_path):
     """#373：有 __init__.py 的測試目錄是套件，pytest 不把它本身放上 sys.path，所以它的 helper 不能用裸名稱匯入。
     #373: a test directory with an __init__.py is a package that pytest does not put on sys.path itself, so its
