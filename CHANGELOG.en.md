@@ -8,7 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
-- Generated Python tests can import a target test module that imports a sibling by bare name (`from test_b import x` in `tests/test_a.py`), as under pytest's default `prepend` import mode: the header now also puts on `sys.path` each directory under the target that holds files pytest collects (`test_*.py`, `*_test.py`, `conftest.py`) and has no `__init__.py`, after the target and its parent so a same-named module in the target root still wins. This holds in the local and the docker sandbox, and each added directory is logged once per run at INFO. Before, such a test ended as ERROR with `ModuleNotFoundError` (#373).
+- Generated Python tests can import a target test module that imports a sibling by bare name (`from test_b import x` in `tests/test_a.py`), as under pytest's default `prepend` import mode: the header now also puts on `sys.path` the directories pytest would put there, the first directory without `__init__.py` upwards from each file pytest collects (`test_*.py`, `*_test.py`, `conftest.py`), after the target and its parent so a same-named module in the target root still wins. This holds in the local and the docker sandbox, and each added directory is logged once per run at INFO (mutation batches add them in their copy without logging). Before, such a test ended as ERROR with `ModuleNotFoundError` (#373).
 
 ### Engineering
 
