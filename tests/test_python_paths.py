@@ -54,6 +54,36 @@ def test_a_python_paths_entry_that_is_not_a_directory_inside_the_target_stops_be
     assert commander.gateway.call_log == [], "a model was called before python_paths were checked"
 
 
+@pytest.mark.parametrize("entry", ["build/lib", ".src", "pkg/.hidden"])
+def test_a_python_paths_entry_the_sandbox_copy_leaves_out_stops_before_the_audit(tmp_path, entry):
+    """#374：本機沙盒與突變的副本略過 SKIPPED_DIRS 與點開頭的目錄；落在那裡的項目在副本裡不存在，所以不論哪種沙盒，
+    稽核開始前都以 exit 5 結束，而不是讓測試悄悄變成 ModuleNotFoundError。
+    #374: the local sandbox and mutation copies leave out SKIPPED_DIRS and dot directories; an entry under them does
+    not exist in the copy, so whatever the sandbox, it ends with exit 5 before the audit instead of turning the tests
+    into a silent ModuleNotFoundError."""
+    target = _target(tmp_path)
+    (target / entry).mkdir(parents=True)
+    commander = _commander(tmp_path, [entry])
+    with pytest.raises(ConfigError) as info:
+        commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
+    assert f"global.python_paths entry {entry!r} is left out of the sandbox copy" in str(info.value), str(info.value)
+    assert commander.gateway.call_log == [], "a model was called before python_paths were checked"
+
+
+def test_a_python_paths_symlink_inside_the_target_stops_before_the_audit(tmp_path):
+    """#374：副本也略過指向目錄的 symlink，所以就算它指向目標內的目錄，也在稽核開始前以 exit 5 結束。
+    #374: the copy leaves out symlinks to directories too, so even one pointing inside the target ends with exit 5
+    before the audit."""
+    target = _target(tmp_path)
+    try:
+        os.symlink(target / "app", target / "alias", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    commander = _commander(tmp_path, ["alias"])
+    with pytest.raises(ConfigError, match="'alias' is left out of the sandbox copy"):
+        commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
+
+
 def test_a_python_paths_symlink_to_a_directory_outside_stops_before_the_audit(tmp_path):
     """#374：指向工作目錄外的 symlink 以 realpath 判斷，算在目錄外。
     #374: a symlink leading outside the work directory is judged by its realpath and counts as outside."""

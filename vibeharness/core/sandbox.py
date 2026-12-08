@@ -394,12 +394,28 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_p
     return sorted(found)
 
 
+def _left_out_of_the_copy(work_dir: str, entry: str) -> bool:
+    """`entry`（以 `/` 分隔的相對路徑）是否落在目標副本略過的地方（`_copy_ignore`）：路徑上有 SKIPPED_DIRS 或以 `.` 開頭的
+    名稱，或有一段是 symlink。
+    Whether `entry` (a `/`-separated relative path) falls where the target copy leaves things out (`_copy_ignore`): a
+    SKIPPED_DIRS or dot name on the way, or a part that is a symlink."""
+    from vibeharness.core.settings import SKIPPED_DIRS
+    prefix = os.path.abspath(work_dir)
+    for part in entry.split("/"):
+        prefix = os.path.join(prefix, part)
+        if part in SKIPPED_DIRS or part.startswith(".") or os.path.islink(prefix):
+            return True
+    return False
+
+
 def check_python_paths(work_dir: str, python_paths: Sequence[str]) -> None:
-    """稽核開始前的檢查（#374）：global.python_paths 的每一項，realpath 都要在工作目錄內、不是工作目錄本身、是存在的目錄，
+    """稽核開始前的檢查（#374）：global.python_paths 的每一項，realpath 都要在工作目錄內、不是工作目錄本身、不落在目標副本
+    略過的地方（SKIPPED_DIRS、以 `.` 開頭的目錄、symlink；不論用哪種沙盒，同一份設定的結果都一樣），而且是存在的目錄，
     否則以 ConfigError（exit 5）結束。指向外面的 symlink 依 realpath 算在目錄外。
     The pre-audit check (#374): each global.python_paths entry's realpath must lie inside the work directory, not be
-    the work directory itself, and be an existing directory; otherwise a ConfigError (exit 5). A symlink leading
-    outside counts as outside by its realpath."""
+    the work directory itself, not fall where the target copy leaves things out (SKIPPED_DIRS, dot directories,
+    symlinks; whatever the sandbox, so one config behaves the same under both), and be an existing directory; otherwise
+    a ConfigError (exit 5). A symlink leading outside counts as outside by its realpath."""
     from vibeharness.core.settings import ConfigError
     root = os.path.realpath(work_dir)
     for entry, path in zip(python_paths, python_path_dirs(work_dir, python_paths), strict=True):
@@ -408,6 +424,9 @@ def check_python_paths(work_dir: str, python_paths: Sequence[str]) -> None:
             zh, en = "就是工作目錄本身", "is the work directory itself"
         elif os.path.commonpath([root, resolved]) != root:
             zh, en = "在工作目錄之外", "is outside the work directory"
+        elif _left_out_of_the_copy(work_dir, entry):
+            zh, en = ("不在沙盒的副本裡（路徑上有 SKIPPED_DIRS、以 . 開頭的目錄或 symlink）",
+                      "is left out of the sandbox copy (a SKIPPED_DIRS or dot directory, or a symlink, on its path)")
         elif not os.path.isdir(resolved):
             zh, en = "不是目錄", "is not a directory"
         else:
