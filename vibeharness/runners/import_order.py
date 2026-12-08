@@ -40,7 +40,7 @@ def _norm(path):
     return os.path.normcase(os.path.abspath(path)) if path else path
 
 
-_BASE = {{_norm(p) for p in sys.path}} | {{_norm(p) for p in {baseline!r}}} | {{_norm(_HERE)}}
+_BASELINE = {{_norm(p) for p in sys.path}} | {{_norm(p) for p in {baseline!r}}} | {{_norm(_HERE)}}
 _ADDED = {{}}
 _STEPS = []
 _RECORDS = set()
@@ -54,7 +54,7 @@ def _import_root(name, path):
     return _norm(root)
 
 
-def _shown(entry):
+def _entry_as_recorded(entry):
     target = _norm(_TARGET)
     try:
         inside = os.path.commonpath([target, entry]) == target
@@ -76,10 +76,10 @@ def _path_counts():
     return counts
 
 
-def _after(step, phase, path_before, modules_before):
+def _record_step(step, phase, path_before, modules_before):
     _STEPS.append(step)
     # 次數增加就是這個步驟加的，即使別的步驟先加過 ／ a count that grew means this step added it, even if another did first
-    added_here = {{e for e, n in _path_counts().items() if n > path_before.get(e, 0) and e not in _BASE}}
+    added_here = {{e for e, n in _path_counts().items() if n > path_before.get(e, 0) and e not in _BASELINE}}
     for entry in added_here:
         _ADDED.setdefault(entry, (step, phase))
     for name in set(sys.modules) - modules_before:
@@ -88,8 +88,8 @@ def _after(step, phase, path_before, modules_before):
             continue
         root = _import_root(name, path)
         added = _ADDED.get(root)
-        if added is not None and added[0] != step and root not in added_here and root not in _BASE:
-            _RECORDS.add((step, added[0], _shown(root), added[1]))
+        if added is not None and added[0] != step and root not in added_here and root not in _BASELINE:
+            _RECORDS.add((step, added[0], _entry_as_recorded(root), added[1]))
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -101,7 +101,7 @@ def pytest_make_collect_report(collector):
     path_before = _path_counts()
     modules_before = set(sys.modules)
     yield
-    _after(_module_name(path), "import", path_before, modules_before)
+    _record_step(_module_name(path), "import", path_before, modules_before)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -109,7 +109,7 @@ def pytest_runtest_protocol(item, nextitem):
     path_before = _path_counts()
     modules_before = set(sys.modules)
     yield
-    _after(_module_name(item.path), "test", path_before, modules_before)
+    _record_step(_module_name(item.path), "test", path_before, modules_before)
 
 
 def pytest_sessionfinish(session, exitstatus):
