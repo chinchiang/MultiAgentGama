@@ -13,7 +13,7 @@
 
 ### 修正
 
-- 產生的 Python 測試只靠同一批次另一個測試加上的 `sys.path` 路徑才匯入得到模組時（目標的腳本在匯入時 `sys.path.insert`），現在記成證據缺口 `order_dependent_imports`：它的結果取決於批次的順序。執行目錄裡的 harness conftest 在本機與 docker 沙盒記錄匯入；記錄不存在或讀不了是 `import_order_unchecked` 缺口，不當成「沒有汙染」。之前這種結果被當成一般的已執行的證據（#375）。
+- 產生的 Python 測試只靠同一批次另一個測試加上的 `sys.path` 路徑才匯入得到模組時（目標的腳本在匯入時 `sys.path.insert`），現在記成證據缺口 `order_dependent_imports`：它的結果取決於批次的順序。執行目錄裡的 harness conftest 在本機與 docker 沙盒記錄匯入；記錄不存在或讀不了是 `import_order_unchecked` 缺口，不當成「沒有汙染」。缺口對每個受影響的測試寫出那條路徑、加上它的測試，以及它是在匯入時還是測試中加上的。之前這種結果被當成一般的已執行的證據（#375）。
 
 ### 工程
 

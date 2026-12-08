@@ -13,7 +13,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
-- A generated Python test that imports a module only through a `sys.path` entry another test of the same batch added (a target script doing `sys.path.insert` on import) is now an Evidence gap, `order_dependent_imports`: its result depended on the batch order. A harness conftest in the run directory records the imports in the local and the docker sandbox; a missing or unreadable record is the `import_order_unchecked` gap, never "no leak". Before, such a result counted as ordinary Executed evidence (#375).
+- A generated Python test that imports a module only through a `sys.path` entry another test of the same batch added (a target script doing `sys.path.insert` on import) is now an Evidence gap, `order_dependent_imports`: its result depended on the batch order. A harness conftest in the run directory records the imports in the local and the docker sandbox; a missing or unreadable record is the `import_order_unchecked` gap, never "no leak". The gap names, for each affected test, the entry and the test that added it, and whether it was added at import or in a test. Before, such a result counted as ordinary Executed evidence (#375).
 
 ### Engineering
 
