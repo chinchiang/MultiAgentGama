@@ -8,6 +8,7 @@
 
 ### 新增
 
+- `global.python_paths` 列出產生的 Python 測試額外放上 `sys.path` 的目錄（相對於目標），給「經由目標根目錄以外的原始碼根匯入自己程式碼」的目標使用（這類目標的 CI 會手動設 `PYTHONPATH`）。這些目錄排在目標與其上層目錄之後、pytest 的 `prepend` 模式會加入的目錄之前，本機與 docker 沙盒以及突變批次都適用；載入時檢查（相對路徑的清單、不得重複）、稽核開始前再檢查（目標內存在的目錄），都以 exit 5 結束；也納入「與測試執行器同名的模組」檢查。可用兩種名稱匯入的模組會載入兩次，見 `docs/configuration.md`（#374）。
 - 產生的 Python 測試可以匯入「用裸名稱匯入同層模組」的目標測試模組（`tests/test_a.py` 裡的 `from test_b import x`），和 pytest 預設的 `prepend` 匯入模式一樣：header 另外把 pytest 會放上 `sys.path` 的目錄，也就是從每個 pytest 會收集的檔案（`test_*.py`、`*_test.py`、`conftest.py`）往上第一個沒有 `__init__.py` 的目錄，放上 `sys.path`，排在目標與其上層目錄之後，目標根目錄裡的同名模組仍然優先。本機與 docker 沙盒都一樣，每個加入的目錄每次執行在 INFO 記一次（突變批次在副本裡加入它們，但不記錄）。之前這種測試會以 `ModuleNotFoundError` 結束為 ERROR（#373）。
 
 ### 工程
