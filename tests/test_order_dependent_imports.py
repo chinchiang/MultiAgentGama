@@ -45,15 +45,35 @@ def test_an_import_through_an_entry_an_earlier_module_added_is_recorded(tmp_path
     ]
 
 
+def test_a_package_imported_through_an_entry_another_module_added_is_recorded(tmp_path):
+    """#375：經由汙染的路徑 import 的是套件（lib/pkg/__init__.py）時，import 根是 lib/，不是 lib/pkg/，照樣記成一筆。
+    #375: when what is imported through the leaked entry is a package (lib/pkg/__init__.py), its import root is lib/,
+    not lib/pkg/, and it is recorded all the same."""
+    _adder_target(tmp_path)
+    (tmp_path / "lib" / "pkg").mkdir()
+    (tmp_path / "lib" / "pkg" / "__init__.py").write_text("P = 1\n", encoding="utf-8")
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite([
+        _test("A", "import scripts.adder\n\ndef test_a():\n    assert True\n"),
+        _test("B", "import pkg\n\ndef test_b():\n    assert pkg.P == 1\n"),
+    ], working_dir=str(tmp_path))
+    assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
+    assert suite.order_dependent_imports == [
+        OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib")),
+    ]
+
+
 def test_a_module_that_adds_an_entry_and_imports_through_it_itself_is_not_recorded(tmp_path):
-    """#375：同一個步驟自己加上路徑、自己 import，跟順序無關，不記錄。
-    #375: a step that adds an entry and imports through it itself does not depend on order and is not recorded."""
+    """#375：同一個步驟自己加上路徑、自己 import，跟順序無關，不記錄。批次裡另有一個模組，才會檢查記錄（只有一個模組的
+    批次不檢查）。
+    #375: a step that adds an entry and imports through it itself does not depend on order and is not recorded. The
+    batch holds a second module, so the record is checked (a one-module batch is not)."""
     _adder_target(tmp_path)
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite([
         _test("A", "import scripts.adder\nimport helper\n\ndef test_a():\n    assert helper.X == 1\n"),
+        _test("B", "def test_b():\n    assert 1 == 1\n"),
     ], working_dir=str(tmp_path))
-    assert suite.results[0].status.value == "PASSED", suite.results[0].failure_reason
-    assert suite.order_dependent_imports == []
+    assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
+    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (0, [])
 
 
 def test_an_entry_a_test_adds_at_run_time_is_recorded_for_a_later_test(tmp_path):
