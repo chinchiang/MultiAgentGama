@@ -386,19 +386,6 @@ class TestSuiteExecutor:
                 coverage_target=working_dir,
                 support_files={CONFTEST_NAME: conftest},
             )
-            record = parse_record(run.import_record)
-            if import_order is not None:
-                # 讀不到、解析不了的記錄，或沒有收集記錄的模組：無法確認，不當成「沒有汙染」
-                # A record that cannot be read or parsed, or a module without a collection record: unchecked, never
-                # read as "no leak"
-                import_order.unchecked += len([m for m in module_to_idx if record is None or m not in record[0]])
-                import_order.imports.extend(
-                    OrderDependentImport(test_id=unique_ids[module_to_idx[step]],
-                                         added_by=unique_ids[module_to_idx[added_by]],
-                                         entry=host_entry(working_dir, entry))
-                    for step, added_by, entry in (record[1] if record is not None else [])
-                    if step in module_to_idx and added_by in module_to_idx
-                )
             coverage_pct = run.coverage_pct
             if run.exit_code == TIMEOUT_EXIT_CODE and len(files) > 1:
                 # 一個卡住的測試不能讓整個批次作廢：用各自的預算重跑每個模組
@@ -406,9 +393,26 @@ class TestSuiteExecutor:
                 logger.warning(bi("批次執行逾時；逐一重新執行每個測試模組以找出卡住的測試。",
                                   "Batch run timed out; re-running each test module individually to isolate the hang."))
                 coverage_pct = None
+                # 逾時後逐一重跑時每個模組各自一個行程，模組之間不可能互相汙染，批次那份不完整的記錄不採用（#375）
+                # After a timeout each module reruns in its own process, where modules cannot leak into each other, so
+                # the batch's incomplete record is not used (#375)
                 outcomes = self._run_individually(files, working_dir, sandbox, language)
             else:
                 cases = parse_junit(run.junit_xml, language)
+                record = parse_record(run.import_record)
+                # 只有一個模組時不可能有跨模組的汙染，不需要記錄 ／ A single module cannot leak across modules: no record needed
+                if import_order is not None and len(module_to_idx) > 1:
+                    # 讀不到、解析不了的記錄，或沒有收集記錄的模組：無法確認，不當成「沒有汙染」
+                    # A record that cannot be read or parsed, or a module without a collection record: unchecked, never
+                    # read as "no leak"
+                    import_order.unchecked += len([m for m in module_to_idx if record is None or m not in record[0]])
+                    import_order.imports.extend(
+                        OrderDependentImport(test_id=unique_ids[module_to_idx[step]],
+                                             added_by=unique_ids[module_to_idx[added_by]],
+                                             entry=host_entry(working_dir, entry))
+                        for step, added_by, entry in (record[1] if record is not None else [])
+                        if step in module_to_idx and added_by in module_to_idx
+                    )
                 batch_timeout = sandbox.timeout_seconds if run.exit_code == TIMEOUT_EXIT_CODE else None
                 outcomes = {
                     module: ModuleOutcome(

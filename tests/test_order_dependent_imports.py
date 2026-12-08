@@ -149,3 +149,29 @@ def test_a_complete_record_leaves_no_module_unchecked(tmp_path):
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
         _two_modules(), working_dir=str(tmp_path))
     assert suite.unchecked_import_modules == 0
+
+
+def test_a_batch_timeout_with_per_module_reruns_leaves_no_module_unchecked(tmp_path):
+    """#375：批次逾時後每個模組在各自的行程重跑，報告採用重跑的結果；重跑時模組之間不可能互相汙染，所以批次那份
+    不完整的記錄不會讓模組被算成無法確認。
+    #375: after a batch timeout each module reruns in its own process and the report takes the rerun's result; modules
+    cannot leak into each other there, so the batch's incomplete record leaves no module unchecked."""
+    _adder_target(tmp_path)
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=3), per_test_timeout_seconds=3)
+    suite = executor.execute_test_suite([
+        _test("A", "import time\n\ndef test_a():\n    time.sleep(10)\n    assert True\n"),
+        _test("B", "def test_b():\n    assert 1 == 1\n"),
+    ], working_dir=str(tmp_path))
+    assert "timed out" in (suite.results[0].failure_reason or ""), suite.results[0].failure_reason
+    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (0, [])
+
+
+def test_a_single_module_batch_needs_no_record(tmp_path):
+    """#375：只有一個模組的批次不可能有跨模組的汙染；它逾時、沒有記錄，也不算無法確認。
+    #375: a batch of one module cannot leak across modules; when it times out with no record it is not unchecked."""
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=2), per_test_timeout_seconds=2)
+    suite = executor.execute_test_suite([
+        _test("A", "import time\n\ndef test_a():\n    time.sleep(10)\n    assert True\n"),
+    ], working_dir=str(tmp_path))
+    assert "timed out" in (suite.results[0].failure_reason or ""), suite.results[0].failure_reason
+    assert suite.unchecked_import_modules == 0
