@@ -80,6 +80,70 @@ def test_parent_dir_module_does_not_shadow_the_target(executor, tmp_path):
     assert results[0].status == TestStatus.PASSED, results[0].failure_reason
 
 
+def test_a_target_test_module_imports_its_sibling_by_bare_name(executor, tmp_path):
+    """#373：目標的 tests/ 沒有 __init__.py 時，pytest 的 prepend 模式會把它放上 sys.path，所以
+    tests/test_a.py 的 `from test_b import x` 在目標自己的 pytest 下可行；匯入 tests.test_a 的產生測試也要可行。
+    #373: with no __init__.py in the target's tests/, pytest's prepend mode puts it on sys.path, so
+    tests/test_a.py's `from test_b import x` works under the target's own pytest; a generated test importing
+    tests.test_a must work too."""
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_b.py").write_text("x = 1\n", encoding="utf-8")
+    (tests_dir / "test_a.py").write_text("from test_b import x\n", encoding="utf-8")
+    results = executor.execute_test_suite(
+        [_test("A", "from tests.test_a import x\n\ndef test_x():\n    assert x == 1", test_type="whitebox_unit")],
+        working_dir=str(tmp_path),
+    ).results
+    assert results[0].status == TestStatus.PASSED, results[0].failure_reason
+
+
+def test_each_added_test_directory_is_logged_once_per_run(executor, tmp_path, caplog):
+    """#373：報告讀者要看得出裸名稱匯入為什麼解析得到，所以每個加入的目錄在 INFO 記一次；同一次執行再跑一批不再記。
+    #373: a report reader must be able to see why a bare-name import resolved, so each added directory is logged
+    once at INFO; another batch in the same run does not log it again."""
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_b.py").write_text("x = 1\n", encoding="utf-8")
+    suite = [_test("A", "def test_a():\n    assert True", test_type="whitebox_unit")]
+    with caplog.at_level("INFO", logger="VibeHarness.TestExecutor"):
+        executor.execute_test_suite(suite, working_dir=str(tmp_path))
+        executor.execute_test_suite(suite, working_dir=str(tmp_path))
+    lines = [r.getMessage() for r in caplog.records if str(tests_dir) in r.getMessage()]
+    assert len(lines) == 1, lines
+    assert "Target test directory on sys.path" in lines[0]
+
+
+def test_a_target_root_module_wins_over_a_same_named_one_in_a_test_directory(executor, tmp_path):
+    """#373：測試目錄排在目標根目錄之後，所以 `import utils` 拿到根目錄的 utils.py，不是 tests/utils.py。
+    #373: test directories go after the target root, so `import utils` gets the root's utils.py, not tests/utils.py."""
+    (tmp_path / "utils.py").write_text("WHO = 'root'\n", encoding="utf-8")
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "utils.py").write_text("WHO = 'tests'\n", encoding="utf-8")
+    (tests_dir / "test_u.py").write_text("import utils\n", encoding="utf-8")
+    results = executor.execute_test_suite(
+        [_test("A", "import utils\n\ndef test_who():\n    assert utils.WHO == 'root'", test_type="whitebox_unit")],
+        working_dir=str(tmp_path),
+    ).results
+    assert results[0].status == TestStatus.PASSED, results[0].failure_reason
+
+
+def test_a_test_directory_with_an_init_file_is_not_put_on_sys_path(executor, tmp_path):
+    """#373：有 __init__.py 的測試目錄是套件，pytest 不把它本身放上 sys.path，所以它的 helper 不能用裸名稱匯入。
+    #373: a test directory with an __init__.py is a package that pytest does not put on sys.path itself, so its
+    helper cannot be imported by bare name."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "test_c.py").write_text("", encoding="utf-8")
+    (pkg / "helper.py").write_text("", encoding="utf-8")
+    code = "import pytest\n\ndef test_bare():\n    with pytest.raises(ModuleNotFoundError):\n        import helper"
+    results = executor.execute_test_suite(
+        [_test("A", code, test_type="whitebox_unit")], working_dir=str(tmp_path),
+    ).results
+    assert results[0].status == TestStatus.PASSED, results[0].failure_reason
+
+
 # --- 執行器：誠實歸因沙盒／報告的失敗 -------------------------------------------------------
 # --- Executor: honest attribution of sandbox/report failures -------------------------------------
 

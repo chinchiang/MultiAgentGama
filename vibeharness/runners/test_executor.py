@@ -3,13 +3,14 @@ import os
 import time
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, List, Tuple, Optional, Dict
+from typing import Any, Callable, List, Set, Tuple, Optional, Dict
 from vibeharness.core.models import GeneratedTest, TestExecutionResult, unique_test_ids
 from vibeharness.core.sandbox import (
     REASON_JS_COVERAGE_UNSUPPORTED as REASON_JS_COVERAGE_UNSUPPORTED, NodeRuntime, Sandbox, SandboxUnavailableError,
     TIMEOUT_EXIT_CODE,
 )
 from vibeharness.core.codecheck import prepare_test_code, split_future_imports
+from vibeharness.core.settings import SKIPPED_DIRS
 # 使用者可見的原因字串與工具匯入 ／ user-visible reason strings and helper imports
 from vibeharness.core.jscoverage import JsLineCoverage
 from vibeharness.core.i18n import bi
@@ -70,6 +71,27 @@ class SuiteResult:
     node_runtime: Optional[NodeRuntime] = None
 
 
+def _collected_by_pytest(name: str) -> bool:
+    return name == "conftest.py" or (name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")))
+
+
+def prepend_test_dirs(target_dir: str) -> List[str]:
+    """目標底下（不含目標本身）放有 pytest 會收集的檔案（`test_*.py`、`*_test.py`、`conftest.py`）、又沒有
+    `__init__.py` 的目錄，排序後的絕對路徑：pytest 的 `prepend` 匯入模式會把這些目錄放上 sys.path，目標自己的測試
+    因此能用裸名稱匯入同層模組（#373）。略過 SKIPPED_DIRS 與以 `.` 開頭的目錄，不跟隨符號連結。
+    The sorted absolute paths of the directories under the target (not the target itself) that hold files pytest
+    collects (`test_*.py`, `*_test.py`, `conftest.py`) and have no `__init__.py`: pytest's `prepend` import mode puts
+    them on sys.path, so the target's own tests can import sibling modules by bare name (#373). SKIPPED_DIRS and
+    directories starting with `.` are skipped, and symbolic links are not followed."""
+    root = os.path.abspath(target_dir)
+    found = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and not d.startswith(".")]
+        if current != root and "__init__.py" not in files and any(_collected_by_pytest(f) for f in files):
+            found.append(current)
+    return sorted(found)
+
+
 class TestSuiteExecutor:
     __test__ = False
     """
@@ -97,15 +119,26 @@ class TestSuiteExecutor:
         self._js_sandbox_resolved = False
         # 沒有 JS 沙盒的原因，與沙盒一起只解析一次 ／ Why there is no JS sandbox, resolved once along with it
         self._js_runner_problem: Optional[str] = None
+        # 這次執行已記錄過的測試目錄（#373），每個只記一次 ／ Test directories already logged in this run (#373), once each
+        self._logged_test_dirs: Set[str] = set()
 
     def reset_run_state(self) -> None:
-        """重設延遲解析的 JS 沙盒快取，讓後續不同目標（例如 JS → TS）重新建立正確的 NodeRuntime（#317）。
+        """重設延遲解析的 JS 沙盒快取，讓後續不同目標（例如 JS → TS）重新建立正確的 NodeRuntime（#317），並清空已記錄的
+        測試目錄（#373）。
         Resets the lazily resolved JS sandbox cache so a subsequent run on another target (e.g. JS -> TS) builds a
-        fresh NodeRuntime (#317)."""
+        fresh NodeRuntime (#317), and clears the logged test directories (#373)."""
         self._js_sandbox = None
         self._node_runtime = None
         self._js_sandbox_resolved = False
         self._js_runner_problem = None
+        self._logged_test_dirs = set()
+
+    def _log_test_dirs(self, working_dir: str) -> None:
+        for d in prepend_test_dirs(working_dir):
+            if d not in self._logged_test_dirs:
+                self._logged_test_dirs.add(d)
+                logger.info(bi(f"目標的測試目錄放上 sys.path，可用裸名稱匯入（pytest 的 prepend 模式）：{d}",
+                               f"Target test directory on sys.path for bare-name imports (pytest prepend mode): {d}"))
 
     def _js_sandbox_or_none(self) -> Optional[Sandbox]:
         if not self._js_sandbox_resolved:
@@ -211,6 +244,10 @@ class TestSuiteExecutor:
             # proj\app\utils.py) would shadow the target module under test.
             f"sys.path.insert(0, {parent_dir!r})",
             f"sys.path.insert(0, {abs_target!r})",
+            # 目標的測試目錄排在目標與父目錄之後（#373）：目標根目錄裡同名的模組仍然優先
+            # The target's test directories go after the target and its parent (#373): a same-named module in the
+            # target root still wins
+            *(f"sys.path.insert(2, {d!r})" for d in reversed(prepend_test_dirs(abs_target))),
             "# --- VibeHarness Auto-Generated Test ---",
         ])
 
@@ -270,6 +307,8 @@ class TestSuiteExecutor:
         coverage_problem: Optional[str] = None
         if not files:
             return None, None
+        if not is_js:
+            self._log_test_dirs(working_dir)
         logger.info(bi(f"在沙盒中執行 {len(files)} 個 {language} 測試模組（coverage={collect_coverage}）...",
                        f"Executing {len(files)} {language} test module(s) in sandbox (coverage={collect_coverage})..."))
         if is_js:
