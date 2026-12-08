@@ -80,6 +80,65 @@ def test_parent_dir_module_does_not_shadow_the_target(executor, tmp_path):
     assert results[0].status == TestStatus.PASSED, results[0].failure_reason
 
 
+@pytest.mark.parametrize("python_paths, expected", [(("app",), TestStatus.PASSED), ((), TestStatus.ERROR)])
+def test_a_listed_python_path_lets_a_generated_test_import_through_it(tmp_path, python_paths, expected):
+    """#374：global.python_paths 列出的目錄放上 sys.path，`import backend.db` 經由 app/ 解析得到；沒列時是 ERROR。
+    #374: a directory listed in global.python_paths goes on sys.path, so `import backend.db` resolves through app/;
+    unlisted, the test ends as ERROR."""
+    backend = tmp_path / "app" / "backend"
+    backend.mkdir(parents=True)
+    (backend / "__init__.py").write_text("", encoding="utf-8")
+    (backend / "db.py").write_text("NAME = 'db'\n", encoding="utf-8")
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60), python_paths=python_paths)
+    results = executor.execute_test_suite(
+        [_test("A", "import backend.db\n\ndef test_db():\n    assert backend.db.NAME == 'db'", test_type="whitebox_unit")],
+        working_dir=str(tmp_path),
+    ).results
+    assert results[0].status == expected, results[0].failure_reason
+    if expected == TestStatus.ERROR:
+        assert "No module named 'backend'" in results[0].failure_reason
+
+
+def test_listed_python_paths_sit_between_the_target_root_and_the_test_directories(tmp_path):
+    """#374：順序是目標根目錄 → 上層目錄 → python_paths → #373 的測試目錄：根目錄的 utils 勝過列出目錄的 utils，
+    列出目錄的 helper 勝過測試目錄的 helper。
+    #374: the order is target root, parent, python_paths, then #373's test directories: the root's utils wins over a
+    listed directory's, and a listed directory's helper wins over a test directory's."""
+    (tmp_path / "utils.py").write_text("WHO = 'root'\n", encoding="utf-8")
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "utils.py").write_text("WHO = 'lib'\n", encoding="utf-8")
+    (lib / "helper.py").write_text("WHO = 'lib'\n", encoding="utf-8")
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_t.py").write_text("", encoding="utf-8")
+    (tests_dir / "helper.py").write_text("WHO = 'tests'\n", encoding="utf-8")
+    code = ("import utils, helper\n\ndef test_order():\n"
+            "    assert (utils.WHO, helper.WHO) == ('root', 'lib')")
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60), python_paths=("lib",))
+    results = executor.execute_test_suite(
+        [_test("A", code, test_type="whitebox_unit")], working_dir=str(tmp_path)).results
+    assert results[0].status == TestStatus.PASSED, results[0].failure_reason
+
+
+def test_a_listed_directory_that_is_also_a_test_directory_goes_on_sys_path_once(tmp_path, caplog):
+    """#374：同時是 python_paths 項目與 #373 測試目錄的目錄只插入一次，INFO 也只記一次（算成 python_paths）。
+    #374: a directory that is both a python_paths entry and a #373 test directory is inserted once and logged once
+    (as a python_paths entry)."""
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_t.py").write_text("", encoding="utf-8")
+    code = f"import sys\n\ndef test_once():\n    assert sys.path.count({str(tests_dir)!r}) == 1, sys.path"
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60), python_paths=("tests",))
+    with caplog.at_level("INFO", logger="VibeHarness.TestExecutor"):
+        results = executor.execute_test_suite(
+            [_test("A", code, test_type="whitebox_unit")], working_dir=str(tmp_path)).results
+    assert results[0].status == TestStatus.PASSED, results[0].failure_reason
+    lines = [r.getMessage() for r in caplog.records if str(tests_dir) in r.getMessage()]
+    assert len(lines) == 1, lines
+    assert "global.python_paths" in lines[0]
+
+
 def test_a_target_test_module_imports_its_sibling_by_bare_name(executor, tmp_path):
     """#373：目標的 tests/ 沒有 __init__.py 時，pytest 的 prepend 模式會把它放上 sys.path，所以
     tests/test_a.py 的 `from test_b import x` 在目標自己的 pytest 下可行；匯入 tests.test_a 的產生測試也要可行。
