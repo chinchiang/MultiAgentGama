@@ -306,19 +306,22 @@ def test_container_imports_a_target_test_module_that_imports_its_sibling_by_bare
 
 
 @docker_only
-def test_container_imports_through_a_listed_python_path(tmp_path):
-    """#374：容器裡也一樣，global.python_paths 的目錄經由 header 放上 sys.path（路徑改寫成容器內的掛載點）。
+@pytest.mark.parametrize("python_paths, expected", [(("app",), TestStatus.PASSED), ((), TestStatus.ERROR)])
+def test_container_imports_through_a_listed_python_path(tmp_path, python_paths, expected):
+    """#374：容器裡也一樣，global.python_paths 的目錄經由 header 放上 sys.path（路徑改寫成容器內的掛載點）；沒列時是 ERROR。
     #374: the same holds in the container: a global.python_paths directory reaches sys.path through the header
-    (rewritten to the mount)."""
+    (rewritten to the mount); unlisted, the test ends as ERROR."""
     target = tmp_path / "proj"
     backend = target / "app" / "backend"
     backend.mkdir(parents=True)
     (backend / "__init__.py").write_text("", encoding="utf-8")
     (backend / "db.py").write_text("NAME = 'db'\n", encoding="utf-8")
-    suite = TestSuiteExecutor(DockerSandbox(timeout_seconds=120), python_paths=("app",)).execute_test_suite(
+    suite = TestSuiteExecutor(DockerSandbox(timeout_seconds=120), python_paths=python_paths).execute_test_suite(
         [_test("A", "import backend.db\n\ndef test_db():\n    assert backend.db.NAME == 'db'\n")], working_dir=str(target)
     )
-    assert suite.results[0].status == TestStatus.PASSED, suite.results[0].failure_reason
+    assert suite.results[0].status == expected, suite.results[0].failure_reason
+    if expected == TestStatus.ERROR:
+        assert "No module named 'backend'" in suite.results[0].failure_reason
 
 
 @docker_only
