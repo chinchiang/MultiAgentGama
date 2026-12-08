@@ -3,6 +3,7 @@
 #375: in one pytest process, when a generated test's import resolves only through a sys.path entry another test
 added, the executor records it (`SuiteResult.order_dependent_imports`) and the gate turns it into an Evidence gap."""
 import dataclasses
+import os
 
 import pytest
 
@@ -300,5 +301,38 @@ def test_a_step_that_inserts_an_entry_already_added_imports_through_it_itself(tm
         _test("B", f"import sys\nsys.path.insert(0, {str(tmp_path / 'lib')!r})\nimport helper\n\n"
                    "def test_b():\n    assert helper.X == 1\n"),
     ], working_dir=str(tmp_path))
+    assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
+    assert suite.order_dependent_imports == []
+
+
+def test_a_resolved_spelling_of_a_baseline_directory_does_not_trigger(tmp_path, monkeypatch):
+    """#375：暫存目錄在 symlink 底下時（macOS 的 /var → /private/var），目標的腳本用 resolve() 插入的目標根目錄，和
+    header 插的是同一個目錄、字串卻不同；之後從目標根目錄 import 的模組不能被當成依賴那個腳本。
+    #375: with the temporary directory under a symlink (macOS's /var -> /private/var), the target root a target script
+    inserts with resolve() is the directory the header inserts, spelled differently; a module later imported from the
+    target root must not count as depending on that script."""
+    import tempfile
+
+    real = tmp_path / "real_tmp"
+    real.mkdir()
+    link = tmp_path / "link_tmp"
+    try:
+        os.symlink(real, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    monkeypatch.setattr(tempfile, "tempdir", str(link))
+    target = tmp_path / "proj"
+    (target / "scripts").mkdir(parents=True)
+    (target / "scripts" / "resolver.py").write_text(
+        "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parent.parent))\n",
+        encoding="utf-8")
+    (target / "root_mod.py").write_text("R = 1\n", encoding="utf-8")
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite([
+        # A 在測試執行時才插入：每個模組的 header 匯入時會把目標根目錄重新插到最前面，收集時插入的會被擠到後面
+        # A inserts at test time: each module's header puts the target root back at the front on import, which would
+        # push an entry inserted during collection behind it
+        _test("A", "def test_a():\n    import scripts.resolver\n    assert scripts.resolver\n"),
+        _test("B", "def test_b():\n    import root_mod\n    assert root_mod.R == 1\n"),
+    ], working_dir=str(target))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
     assert suite.order_dependent_imports == []
