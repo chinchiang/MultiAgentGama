@@ -159,6 +159,10 @@ _order_import_model = getattr(_models, "OrderDependentImport", None)
 def _order_import(test_id, added_by, entry, added_during="import"):
     return _order_import_model(test_id=test_id, added_by=added_by, entry=entry, added_during=added_during)
 
+
+def _import_order(leaks=(), unchecked_modules=0):
+    return _models.ImportOrderEvidence(leaks=list(leaks), unchecked_modules=unchecked_modules)
+
 GAP_CASES = {
     GapCode.BUDGET_EXHAUSTED: lambda e: replace(e, call_log=[_call("simulated", BUDGET_EXHAUSTED_REASON)]),
     GapCode.CACHE_MISS: lambda e: replace(e, call_log=[_call("simulated", CACHE_MISS_REASON)]),
@@ -188,10 +192,10 @@ GAP_CASES = {
     GapCode.TESTS_NOT_RUN: lambda e: _with(e, "execution", wb_results=[_result("WB-T-01", TestStatus.ERROR)]),
     **({GapCode.RUNNER_SHADOWED: lambda e: _with(e, "execution", runner_shadows=["/srv/app/pytest.py"])}
        if hasattr(GapCode, "RUNNER_SHADOWED") else {}),
-    **({GapCode.ORDER_DEPENDENT_IMPORTS: lambda e: _with(e, "execution", order_dependent_imports=[
-        _order_import("WB-T-01", "BB-T-01", "/srv/app/lib")])}
+    **({GapCode.ORDER_DEPENDENT_IMPORTS: lambda e: _with(e, "execution", import_order=_import_order([
+        _order_import("WB-T-01", "BB-T-01", "/srv/app/lib")]))}
        if hasattr(GapCode, "ORDER_DEPENDENT_IMPORTS") else {}),
-    **({GapCode.IMPORT_ORDER_UNCHECKED: lambda e: _with(e, "execution", unchecked_import_modules=2)}
+    **({GapCode.IMPORT_ORDER_UNCHECKED: lambda e: _with(e, "execution", import_order=_import_order(unchecked_modules=2))}
        if hasattr(GapCode, "IMPORT_ORDER_UNCHECKED") else {}),
     GapCode.MUTATION_NO_CONCLUSION: lambda e: _with(e, "execution", mutation_report=MutationReport(skipped_reason="no tests")),
     GapCode.MUTATION_BELOW_THRESHOLD: lambda e: _with(e, "execution", mutation_report=MutationReport(score=50.0, survived=1)),
@@ -269,12 +273,12 @@ def test_order_dependent_import_gaps_name_the_tests_the_adding_test_and_the_entr
     # WB-T-01 有兩筆（兩條路徑）：仍然算一個測試、只列第一筆 ／ WB-T-01 has two (two entries): still one test, first listed
     leaks = [_order_import("WB-T-01", "WB-T-00", "/srv/app/lib"), _order_import("WB-T-01", "WB-T-00", "/srv/app/more"),
              *(_order_import(f"WB-T-0{i}", "WB-T-00", "/srv/app/lib") for i in range(2, 7))]
-    evidence = _with(clean(), "execution", order_dependent_imports=leaks, unchecked_import_modules=3)
+    evidence = _with(clean(), "execution", import_order=_import_order(leaks, unchecked_modules=3))
     gaps = {g.code: g.message for g in evaluate(evidence).gaps}
     leak = gaps[GapCode.ORDER_DEPENDENT_IMPORTS]
     assert "6 generated test(s) imported a module only through a sys.path entry another test of the batch added" in leak
     assert "WB-T-01 (via /srv/app/lib, added by WB-T-00 at import)" in leak and "WB-T-05" in leak, leak
-    in_test = _with(clean(), "execution", order_dependent_imports=[_order_import("WB-T-01", "WB-T-00", "/l", "test")])
+    in_test = _with(clean(), "execution", import_order=_import_order([_order_import("WB-T-01", "WB-T-00", "/l", "test")]))
     assert "added by WB-T-00 in a test" in next(g.message for g in evaluate(in_test).gaps
                                                  if g.code is GapCode.ORDER_DEPENDENT_IMPORTS)
     assert "WB-T-06" not in leak and "/srv/app/more" not in leak and leak.endswith(" …"), leak

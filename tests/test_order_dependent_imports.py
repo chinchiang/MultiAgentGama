@@ -1,7 +1,7 @@
 """#375：同一個 pytest 行程裡，一個產生的測試只靠另一個測試加上的 sys.path 路徑才 import 得到時，執行器記錄下來
-（`SuiteResult.order_dependent_imports`），閘門再記成證據缺口。
+（`SuiteResult.import_order`），閘門再記成證據缺口。
 #375: in one pytest process, when a generated test's import resolves only through a sys.path entry another test
-added, the executor records it (`SuiteResult.order_dependent_imports`) and the gate turns it into an Evidence gap."""
+added, the executor records it (`SuiteResult.import_order`) and the gate turns it into an Evidence gap."""
 import dataclasses
 import os
 
@@ -41,7 +41,7 @@ def test_an_import_through_an_entry_an_earlier_module_added_is_recorded(tmp_path
         _test("B", "import helper\n\ndef test_b():\n    assert helper.X == 1\n"),
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
-    assert suite.order_dependent_imports == [
+    assert suite.import_order.leaks == [
         OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"), added_during="import"),
     ]
 
@@ -58,7 +58,7 @@ def test_a_package_imported_through_an_entry_another_module_added_is_recorded(tm
         _test("B", "import pkg\n\ndef test_b():\n    assert pkg.P == 1\n"),
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
-    assert suite.order_dependent_imports == [
+    assert suite.import_order.leaks == [
         OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"), added_during="import"),
     ]
 
@@ -74,7 +74,7 @@ def test_a_module_that_adds_an_entry_and_imports_through_it_itself_is_not_record
         _test("B", "def test_b():\n    assert 1 == 1\n"),
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
-    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (0, [])
+    assert (suite.import_order.unchecked_modules, suite.import_order.leaks) == (0, [])
 
 
 def test_an_entry_a_test_adds_at_run_time_is_recorded_for_a_later_test(tmp_path):
@@ -87,7 +87,7 @@ def test_an_entry_a_test_adds_at_run_time_is_recorded_for_a_later_test(tmp_path)
         _test("B", "def test_b():\n    import helper\n    assert helper.X == 1\n"),
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
-    assert suite.order_dependent_imports == [
+    assert suite.import_order.leaks == [
         OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"), added_during="test"),
     ]
 
@@ -110,7 +110,7 @@ def test_the_entries_the_header_inserts_never_trigger(tmp_path):
         _test("B", "import root_mod, sibling, listed\n\ndef test_b():\n    assert (root_mod.R, sibling.S, listed.L) == (1, 1, 1)\n"),
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
-    assert suite.order_dependent_imports == []
+    assert suite.import_order.leaks == []
 
 
 def _two_modules():
@@ -154,7 +154,7 @@ def test_a_missing_broken_or_partial_record_counts_the_unchecked_modules(tmp_pat
     monkeypatch.setattr(executor.sandbox, "execute_pytest_files", with_record)
     suite = executor.execute_test_suite(_two_modules(), working_dir=str(tmp_path))
     assert replaced and replaced[0] is not None, "the real record was never produced and replaced"
-    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (unchecked, [])
+    assert (suite.import_order.unchecked_modules, suite.import_order.leaks) == (unchecked, [])
 
 
 def test_a_record_over_the_size_cap_counts_every_module_as_unchecked(tmp_path, monkeypatch):
@@ -167,7 +167,7 @@ def test_a_record_over_the_size_cap_counts_every_module_as_unchecked(tmp_path, m
     monkeypatch.setattr(sandbox_module, "MAX_REPORT_BYTES", 10)
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
         _two_modules(), working_dir=str(tmp_path))
-    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (2, [])
+    assert (suite.import_order.unchecked_modules, suite.import_order.leaks) == (2, [])
     # 拒絕的原因和 JUnit 報告的一樣併進 stderr，這裡經由 ERROR 的原因看得到（JUnit 報告也超過了這個上限）
     # The refusal's reason goes into stderr as the JUnit report's does, seen here through the ERROR reason (the JUnit
     # report exceeds this cap too)
@@ -181,7 +181,7 @@ def test_a_complete_record_leaves_no_module_unchecked(tmp_path):
     _adder_target(tmp_path)
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
         _two_modules(), working_dir=str(tmp_path))
-    assert suite.unchecked_import_modules == 0
+    assert suite.import_order.unchecked_modules == 0
 
 
 def test_a_batch_timeout_with_per_module_reruns_leaves_no_module_unchecked(tmp_path):
@@ -196,7 +196,7 @@ def test_a_batch_timeout_with_per_module_reruns_leaves_no_module_unchecked(tmp_p
         _test("B", "def test_b():\n    assert 1 == 1\n"),
     ], working_dir=str(tmp_path))
     assert "timed out" in (suite.results[0].failure_reason or ""), suite.results[0].failure_reason
-    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (0, [])
+    assert (suite.import_order.unchecked_modules, suite.import_order.leaks) == (0, [])
 
 
 def test_a_single_module_batch_needs_no_record(tmp_path):
@@ -207,7 +207,7 @@ def test_a_single_module_batch_needs_no_record(tmp_path):
         _test("A", "import time\n\ndef test_a():\n    time.sleep(10)\n    assert True\n"),
     ], working_dir=str(tmp_path))
     assert "timed out" in (suite.results[0].failure_reason or ""), suite.results[0].failure_reason
-    assert suite.unchecked_import_modules == 0
+    assert suite.import_order.unchecked_modules == 0
 
 
 def test_a_target_module_named_like_a_serializer_does_not_change_the_record(tmp_path):
@@ -223,7 +223,7 @@ def test_a_target_module_named_like_a_serializer_does_not_change_the_record(tmp_
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
         _two_modules(), working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
-    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (
+    assert (suite.import_order.unchecked_modules, suite.import_order.leaks) == (
         0, [OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"), added_during="import")])
 
 
@@ -309,7 +309,7 @@ def test_a_step_that_inserts_an_entry_already_added_imports_through_it_itself(tm
                    "def test_b():\n    assert helper.X == 1\n"),
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
-    assert suite.order_dependent_imports == []
+    assert suite.import_order.leaks == []
 
 
 def test_a_resolved_spelling_of_a_baseline_directory_does_not_trigger(tmp_path, monkeypatch):
@@ -342,7 +342,7 @@ def test_a_resolved_spelling_of_a_baseline_directory_does_not_trigger(tmp_path, 
         _test("B", "def test_b():\n    import root_mod\n    assert root_mod.R == 1\n"),
     ], working_dir=str(target))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
-    assert suite.order_dependent_imports == []
+    assert suite.import_order.leaks == []
 
 
 @pytest.mark.parametrize("entry", [
@@ -370,7 +370,7 @@ def test_a_recorded_entry_is_redacted_then_cut(tmp_path, monkeypatch, entry):
     monkeypatch.setattr(executor.sandbox, "execute_pytest_files", with_record)
     suite = executor.execute_test_suite(_two_modules(), working_dir=str(tmp_path))
     assert replaced, "the record was never replaced"
-    [leak] = suite.order_dependent_imports
+    [leak] = suite.import_order.leaks
     assert "S3cretPassw0rd" not in leak.entry and len(leak.entry) <= ENTRY_MAX_CHARS + 1, leak.entry[:200]
     if len(entry) < ENTRY_MAX_CHARS:
         assert "REDACTED:url-credentials>" in leak.entry, leak.entry

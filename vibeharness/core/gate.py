@@ -17,7 +17,8 @@ from vibeharness.core.i18n import bi
 from vibeharness.core.llm_gateway import budget_exhausted_calls, cache_miss_calls, invalid_calls, simulated_calls
 from vibeharness.core.settings import UNCONFIGURED_ALIAS
 from vibeharness.core.models import (
-    AgentCallRecord, CappedHits, MutationReport, OrderDependentImport, ReviewFinding, StaticFinding,
+    AgentCallRecord, CappedHits, ImportOrderEvidence, MutationReport, OrderDependentImport, ReviewFinding,
+    StaticFinding,
     GeneratedTest, TestExecutionResult, ThreatModelReport,
 )
 from vibeharness.core.tally import EvidenceTally
@@ -141,8 +142,7 @@ class ExecutionEvidence:
     # 只靠同批次另一個測試加上的 sys.path 路徑才 import 得到的測試，以及沒有 import 記錄的 Python 測試模組數（#375）
     # Tests that imported only through a sys.path entry another test of the batch added, and the number of Python
     # test modules without an import record (#375)
-    order_dependent_imports: Sequence[OrderDependentImport] = ()
-    unchecked_import_modules: int = 0
+    import_order: ImportOrderEvidence = field(default_factory=ImportOrderEvidence)
 
 @dataclass(frozen=True)
 class GateEvidence:
@@ -371,9 +371,9 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
             f"The target has modules named like the test runner's ({shown}); they replace pytest or its plugins, "
             "so the Python test results cannot be trusted"
         ))
-    if ex.order_dependent_imports:
+    if ex.import_order.leaks:
         first_by_test: Dict[str, OrderDependentImport] = {}
-        for leak in ex.order_dependent_imports:
+        for leak in ex.import_order.leaks:
             first_by_test.setdefault(leak.test_id, leak)
         first = list(first_by_test.values())[:5]
         more = " …" if len(first_by_test) > 5 else ""
@@ -387,11 +387,11 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
             f"{len(first_by_test)} generated test(s) imported a module only through a sys.path entry another test of "
             f"the batch added, so their results depend on the batch order: {shown}"
         ))
-    if ex.unchecked_import_modules:
+    if ex.import_order.unchecked_modules:
         gap(GapCode.IMPORT_ORDER_UNCHECKED, bi(
-            f"{ex.unchecked_import_modules} 個 Python 測試模組的 import 記錄不存在或讀不了，無法確認它們的匯入是否依賴"
+            f"{ex.import_order.unchecked_modules} 個 Python 測試模組的 import 記錄不存在或讀不了，無法確認它們的匯入是否依賴"
             "另一個測試加上的 sys.path 路徑",
-            f"The import record of {ex.unchecked_import_modules} Python test module(s) is missing or could not be read, "
+            f"The import record of {ex.import_order.unchecked_modules} Python test module(s) is missing or could not be read, "
             "so whether their imports depended on another test's sys.path entry is unchecked"
         ))
     mutation_report = ex.mutation_report

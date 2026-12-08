@@ -4,7 +4,9 @@ import time
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Sequence, Set, Tuple, Optional, Dict
-from vibeharness.core.models import GeneratedTest, OrderDependentImport, TestExecutionResult, unique_test_ids
+from vibeharness.core.models import (
+    GeneratedTest, ImportOrderEvidence, OrderDependentImport, TestExecutionResult, unique_test_ids,
+)
 from vibeharness.core.sandbox import (
     REASON_JS_COVERAGE_UNSUPPORTED as REASON_JS_COVERAGE_UNSUPPORTED, NodeRuntime, Sandbox, SandboxUnavailableError,
     TIMEOUT_EXIT_CODE, python_path_dirs, same_directory,
@@ -63,25 +65,17 @@ class SuiteResult:
     `js_coverage_pct` are only set with collect_coverage (each covers its own language only), and
     `js_coverage_problem` says why JS/TS coverage was collected but could not be computed; `js_runner_problem` is only
     set when the suite holds JS/TS tests and no JS runner is available; `node_runtime` is the Node runtime resolved when
-    the suite holds JS/TS tests (None when the factory raised or none is configured). `order_dependent_imports` lists
-    the Python tests whose import resolved only through a sys.path entry another test of the batch added, and
-    `unchecked_import_modules` counts the Python test modules whose import record is missing (#375)."""
+    the suite holds JS/TS tests (None when the factory raised or none is configured). `import_order` holds the
+    Python tests whose import resolved only through a sys.path entry another test of the batch added, and the number of
+    Python test modules whose import record is missing (#375)."""
     results: List[TestExecutionResult]
     python_coverage_pct: Optional[float] = None
     js_coverage_pct: Optional[float] = None
     js_coverage_problem: Optional[str] = None
     js_runner_problem: Optional[str] = None
     node_runtime: Optional[NodeRuntime] = None
-    order_dependent_imports: List[OrderDependentImport] = field(default_factory=list)
-    unchecked_import_modules: int = 0
+    import_order: ImportOrderEvidence = field(default_factory=ImportOrderEvidence)
 
-
-@dataclass
-class _ImportOrder:
-    """一次 execute_test_suite 裡累積的 import 順序結果（#375） ／ The import-order results gathered in one
-    execute_test_suite call (#375)."""
-    imports: List[OrderDependentImport] = field(default_factory=list)
-    unchecked: int = 0
 
 
 def _collected_by_pytest(name: str) -> bool:
@@ -208,7 +202,7 @@ class TestSuiteExecutor:
         py_idx = [i for i, t in enumerate(tests) if t.language == "python"]
         js_idx = [i for i, t in enumerate(tests) if t.language != "python"]
 
-        import_order = _ImportOrder()
+        import_order = ImportOrderEvidence()
         coverage_pct, _ = self._run_group(tests, py_idx, unique_ids, results, working_dir, collect_coverage,
                                           "python", self.sandbox, import_order) if py_idx else (None, None)
         js_coverage_pct: Optional[float] = None
@@ -233,7 +227,7 @@ class TestSuiteExecutor:
             js_coverage_pct=js_coverage_pct, js_coverage_problem=js_coverage_problem,
             js_runner_problem=self._js_runner_problem if js_idx else None,
             node_runtime=self._node_runtime if js_idx else None,
-            order_dependent_imports=import_order.imports, unchecked_import_modules=import_order.unchecked,
+            import_order=import_order,
         )
 
     def run_mutant_batch(self, tests: List[GeneratedTest], working_dir: str, timeout_seconds: int) -> str:
@@ -318,7 +312,7 @@ class TestSuiteExecutor:
         collect_coverage: bool,
         language: str,
         sandbox: Sandbox,
-        import_order: Optional[_ImportOrder] = None,
+        import_order: Optional[ImportOrderEvidence] = None,
     ) -> Tuple[Optional[float], Optional[str]]:
         """把某一語言的測試當作一個沙盒批次執行（模組名稱使用全域索引，所以 id
         在各群組間保持唯一），並為這些索引填入 `results`。回傳 (行涵蓋率, 收集了卻算不出 JS/TS 涵蓋率的原因)。
@@ -405,8 +399,8 @@ class TestSuiteExecutor:
                     # 讀不到、解析不了的記錄，或沒有收集記錄的模組：無法確認，不當成「沒有汙染」
                     # A record that cannot be read or parsed, or a module without a collection record: unchecked, never
                     # read as "no leak"
-                    import_order.unchecked += len([m for m in module_to_idx if record is None or m not in record[0]])
-                    import_order.imports.extend(
+                    import_order.unchecked_modules += len([m for m in module_to_idx if record is None or m not in record[0]])
+                    import_order.leaks.extend(
                         OrderDependentImport(test_id=unique_ids[module_to_idx[step]],
                                              added_by=unique_ids[module_to_idx[added_by]],
                                              entry=shown_entry(working_dir, entry),
