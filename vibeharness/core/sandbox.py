@@ -442,9 +442,9 @@ def check_python_paths(work_dir: str, python_paths: Sequence[str]) -> None:
         same = next((prev for prev, prev_path in checked if same_directory(prev_path, path)), None)
         resolved = os.path.realpath(path)
         if resolved == root:
-            zh, en = "就是工作目錄本身", "is the work directory itself"
+            zh, en = "就是目標目錄本身", "is the target directory itself"
         elif not _inside(root, resolved):
-            zh, en = "在工作目錄之外", "is outside the work directory"
+            zh, en = "在目標目錄之外", "is outside the target directory"
         elif _left_out_of_the_copy(work_dir, entry):
             zh, en = ("不在沙盒的副本裡（路徑上有 SKIPPED_DIRS、以 . 開頭的目錄或 symlink）",
                       "is left out of the sandbox copy (a SKIPPED_DIRS or dot directory, or a symlink, on its path)")

@@ -35,10 +35,10 @@ def _target(tmp_path):
 @pytest.mark.parametrize("entry, shown, problem", [
     ("missing", "missing", "is not a directory"),
     ("notes.txt", "notes.txt", "is not a directory"),
-    (".", ".", "is the work directory itself"),
-    ("..", "..", "is outside the work directory"),
+    (".", ".", "is the target directory itself"),
+    ("..", "..", "is outside the target directory"),
     # 載入時已正規化，訊息顯示存下來的形式 ／ normalized at load, so the message shows the stored form
-    ("app/../..", "..", "is outside the work directory"),
+    ("app/../..", "..", "is outside the target directory"),
 ])
 def test_a_python_paths_entry_that_is_not_a_directory_inside_the_target_stops_before_the_audit(tmp_path, entry, shown,
                                                                                                   problem):
@@ -106,7 +106,7 @@ def test_an_entry_on_another_drive_stops_before_the_audit_instead_of_crashing(tm
 
     monkeypatch.setattr(sandbox_module.os.path, "commonpath", other_drive)
     commander = _commander(tmp_path, ["app"])
-    with pytest.raises(ConfigError, match="'app' is outside the work directory"):
+    with pytest.raises(ConfigError, match="'app' is outside the target directory"):
         commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
     assert fired, "the fake commonpath never fired"
 
@@ -134,7 +134,7 @@ def test_a_python_paths_symlink_to_a_directory_outside_stops_before_the_audit(tm
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available here")
     commander = _commander(tmp_path, ["link"])
-    with pytest.raises(ConfigError, match="'link' is outside the work directory"):
+    with pytest.raises(ConfigError, match="'link' is outside the target directory"):
         commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
 
 

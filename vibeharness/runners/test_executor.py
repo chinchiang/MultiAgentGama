@@ -137,9 +137,10 @@ class TestSuiteExecutor:
 
     def reset_run_state(self) -> None:
         """重設延遲解析的 JS 沙盒快取，讓後續不同目標（例如 JS → TS）重新建立正確的 NodeRuntime（#317），並清空已記錄的
-        測試目錄（#373）。
+        測試目錄（#373）與「python_paths 已記錄」的旗標（#374），下一次執行會再記一次。
         Resets the lazily resolved JS sandbox cache so a subsequent run on another target (e.g. JS -> TS) builds a
-        fresh NodeRuntime (#317), and clears the logged test directories (#373)."""
+        fresh NodeRuntime (#317), and clears the logged test directories (#373) and the "python_paths logged" flag
+        (#374), so the next run logs them again."""
         self._js_sandbox = None
         self._node_runtime = None
         self._js_sandbox_resolved = False
