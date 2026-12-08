@@ -99,6 +99,20 @@ def test_a_listed_python_path_lets_a_generated_test_import_through_it(tmp_path, 
         assert "No module named 'backend'" in results[0].failure_reason
 
 
+def test_a_mutant_batch_also_imports_through_the_listed_python_paths(tmp_path):
+    """#374：突變批次的 header 也放上 python_paths（對應到它跑的那份目錄），通過的測試照樣 import 得到 backend.db，
+    沒有變異的目標結果是 survived；少了這些路徑，import 壞掉就成了 invalid。
+    #374: a mutant batch's header carries the python_paths too (for the directory it runs on), so a passing test still
+    imports backend.db and an unmutated target comes out survived; without them the import breaks and it is invalid."""
+    backend = tmp_path / "app" / "backend"
+    backend.mkdir(parents=True)
+    (backend / "__init__.py").write_text("", encoding="utf-8")
+    (backend / "db.py").write_text("NAME = 'db'\n", encoding="utf-8")
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60), python_paths=("app",))
+    passing = [_test("A", "import backend.db\n\ndef test_db():\n    assert backend.db.NAME == 'db'", test_type="whitebox_unit")]
+    assert executor.run_mutant_batch(passing, str(tmp_path), 60) == "survived"
+
+
 def test_listed_python_paths_sit_between_the_target_root_and_the_test_directories(tmp_path):
     """#374：順序是目標根目錄 → 上層目錄 → python_paths → #373 的測試目錄：根目錄的 utils 勝過列出目錄的 utils，
     列出目錄的 helper 勝過測試目錄的 helper。
