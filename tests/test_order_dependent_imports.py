@@ -124,6 +124,11 @@ def _two_modules():
     ("not a python literal (", 2),
     ("{'steps': 1, 'records': []}", 2),
     ("{'steps': ['test_vh_000'], 'records': [('x', 'y')]}", 2),
+    # 被測程式碼可以寫出這種記錄：literal_eval 對不可雜湊的鍵拋 TypeError，不能讓整次稽核中止
+    # The code under test can write such a record: literal_eval raises TypeError for an unhashable key, which must not
+    # stop the audit
+    ("{[]: 1}", 2),
+    ("{'steps': [], 'records': [], {1}: 1}", 2),
     # 只有 A 的收集有記錄：B 沒有記錄 ／ only A's collection has a record: B has none
     ("{'steps': ['test_vh_000', 'test_vh_000'], 'records': []}", 1),
 ])

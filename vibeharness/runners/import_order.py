@@ -123,7 +123,10 @@ def parse_record(text: Optional[str]) -> Optional[Tuple[List[str], List[Tuple[st
         return None
     try:
         data = ast.literal_eval(text)
-    except (ValueError, SyntaxError, MemoryError, RecursionError):
+    except Exception:
+        # 記錄是被測程式碼寫得到的檔案：任何讀不懂的形式（包括 literal_eval 對不可雜湊的鍵拋的 TypeError）都只是「沒有記錄」
+        # The record is a file the code under test can write: any form that cannot be read (including the TypeError
+        # literal_eval raises for an unhashable key) is just "no record"
         return None
     if not isinstance(data, dict):
         return None
