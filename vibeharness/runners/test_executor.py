@@ -64,7 +64,8 @@ class SuiteResult:
     `js_coverage_problem` says why JS/TS coverage was collected but could not be computed; `js_runner_problem` is only
     set when the suite holds JS/TS tests and no JS runner is available; `node_runtime` is the Node runtime resolved when
     the suite holds JS/TS tests (None when the factory raised or none is configured). `order_dependent_imports` lists
-    the Python tests whose import resolved only through a sys.path entry another test of the batch added (#375)."""
+    the Python tests whose import resolved only through a sys.path entry another test of the batch added, and
+    `unchecked_import_modules` counts the Python test modules whose import record is missing (#375)."""
     results: List[TestExecutionResult]
     python_coverage_pct: Optional[float] = None
     js_coverage_pct: Optional[float] = None
@@ -72,6 +73,15 @@ class SuiteResult:
     js_runner_problem: Optional[str] = None
     node_runtime: Optional[NodeRuntime] = None
     order_dependent_imports: List[OrderDependentImport] = field(default_factory=list)
+    unchecked_import_modules: int = 0
+
+
+@dataclass
+class _ImportOrder:
+    """一次 execute_test_suite 裡累積的 import 順序結果（#375） ／ The import-order results gathered in one
+    execute_test_suite call (#375)."""
+    imports: List[OrderDependentImport] = field(default_factory=list)
+    unchecked: int = 0
 
 
 def _collected_by_pytest(name: str) -> bool:
@@ -198,9 +208,9 @@ class TestSuiteExecutor:
         py_idx = [i for i, t in enumerate(tests) if t.language == "python"]
         js_idx = [i for i, t in enumerate(tests) if t.language != "python"]
 
-        order_imports: List[OrderDependentImport] = []
+        import_order = _ImportOrder()
         coverage_pct, _ = self._run_group(tests, py_idx, unique_ids, results, working_dir, collect_coverage,
-                                          "python", self.sandbox, order_imports) if py_idx else (None, None)
+                                          "python", self.sandbox, import_order) if py_idx else (None, None)
         js_coverage_pct: Optional[float] = None
         js_coverage_problem: Optional[str] = None
         if js_idx:
@@ -223,7 +233,7 @@ class TestSuiteExecutor:
             js_coverage_pct=js_coverage_pct, js_coverage_problem=js_coverage_problem,
             js_runner_problem=self._js_runner_problem if js_idx else None,
             node_runtime=self._node_runtime if js_idx else None,
-            order_dependent_imports=order_imports,
+            order_dependent_imports=import_order.imports, unchecked_import_modules=import_order.unchecked,
         )
 
     def run_mutant_batch(self, tests: List[GeneratedTest], working_dir: str, timeout_seconds: int) -> str:
@@ -308,7 +318,7 @@ class TestSuiteExecutor:
         collect_coverage: bool,
         language: str,
         sandbox: Sandbox,
-        order_imports: Optional[List[OrderDependentImport]] = None,
+        import_order: Optional[_ImportOrder] = None,
     ) -> Tuple[Optional[float], Optional[str]]:
         """把某一語言的測試當作一個沙盒批次執行（模組名稱使用全域索引，所以 id
         在各群組間保持唯一），並為這些索引填入 `results`。回傳 (行涵蓋率, 收集了卻算不出 JS/TS 涵蓋率的原因)。
@@ -377,12 +387,17 @@ class TestSuiteExecutor:
                 support_files={CONFTEST_NAME: conftest},
             )
             record = parse_record(run.import_record)
-            if record is not None and order_imports is not None:
-                order_imports.extend(
+            if import_order is not None:
+                # 讀不到、解析不了的記錄，或沒有收集記錄的模組：無法確認，不當成「沒有汙染」
+                # A record that cannot be read or parsed, or a module without a collection record: unchecked, never
+                # read as "no leak"
+                import_order.unchecked += len([m for m in module_to_idx if record is None or m not in record[0]])
+                import_order.imports.extend(
                     OrderDependentImport(test_id=unique_ids[module_to_idx[step]],
                                          added_by=unique_ids[module_to_idx[added_by]],
                                          entry=host_entry(working_dir, entry))
-                    for step, added_by, entry in record[1] if step in module_to_idx and added_by in module_to_idx
+                    for step, added_by, entry in (record[1] if record is not None else [])
+                    if step in module_to_idx and added_by in module_to_idx
                 )
             coverage_pct = run.coverage_pct
             if run.exit_code == TIMEOUT_EXIT_CODE and len(files) > 1:

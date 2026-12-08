@@ -2,6 +2,10 @@
 （`SuiteResult.order_dependent_imports`），閘門再記成證據缺口。
 #375: in one pytest process, when a generated test's import resolves only through a sys.path entry another test
 added, the executor records it (`SuiteResult.order_dependent_imports`) and the gate turns it into an Evidence gap."""
+import dataclasses
+
+import pytest
+
 from vibeharness.core.models import GeneratedTest, OrderDependentImport
 from vibeharness.core.sandbox import LocalSubprocessSandbox
 from vibeharness.runners.test_executor import TestSuiteExecutor
@@ -86,3 +90,62 @@ def test_the_entries_the_header_inserts_never_trigger(tmp_path):
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
     assert suite.order_dependent_imports == []
+
+
+def _two_modules():
+    return [
+        _test("A", "import scripts.adder\n\ndef test_a():\n    assert True\n"),
+        _test("B", "import helper\n\ndef test_b():\n    assert helper.X == 1\n"),
+    ]
+
+
+@pytest.mark.parametrize("record, unchecked", [
+    (None, 2),
+    ("not a python literal (", 2),
+    ("{'steps': 1, 'records': []}", 2),
+    ("{'steps': ['test_vh_000'], 'records': [('x', 'y')]}", 2),
+    # 只有 A 的收集有記錄：B 沒有記錄 ／ only A's collection has a record: B has none
+    ("{'steps': ['test_vh_000', 'test_vh_000'], 'records': []}", 1),
+])
+def test_a_missing_broken_or_partial_record_counts_the_unchecked_modules(tmp_path, monkeypatch, record, unchecked):
+    """#375：記錄不存在、解析不了、形狀不對，或有模組沒有收集記錄時，算成無法確認的模組數，不從那份記錄推出任何一筆，
+    也不當成「沒有汙染」。底下是真的執行，只把讀回的記錄換掉，並確認換掉了。
+    #375: a missing, unparsable or wrong-shaped record, or a module without a collection record, counts as unchecked
+    modules, draws no entry from that record and is never read as "no leak". The run underneath is real; only the
+    record read back is replaced, and the test checks it was."""
+    _adder_target(tmp_path)
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60))
+    real = executor.sandbox.execute_pytest_files
+    replaced = []
+
+    def with_record(files, **kwargs):
+        run = real(files, **kwargs)
+        replaced.append(run.import_record)
+        return dataclasses.replace(run, import_record=record)
+
+    monkeypatch.setattr(executor.sandbox, "execute_pytest_files", with_record)
+    suite = executor.execute_test_suite(_two_modules(), working_dir=str(tmp_path))
+    assert replaced and replaced[0] is not None, "the real record was never produced and replaced"
+    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (unchecked, [])
+
+
+def test_a_record_over_the_size_cap_counts_every_module_as_unchecked(tmp_path, monkeypatch):
+    """#375：記錄超過讀回的大小上限時，沙盒拒絕讀它（與 JUnit 報告同一個上限），整批的模組都無法確認。
+    #375: a record over the read-back size cap is refused by the sandbox (the JUnit report's cap), so every module of
+    the batch is unchecked."""
+    import vibeharness.core.sandbox as sandbox_module
+
+    _adder_target(tmp_path)
+    monkeypatch.setattr(sandbox_module, "MAX_REPORT_BYTES", 10)
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
+        _two_modules(), working_dir=str(tmp_path))
+    assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (2, [])
+
+
+def test_a_complete_record_leaves_no_module_unchecked(tmp_path):
+    """#375：記錄齊全時沒有無法確認的模組。
+    #375: with a complete record no module is unchecked."""
+    _adder_target(tmp_path)
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
+        _two_modules(), working_dir=str(tmp_path))
+    assert suite.unchecked_import_modules == 0
