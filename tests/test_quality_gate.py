@@ -152,6 +152,12 @@ def test_model_findings_alone_never_fail_the_gate():
 # master 沒有 CappedHits：用 getattr 取，測試模組在 master 上照樣收集得到（#195）
 # master has no CappedHits: getattr keeps this test module collectable on master (#195)
 _capped = getattr(_models, "CappedHits", lambda *fields: fields)
+# master 沒有 OrderDependentImport（#375）：同樣用 getattr 取 ／ master has no OrderDependentImport (#375): getattr again
+_order_import_model = getattr(_models, "OrderDependentImport", None)
+
+
+def _order_import(test_id, added_by, entry):
+    return _order_import_model(test_id=test_id, added_by=added_by, entry=entry)
 
 GAP_CASES = {
     GapCode.BUDGET_EXHAUSTED: lambda e: replace(e, call_log=[_call("simulated", BUDGET_EXHAUSTED_REASON)]),
@@ -182,6 +188,11 @@ GAP_CASES = {
     GapCode.TESTS_NOT_RUN: lambda e: _with(e, "execution", wb_results=[_result("WB-T-01", TestStatus.ERROR)]),
     **({GapCode.RUNNER_SHADOWED: lambda e: _with(e, "execution", runner_shadows=["/srv/app/pytest.py"])}
        if hasattr(GapCode, "RUNNER_SHADOWED") else {}),
+    **({GapCode.ORDER_DEPENDENT_IMPORTS: lambda e: _with(e, "execution", order_dependent_imports=[
+        _order_import("WB-T-01", "BB-T-01", "/srv/app/lib")])}
+       if hasattr(GapCode, "ORDER_DEPENDENT_IMPORTS") else {}),
+    **({GapCode.IMPORT_ORDER_UNCHECKED: lambda e: _with(e, "execution", unchecked_import_modules=2)}
+       if hasattr(GapCode, "IMPORT_ORDER_UNCHECKED") else {}),
     GapCode.MUTATION_NO_CONCLUSION: lambda e: _with(e, "execution", mutation_report=MutationReport(skipped_reason="no tests")),
     GapCode.MUTATION_BELOW_THRESHOLD: lambda e: _with(e, "execution", mutation_report=MutationReport(score=50.0, survived=1)),
     **({GapCode.MUTATION_MOSTLY_INVALID: lambda e: _with(e, "execution", mutation_report=MutationReport(
@@ -248,6 +259,21 @@ def test_findings_without_model_tests_say_whether_they_were_verified(arbitration
     evidence = _with(clean(), "review", findings_without_model_tests=["WB-GPT-01"], arbitration_applied=arbitration)
     gap = next(g for g in evaluate(evidence).gaps if g.code is GapCode.FINDINGS_WITHOUT_MODEL_TESTS)
     assert f"1 {word} finding(s)" in gap.message
+
+
+def test_order_dependent_import_gaps_name_the_tests_the_adding_test_and_the_entry():
+    """#375：order_dependent_imports 的訊息寫出受影響的測試數、前 5 個 id、加上路徑的測試與路徑；import_order_unchecked
+    寫出無法確認的模組數。
+    #375: the order_dependent_imports message gives the number of affected tests, the first 5 ids, the adding test and
+    the entry; import_order_unchecked gives the number of unchecked modules."""
+    leaks = [_order_import(f"WB-T-0{i}", "WB-T-00", "/srv/app/lib") for i in range(1, 7)]
+    evidence = _with(clean(), "execution", order_dependent_imports=leaks, unchecked_import_modules=3)
+    gaps = {g.code: g.message for g in evaluate(evidence).gaps}
+    leak = gaps[GapCode.ORDER_DEPENDENT_IMPORTS]
+    assert "6 generated test(s) imported a module only through a sys.path entry another test of the batch added" in leak
+    assert "WB-T-01 (via /srv/app/lib, added by WB-T-00)" in leak and "WB-T-05" in leak, leak
+    assert "WB-T-06" not in leak and leak.endswith(" …"), leak
+    assert "3 Python test module(s)" in gaps[GapCode.IMPORT_ORDER_UNCHECKED], gaps[GapCode.IMPORT_ORDER_UNCHECKED]
 
 
 def test_gap_messages_quote_the_limits():

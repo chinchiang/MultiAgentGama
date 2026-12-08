@@ -192,3 +192,50 @@ def test_a_target_module_named_like_a_serializer_does_not_change_the_record(tmp_
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
     assert (suite.unchecked_import_modules, suite.order_dependent_imports) == (
         0, [OrderDependentImport(test_id="B", added_by="A", entry=str(tmp_path / "lib"))])
+
+
+def _two_findings_responder():
+    """Claude 審查者回報兩個發現（在兩個符號上，才不會合併成一個）；白箱測試產生器依提示詞裡的發現標題，寫出匯入
+    scripts.adder 或 helper 的測試。其餘照
+    `clean_live.respond`。
+    The Claude reviewer reports two findings (on two symbols, so they stay two); the white-box test generator writes a
+    test importing scripts.adder or helper depending on the finding title in its prompt. Everything else follows
+    `clean_live.respond`."""
+    import json
+
+    from clean_live import respond
+
+    def finding(symbol, title):
+        return {"symbol_name": symbol, "severity": "LOW", "title": title, "description": "No test checks it.",
+                "root_cause": "No test.", "suspected_vibe_flaw": "Happy path only.",
+                "suggested_test_scenario": "Add two small numbers.", "owasp_mapping": ""}
+
+    adder_test = "import scripts.adder\nfrom calc import add\n\n\ndef test_first():\n    assert add(1, 1) == 2\n"
+    helper_test = "import helper\n\n\ndef test_second():\n    assert helper.X == 1\n"
+
+    def answer(system, user):
+        if "white-box AI code auditor" in system:
+            findings = [finding("add", "Adder path is never checked"), finding("sub", "Helper value is never checked")]
+            return json.dumps({"findings": findings if "(Claude)" in system else []})
+        if "QA Engineer" in system:
+            code = adder_test if "Adder path" in user else helper_test
+            test_id = "WB-TEST-ADDER" if "Adder path" in user else "WB-TEST-HELPER"
+            return json.dumps({"test_id": test_id, "title": "Checks it", "rationale": "Checks it.",
+                               "expected_outcome": "The assertion holds.", "code": code})
+        return respond(system, user)
+    return answer
+
+
+def test_a_run_whose_tests_depend_on_batch_order_is_an_evidence_gap(clean_live_run):
+    """#375：整個 pipeline 跑完：同一個白箱批次裡，一個測試只靠另一個測試加上的 lib/ 才 import 得到 helper，判定是
+    INCONCLUSIVE，唯一的缺口是 order_dependent_imports，點名兩個測試與那條路徑。
+    #375: the whole pipeline: in one white-box batch a test imports helper only through the lib/ another test added,
+    so the Verdict is INCONCLUSIVE and the only gap is order_dependent_imports, naming both tests and the entry."""
+    from clean_live import assert_only_gap
+
+    summary = clean_live_run({"scripts/adder.py": _ADDER, "lib/helper.py": "X = 1\n",
+                              "more.py": 'def sub(a, b):\n    """Return a minus b."""\n    return a - b\n'},
+                             responder=_two_findings_responder())
+    reason = assert_only_gap(summary, "only through a sys.path entry another test of the batch added")
+    assert reason.startswith("1 generated test(s)") or "1 個產生的測試" in reason, reason
+    assert f"(via {clean_live_run.target / 'lib'}, added by WB-" in reason, reason

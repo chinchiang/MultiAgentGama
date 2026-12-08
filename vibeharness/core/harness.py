@@ -757,6 +757,10 @@ class VibeHarnessCommander:
                 mutation_report=mutation_report,
                 # docker 沙盒的 PYTHONPATH 只有目標；本機沙盒還有目標的父目錄
                 # The docker sandbox's PYTHONPATH holds the target only; the local one also its parent
+                # 兩個階段各是獨立的批次：分別記錄、一起交給閘門（#375）
+                # The two phases are separate batches: each records its own, the gate gets both (#375)
+                order_dependent_imports=[*wb_suite.order_dependent_imports, *bb_suite.order_dependent_imports],
+                unchecked_import_modules=wb_suite.unchecked_import_modules + bb_suite.unchecked_import_modules,
                 runner_shadows=shadowed_runner_modules(
                     work_dir, include_parent=not isinstance(self.sandbox, DockerSandbox),
                     python_paths=self.settings.sandbox.python_paths),

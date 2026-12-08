@@ -17,7 +17,7 @@ from vibeharness.core.i18n import bi
 from vibeharness.core.llm_gateway import budget_exhausted_calls, cache_miss_calls, invalid_calls, simulated_calls
 from vibeharness.core.settings import UNCONFIGURED_ALIAS
 from vibeharness.core.models import (
-    AgentCallRecord, CappedHits, MutationReport, ReviewFinding, StaticFinding,
+    AgentCallRecord, CappedHits, MutationReport, OrderDependentImport, ReviewFinding, StaticFinding,
     GeneratedTest, TestExecutionResult, ThreatModelReport,
 )
 from vibeharness.core.tally import EvidenceTally
@@ -48,6 +48,8 @@ class GapCode(str, Enum):
     DISCOVERED_SCOPE_FILTERED = "discovered_scope_filtered"
     TESTS_NOT_RUN = "tests_not_run"
     RUNNER_SHADOWED = "runner_shadowed"
+    ORDER_DEPENDENT_IMPORTS = "order_dependent_imports"
+    IMPORT_ORDER_UNCHECKED = "import_order_unchecked"
     MUTATION_NO_CONCLUSION = "mutation_no_conclusion"
     MUTATION_BELOW_THRESHOLD = "mutation_below_threshold"
     MUTATION_TRUNCATED = "mutation_truncated"
@@ -136,6 +138,11 @@ class ExecutionEvidence:
     # 目標中與測試執行器同名的模組（見 sandbox.shadowed_runner_modules）
     # Target modules named like the test runner's (see sandbox.shadowed_runner_modules)
     runner_shadows: Sequence[str] = ()
+    # 只靠同批次另一個測試加上的 sys.path 路徑才 import 得到的測試，以及沒有 import 記錄的 Python 測試模組數（#375）
+    # Tests that imported only through a sys.path entry another test of the batch added, and the number of Python
+    # test modules without an import record (#375)
+    order_dependent_imports: Sequence[OrderDependentImport] = ()
+    unchecked_import_modules: int = 0
 
 @dataclass(frozen=True)
 class GateEvidence:
@@ -363,6 +370,25 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
             f"目標中有與測試執行器同名的模組（{shown}），它們會取代 pytest 或它的外掛，Python 測試結果因此不可信",
             f"The target has modules named like the test runner's ({shown}); they replace pytest or its plugins, "
             "so the Python test results cannot be trusted"
+        ))
+    if ex.order_dependent_imports:
+        first_by_test: Dict[str, OrderDependentImport] = {}
+        for leak in ex.order_dependent_imports:
+            first_by_test.setdefault(leak.test_id, leak)
+        listed = [f"{x.test_id} (via {x.entry}, added by {x.added_by})" for x in list(first_by_test.values())[:5]]
+        shown = ", ".join(listed) + (" …" if len(first_by_test) > 5 else "")
+        gap(GapCode.ORDER_DEPENDENT_IMPORTS, bi(
+            f"{len(first_by_test)} 個產生的測試只靠同批次另一個測試加上的 sys.path 路徑才匯入得到模組，"
+            f"結果取決於批次的順序：{shown}",
+            f"{len(first_by_test)} generated test(s) imported a module only through a sys.path entry another test of "
+            f"the batch added, so their results depend on the batch order: {shown}"
+        ))
+    if ex.unchecked_import_modules:
+        gap(GapCode.IMPORT_ORDER_UNCHECKED, bi(
+            f"{ex.unchecked_import_modules} 個 Python 測試模組的 import 記錄不存在或讀不了，無法確認它們的匯入是否依賴"
+            "另一個測試加上的 sys.path 路徑",
+            f"The import record of {ex.unchecked_import_modules} Python test module(s) is missing or could not be read, "
+            "so whether their imports depended on another test's sys.path entry is unchecked"
         ))
     mutation_report = ex.mutation_report
     if mutation_report is not None:
