@@ -1,0 +1,97 @@
+"""global.python_paths（#374）經過 VibeHarnessCommander：稽核開始前檢查每一項在工作目錄內、是存在的目錄，設定接到
+執行器，列出的目錄也納入 runner 模組遮蔽檢查。載入時的格式規則在 `tests/test_settings.py`，header 的順序在
+`tests/test_p0_regressions.py`。
+global.python_paths (#374) through VibeHarnessCommander: before the audit each entry is checked to be an existing
+directory inside the work directory, the setting reaches the executor, and the listed directories join the runner
+module shadowing check. The load-time format rules are in `tests/test_settings.py`, the header order in
+`tests/test_p0_regressions.py`."""
+import json
+import os
+
+import pytest
+
+from clean_live import assert_only_gap, respond_with
+from vibeharness.core.settings import ConfigError
+
+
+def _commander(tmp_path, python_paths):
+    from config_files import load_config, write_config
+    from vibeharness.core.harness import VibeHarnessCommander
+
+    cfg = load_config()
+    cfg["global"]["python_paths"] = python_paths
+    return VibeHarnessCommander(config_path=write_config(tmp_path, cfg), execution_mode="mock")
+
+
+def _target(tmp_path):
+    target = tmp_path / "proj"
+    (target / "app").mkdir(parents=True)
+    (target / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (target / "notes.txt").write_text("not a directory\n", encoding="utf-8")
+    (tmp_path / "outside").mkdir()
+    return target
+
+
+@pytest.mark.parametrize("entry, shown, problem", [
+    ("missing", "missing", "is not a directory"),
+    ("notes.txt", "notes.txt", "is not a directory"),
+    (".", ".", "is the work directory itself"),
+    ("..", "..", "is outside the work directory"),
+    # 載入時已正規化，訊息顯示存下來的形式 ／ normalized at load, so the message shows the stored form
+    ("app/../..", "..", "is outside the work directory"),
+])
+def test_a_python_paths_entry_that_is_not_a_directory_inside_the_target_stops_before_the_audit(tmp_path, entry, shown,
+                                                                                                  problem):
+    """#374：稽核開始前、任何模型呼叫之前，每一項的 realpath 都要是工作目錄內、存在、不是工作目錄本身的目錄。
+    #374: before the audit and before any model call, each entry's realpath must be an existing directory inside the
+    work directory and not the work directory itself."""
+    target = _target(tmp_path)
+    commander = _commander(tmp_path, ["app", entry])
+    with pytest.raises(ConfigError) as info:
+        commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
+    message = str(info.value)
+    assert f"global.python_paths entry {shown!r} {problem}" in message, message
+    assert commander.gateway.call_log == [], "a model was called before python_paths were checked"
+
+
+def test_a_python_paths_symlink_to_a_directory_outside_stops_before_the_audit(tmp_path):
+    """#374：指向工作目錄外的 symlink 以 realpath 判斷，算在目錄外。
+    #374: a symlink leading outside the work directory is judged by its realpath and counts as outside."""
+    target = _target(tmp_path)
+    try:
+        os.symlink(tmp_path / "outside", target / "link", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    commander = _commander(tmp_path, ["link"])
+    with pytest.raises(ConfigError, match="'link' is outside the work directory"):
+        commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
+
+
+def _with_python_paths(entries):
+    def edit(cfg):
+        cfg["global"]["python_paths"] = entries
+    return edit
+
+
+_IMPORT_BACKEND = "import backend.db\n\n\ndef test_backend_db_loads():\n    assert backend.db.NAME == 'db'\n"
+_BACKEND = {"app/backend/__init__.py": "", "app/backend/db.py": "NAME = 'db'\n"}
+
+
+@pytest.mark.parametrize("entries, expected", [(["app"], "PASSED"), ([], "ERROR")])
+def test_the_configured_python_paths_reach_the_generated_tests(clean_live_run, tmp_path, entries, expected):
+    """#374：設定檔的 python_paths 一路接到執行器：產生的白箱測試 `import backend.db` 經由 app/ 解析得到；沒列時是 ERROR。
+    #374: the config's python_paths reach the executor: a generated white-box test's `import backend.db` resolves
+    through app/; unlisted, it ends as ERROR."""
+    clean_live_run(_BACKEND, config=_with_python_paths(entries), report="r.json", output_format="json",
+                   responder=respond_with(whitebox_code=lambda _user: _IMPORT_BACKEND))
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    [result] = report["whitebox"]["test_results"]
+    assert result["status"] == expected, result
+
+
+def test_a_listed_directory_holding_a_module_named_like_the_runner_is_an_evidence_gap(clean_live_run):
+    """#374：列在 python_paths 的目錄也納入 runner 模組遮蔽檢查，它頂層的 pytest.py 記成缺口。
+    #374: a python_paths directory joins the runner module shadowing check, so a top-level pytest.py in it is a gap."""
+    summary = clean_live_run({"lib/pytest.py": "VALUE = 1\n"}, config=_with_python_paths(["lib"]))
+    reason = assert_only_gap(summary, "named like the test runner's")
+    assert os.path.join("lib", "pytest.py") in reason, reason

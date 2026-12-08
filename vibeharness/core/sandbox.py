@@ -354,17 +354,19 @@ def _user_process_count() -> Optional[int]:
     return count
 
 
-def shadowed_runner_modules(base_dir: str, include_parent: bool = True) -> List[str]:
-    """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH）頂層與 RUNNER_MODULES 同名的模組，
+def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_paths: Sequence[str] = ()) -> List[str]:
+    """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH；還有 `python_paths`，相對於 base_dir
+    的 global.python_paths，#374）頂層與 RUNNER_MODULES 同名的模組，
     以 "<目錄>/<項目>" 列出並排序：`name.py`、`name.pyc`、含 `__init__.py` 的目錄，或 `name.*.so`／`.pyd` 擴充模組
     （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件）。讀不到的目錄略過。
     The top-level modules of `base_dir` (and, with include_parent, its parent: the local sandbox puts both on
-    PYTHONPATH) named like RUNNER_MODULES, listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a directory with
+    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES, listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a directory with
     `__init__.py`, or a `name.*.so` / `.pyd` extension (a directory without `__init__.py` is a namespace package,
     which loses to an installed regular package). An unreadable directory is skipped."""
     dirs = [os.path.abspath(base_dir)]
     if include_parent:
         dirs.append(os.path.dirname(dirs[0]))
+    dirs.extend(os.path.normpath(os.path.join(dirs[0], p)) for p in python_paths)
     found = set()
     for directory in dict.fromkeys(dirs):
         try:
@@ -381,6 +383,27 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True) -> List[
             elif entry in RUNNER_MODULES and os.path.isfile(os.path.join(path, "__init__.py")):
                 found.add(path)
     return sorted(found)
+
+
+def check_python_paths(work_dir: str, python_paths: Sequence[str]) -> None:
+    """稽核開始前的檢查（#374）：global.python_paths 的每一項，realpath 都要在工作目錄內、不是工作目錄本身、是存在的目錄，
+    否則以 ConfigError（exit 5）結束。指向外面的 symlink 依 realpath 算在目錄外。
+    The pre-audit check (#374): each global.python_paths entry's realpath must lie inside the work directory, not be
+    the work directory itself, and be an existing directory; otherwise a ConfigError (exit 5). A symlink leading
+    outside counts as outside by its realpath."""
+    from vibeharness.core.settings import ConfigError
+    root = os.path.realpath(work_dir)
+    for entry in python_paths:
+        resolved = os.path.realpath(os.path.join(root, entry))
+        if resolved == root:
+            zh, en = "就是工作目錄本身", "is the work directory itself"
+        elif os.path.commonpath([root, resolved]) != root:
+            zh, en = "在工作目錄之外", "is outside the work directory"
+        elif not os.path.isdir(resolved):
+            zh, en = "不是目錄", "is not a directory"
+        else:
+            continue
+        raise ConfigError(bi(f"global.python_paths 的項目 {entry!r} {zh}", f"global.python_paths entry {entry!r} {en}"))
 
 
 def check_target_copy_size(work_dir: str, max_copy_mb: int, providers: Sequence[str]) -> None:

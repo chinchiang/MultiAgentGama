@@ -20,6 +20,7 @@ global:
   # override these lists, --changed-since <git ref> further restricts the run to files that changed
   include: []                     # 例如 ["src/*"]；空 = 全部 ／ e.g. ["src/*"]; empty = everything
   exclude: []                     # 例如 ["tests/*", "vendor/*", "*.min.js"] ／ e.g. ["tests/*", "vendor/*", "*.min.js"]
+  python_paths: []                # 產生的 Python 測試額外放上 sys.path 的目錄（相對於目標），例如 ["src"]；與 include／exclude 無關 ／ extra directories (relative to the target) on sys.path for generated Python tests, e.g. ["src"]; independent of include / exclude
   cache_dir: null                 # 回應快取目錄（可用的 live 回答以模型＋提示為 key；命中時不呼叫供應商、不扣預算）；CLI --cache-dir 可覆蓋。
                                   # 裡面是原始的模型回答，請比照報告保管。null = 關閉
                                   # directory for the response cache (usable live answers keyed by model + prompt; a hit
