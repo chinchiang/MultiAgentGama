@@ -63,19 +63,28 @@ def _module_name(path):
     return os.path.splitext(os.path.basename(str(path)))[0]
 
 
-def _after(step, path_before, modules_before):
-    _STEPS.append(step)
+def _path_counts():
+    counts = {{}}
     for entry in sys.path:
         entry = _norm(entry)
-        if entry and entry not in path_before and entry not in _BASE:
-            _ADDED.setdefault(entry, step)
+        if entry:
+            counts[entry] = counts.get(entry, 0) + 1
+    return counts
+
+
+def _after(step, path_before, modules_before):
+    _STEPS.append(step)
+    # 次數增加就是這個步驟加的，即使別的步驟先加過 ／ a count that grew means this step added it, even if another did first
+    added_here = {{e for e, n in _path_counts().items() if n > path_before.get(e, 0) and e not in _BASE}}
+    for entry in added_here:
+        _ADDED.setdefault(entry, step)
     for name in set(sys.modules) - modules_before:
         path = getattr(sys.modules.get(name), "__file__", None)
         if not isinstance(path, str):
             continue
         root = _import_root(name, path)
         added_by = _ADDED.get(root)
-        if added_by is not None and added_by != step and root not in _BASE:
+        if added_by is not None and added_by != step and root not in added_here and root not in _BASE:
             _RECORDS.add((step, added_by, _shown(root)))
 
 
@@ -85,7 +94,7 @@ def pytest_make_collect_report(collector):
     if not isinstance(collector, pytest.Module) or not _module_name(path).startswith("test_vh_"):
         yield
         return
-    path_before = {{_norm(p) for p in sys.path}}
+    path_before = _path_counts()
     modules_before = set(sys.modules)
     yield
     _after(_module_name(path), path_before, modules_before)
@@ -93,7 +102,7 @@ def pytest_make_collect_report(collector):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_protocol(item, nextitem):
-    path_before = {{_norm(p) for p in sys.path}}
+    path_before = _path_counts()
     modules_before = set(sys.modules)
     yield
     _after(_module_name(item.path), path_before, modules_before)

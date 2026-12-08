@@ -288,3 +288,17 @@ def test_a_run_with_an_unreadable_import_record_is_an_evidence_gap(clean_live_ru
     reason = assert_only_gap(summary, "Python test module(s) is missing or could not be read")
     assert "The import record of 2 Python test module(s)" in reason, reason
     assert fired, "the fake parse_record never fired"
+
+
+def test_a_step_that_inserts_an_entry_already_added_imports_through_it_itself(tmp_path):
+    """#375：B 自己也把 lib/ 插上 sys.path（A 已經加過），再 import helper：B 單獨跑也會通過，跟順序無關，不記錄。
+    #375: B inserts lib/ itself too (A already added it) and then imports helper: B would pass on its own, so it does
+    not depend on order and is not recorded."""
+    _adder_target(tmp_path)
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite([
+        _test("A", "import scripts.adder\n\ndef test_a():\n    assert True\n"),
+        _test("B", f"import sys\nsys.path.insert(0, {str(tmp_path / 'lib')!r})\nimport helper\n\n"
+                   "def test_b():\n    assert helper.X == 1\n"),
+    ], working_dir=str(tmp_path))
+    assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
+    assert suite.order_dependent_imports == []
