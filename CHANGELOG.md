@@ -11,6 +11,10 @@
 - `global.python_paths` 列出產生的 Python 測試額外放上 `sys.path` 的目錄（相對於目標），給「經由目標根目錄以外的原始碼根匯入自己程式碼」的目標使用（這類目標的 CI 會手動設 `PYTHONPATH`）。這些目錄排在目標與其上層目錄之後、pytest 的 `prepend` 模式會加入的目錄之前，本機與 docker 沙盒以及突變批次都適用；載入時檢查（相對路徑的清單、不得重複）、稽核開始前再檢查（目標內存在的目錄、不在本機沙盒目標副本略過的地方、沒有兩項指向同一個目錄），都以 exit 5 結束；也納入「與測試執行器同名的模組」檢查。可用兩種名稱匯入的模組會載入兩次，見 `docs/configuration.md`（#374）。
 - 產生的 Python 測試可以匯入「用裸名稱匯入同層模組」的目標測試模組（`tests/test_a.py` 裡的 `from test_b import x`），和 pytest 預設的 `prepend` 匯入模式一樣：header 另外把 pytest 會放上 `sys.path` 的目錄，也就是從每個 pytest 會收集的檔案（`test_*.py`、`*_test.py`、`conftest.py`）往上第一個沒有 `__init__.py` 的目錄，放上 `sys.path`，排在目標與其上層目錄之後，目標根目錄裡的同名模組仍然優先。本機與 docker 沙盒都一樣，每個加入的目錄每次執行在 INFO 記一次（突變批次在副本裡加入它們，但不記錄）。之前這種測試會以 `ModuleNotFoundError` 結束為 ERROR（#373）。
 
+### 修正
+
+- 產生的 Python 測試只靠同一批次另一個測試加上的 `sys.path` 路徑才匯入得到模組時（目標的腳本在匯入時 `sys.path.insert`），現在記成證據缺口 `order_dependent_imports`：它的結果取決於批次的順序。執行目錄裡的 harness conftest 在本機與 docker 沙盒記錄匯入；記錄不存在或讀不了是 `import_order_unchecked` 缺口，不當成「沒有汙染」。之前這種結果被當成一般的已執行的證據（#375）。
+
 ### 工程
 
 - `CONTRIBUTING.md`（中英）補上資安修正的流程：在 advisory 的暫存私密 fork 上修正，commit 與 PR 用 `Refs GHSA-…`、不寫利用細節；fork 不跑 CI，合併前在本機跑完整檢查與兩軸審查；advisory 頁面的合併會被 `master` 的兩個 ruleset 擋下，略過名單沒有用，要在任何改動之前、兩者還是 active 時先備份，暫時設成 disabled，合併後立刻改回並核對；新版發到 PyPI 後才補 advisory 的版本與嚴重度並發布。這是 GHSA-9h3c-796f-7xmr 實際走過的步驟。`Refs #N` 的規則（這裡與 `docs/agents/issue-tracker.md`）和 `SECURITY.md` 講 `master` 保護的那句，都指向這個例外。
