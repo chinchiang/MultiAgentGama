@@ -291,6 +291,21 @@ def test_container_runs_tests_against_the_mounted_target(tmp_path, monkeypatch):
 
 
 @docker_only
+def test_container_imports_a_target_test_module_that_imports_its_sibling_by_bare_name(tmp_path):
+    """#373：容器裡也一樣，沒有 __init__.py 的 tests/ 會放上 sys.path（路徑改寫成容器內的掛載點）。
+    #373: the same holds in the container: tests/ without __init__.py goes on sys.path (rewritten to the mount)."""
+    target = tmp_path / "app"
+    tests_dir = target / "tests"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_b.py").write_text("x = 1\n", encoding="utf-8")
+    (tests_dir / "test_a.py").write_text("from test_b import x\n", encoding="utf-8")
+    suite = TestSuiteExecutor(DockerSandbox(timeout_seconds=120)).execute_test_suite(
+        [_test("A", "from tests.test_a import x\n\ndef test_x():\n    assert x == 1\n")], working_dir=str(target)
+    )
+    assert suite.results[0].status == TestStatus.PASSED, suite.results[0].failure_reason
+
+
+@docker_only
 def test_container_is_killed_on_timeout(tmp_path, monkeypatch):
     """逾時後這次執行自己的容器不能殘留。只看自己的容器名稱：主機上其他 harness 容器（同時跑的另一份 pytest、真的執行）
     與這個測試無關（#116）。

@@ -3,13 +3,14 @@ import os
 import time
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, List, Tuple, Optional, Dict
+from typing import Any, Callable, List, Set, Tuple, Optional, Dict
 from vibeharness.core.models import GeneratedTest, TestExecutionResult, unique_test_ids
 from vibeharness.core.sandbox import (
     REASON_JS_COVERAGE_UNSUPPORTED as REASON_JS_COVERAGE_UNSUPPORTED, NodeRuntime, Sandbox, SandboxUnavailableError,
     TIMEOUT_EXIT_CODE,
 )
 from vibeharness.core.codecheck import prepare_test_code, split_future_imports
+from vibeharness.core.settings import SKIPPED_DIRS
 # 使用者可見的原因字串與工具匯入 ／ user-visible reason strings and helper imports
 from vibeharness.core.jscoverage import JsLineCoverage
 from vibeharness.core.i18n import bi
@@ -70,6 +71,34 @@ class SuiteResult:
     node_runtime: Optional[NodeRuntime] = None
 
 
+def _collected_by_pytest(name: str) -> bool:
+    return name == "conftest.py" or (name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")))
+
+
+def prepend_test_dirs(target_dir: str) -> List[str]:
+    """pytest 的 `prepend` 匯入模式會放上 sys.path 的目標內目錄（不含目標本身），排序後的絕對路徑：對每個 pytest 會收集
+    的檔案（`test_*.py`、`*_test.py`、`conftest.py`），從它所在的目錄往上找第一個沒有 `__init__.py` 的目錄（pytest 的
+    basedir）。目標自己的測試因此能用裸名稱匯入這些目錄裡的模組（#373）。略過 SKIPPED_DIRS 與以 `.` 開頭的目錄，不跟隨
+    符號連結。
+    The sorted absolute paths of the directories inside the target (not the target itself) that pytest's `prepend`
+    import mode puts on sys.path: for each file pytest collects (`test_*.py`, `*_test.py`, `conftest.py`), the first
+    directory upwards from the file's own without an `__init__.py` (pytest's basedir). The target's own tests can
+    therefore import the modules in these directories by bare name (#373). SKIPPED_DIRS and directories starting with
+    `.` are skipped, and symbolic links are not followed."""
+    root = os.path.abspath(target_dir)
+    found = set()
+    for current, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and not d.startswith(".")]
+        if not any(_collected_by_pytest(f) for f in files):
+            continue
+        basedir = current
+        while basedir != root and os.path.isfile(os.path.join(basedir, "__init__.py")):
+            basedir = os.path.dirname(basedir)
+        if basedir != root:
+            found.add(basedir)
+    return sorted(found)
+
+
 class TestSuiteExecutor:
     __test__ = False
     """
@@ -97,15 +126,26 @@ class TestSuiteExecutor:
         self._js_sandbox_resolved = False
         # 沒有 JS 沙盒的原因，與沙盒一起只解析一次 ／ Why there is no JS sandbox, resolved once along with it
         self._js_runner_problem: Optional[str] = None
+        # 這次執行已記錄過的測試目錄（#373），每個只記一次 ／ Test directories already logged in this run (#373), once each
+        self._logged_test_dirs: Set[str] = set()
 
     def reset_run_state(self) -> None:
-        """重設延遲解析的 JS 沙盒快取，讓後續不同目標（例如 JS → TS）重新建立正確的 NodeRuntime（#317）。
+        """重設延遲解析的 JS 沙盒快取，讓後續不同目標（例如 JS → TS）重新建立正確的 NodeRuntime（#317），並清空已記錄的
+        測試目錄（#373）。
         Resets the lazily resolved JS sandbox cache so a subsequent run on another target (e.g. JS -> TS) builds a
-        fresh NodeRuntime (#317)."""
+        fresh NodeRuntime (#317), and clears the logged test directories (#373)."""
         self._js_sandbox = None
         self._node_runtime = None
         self._js_sandbox_resolved = False
         self._js_runner_problem = None
+        self._logged_test_dirs = set()
+
+    def _log_test_dirs(self, test_dirs: List[str]) -> None:
+        for d in test_dirs:
+            if d not in self._logged_test_dirs:
+                self._logged_test_dirs.add(d)
+                logger.info(bi(f"目標的測試目錄放上 sys.path，可用裸名稱匯入（pytest 的 prepend 模式）：{d}",
+                               f"Target test directory on sys.path for bare-name imports (pytest prepend mode): {d}"))
 
     def _js_sandbox_or_none(self) -> Optional[Sandbox]:
         if not self._js_sandbox_resolved:
@@ -177,7 +217,7 @@ class TestSuiteExecutor:
         per-test rerun after a timeout (a mutant with an endless loop would make that rerun very slow). Returns
         "killed" (a test failed, or the batch timed out), "survived" (all passed) or "invalid" (no report, an
         unparsable report, or the mutant broke import/load so nothing can be concluded)."""
-        header = self._python_header(working_dir)
+        header = self._python_header(working_dir, prepend_test_dirs(working_dir))
         files: Dict[str, str] = {}
         for idx, t in enumerate(tests):
             preamble, body = split_future_imports(t.code)
@@ -193,7 +233,10 @@ class TestSuiteExecutor:
         return mutant_outcome(parse_junit(run.junit_xml, "python"))
 
     @staticmethod
-    def _python_header(working_dir: str) -> str:
+    def _python_header(working_dir: str, test_dirs: List[str]) -> str:
+        """`test_dirs` 是 prepend_test_dirs(working_dir) 的結果，由呼叫端算一次，記錄與 header 共用（#373）。
+        `test_dirs` is prepend_test_dirs(working_dir), computed once by the caller and shared by the log and the header
+        (#373)."""
         abs_target = os.path.abspath(working_dir)
         parent_dir = os.path.dirname(abs_target)
         return "\n".join([
@@ -211,6 +254,10 @@ class TestSuiteExecutor:
             # proj\app\utils.py) would shadow the target module under test.
             f"sys.path.insert(0, {parent_dir!r})",
             f"sys.path.insert(0, {abs_target!r})",
+            # 目標的測試目錄排在目標與父目錄之後（#373）：目標根目錄裡同名的模組仍然優先
+            # The target's test directories go after the target and its parent (#373): a same-named module in the
+            # target root still wins
+            *(f"sys.path.insert(2, {d!r})" for d in reversed(test_dirs)),
             "# --- VibeHarness Auto-Generated Test ---",
         ])
 
@@ -243,7 +290,9 @@ class TestSuiteExecutor:
         stay unique across groups) and fills `results` for those indices. Returns (line coverage, why JS/TS coverage
         was collected but could not be computed)."""
         is_js = language != "python"
-        header = self._js_header(working_dir) if is_js else self._python_header(working_dir)
+        # 每批只走訪目標一次，結果給 header 也給記錄 ／ The target is walked once per batch, for the header and the log
+        test_dirs = [] if is_js else prepend_test_dirs(working_dir)
+        header = self._js_header(working_dir) if is_js else self._python_header(working_dir, test_dirs)
         ext = ".mjs" if is_js else ".py"
         comment = "//" if is_js else "#"
         files: Dict[str, str] = {}
@@ -270,6 +319,8 @@ class TestSuiteExecutor:
         coverage_problem: Optional[str] = None
         if not files:
             return None, None
+        if not is_js:
+            self._log_test_dirs(test_dirs)
         logger.info(bi(f"在沙盒中執行 {len(files)} 個 {language} 測試模組（coverage={collect_coverage}）...",
                        f"Executing {len(files)} {language} test module(s) in sandbox (coverage={collect_coverage})..."))
         if is_js:
