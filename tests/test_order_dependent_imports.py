@@ -336,3 +336,34 @@ def test_a_resolved_spelling_of_a_baseline_directory_does_not_trigger(tmp_path, 
     ], working_dir=str(target))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
     assert suite.order_dependent_imports == []
+
+
+@pytest.mark.parametrize("entry", [
+    "postgres://app:S3cretPassw0rd@db/prod/lib",
+    "/srv/" + "x" * 5000 + "/postgres://app:S3cretPassw0rd@db/prod",
+])
+def test_a_recorded_entry_is_redacted_then_cut(tmp_path, monkeypatch, entry):
+    """#375：記錄裡的路徑是被測程式碼控制的文字，會進到缺口訊息與報告：先遮罩憑證，再截到 ENTRY_MAX_CHARS，不留下能被
+    辨識的憑證片段。
+    #375: an entry in the record is text the code under test controls and reaches the gap message and the reports: it
+    is redacted first, then cut to ENTRY_MAX_CHARS, leaving no recognisable piece of the credential."""
+    from vibeharness.runners.import_order import ENTRY_MAX_CHARS
+
+    _adder_target(tmp_path)
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60))
+    real = executor.sandbox.execute_pytest_files
+    replaced = []
+
+    def with_record(files, **kwargs):
+        run = real(files, **kwargs)
+        replaced.append(True)
+        record = {"steps": ["test_vh_000", "test_vh_001"], "records": [("test_vh_001", "test_vh_000", entry)]}
+        return dataclasses.replace(run, import_record=repr(record))
+
+    monkeypatch.setattr(executor.sandbox, "execute_pytest_files", with_record)
+    suite = executor.execute_test_suite(_two_modules(), working_dir=str(tmp_path))
+    assert replaced, "the record was never replaced"
+    [leak] = suite.order_dependent_imports
+    assert "S3cretPassw0rd" not in leak.entry and len(leak.entry) <= ENTRY_MAX_CHARS + 1, leak.entry[:200]
+    if len(entry) < ENTRY_MAX_CHARS:
+        assert "REDACTED:url-credentials>" in leak.entry, leak.entry

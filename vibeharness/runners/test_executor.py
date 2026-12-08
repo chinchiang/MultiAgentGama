@@ -10,7 +10,7 @@ from vibeharness.core.sandbox import (
     TIMEOUT_EXIT_CODE, python_path_dirs, same_directory,
 )
 from vibeharness.core.codecheck import prepare_test_code, split_future_imports
-from vibeharness.runners.import_order import CONFTEST_NAME, conftest_source, host_entry, parse_record
+from vibeharness.runners.import_order import CONFTEST_NAME, conftest_source, parse_record, shown_entry
 from vibeharness.core.settings import SKIPPED_DIRS
 # 使用者可見的原因字串與工具匯入 ／ user-visible reason strings and helper imports
 from vibeharness.core.jscoverage import JsLineCoverage
@@ -409,7 +409,7 @@ class TestSuiteExecutor:
                     import_order.imports.extend(
                         OrderDependentImport(test_id=unique_ids[module_to_idx[step]],
                                              added_by=unique_ids[module_to_idx[added_by]],
-                                             entry=host_entry(working_dir, entry))
+                                             entry=shown_entry(working_dir, entry))
                         for step, added_by, entry in (record[1] if record is not None else [])
                         if step in module_to_idx and added_by in module_to_idx
                     )

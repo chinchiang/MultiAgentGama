@@ -17,9 +17,13 @@ import os
 from typing import List, Optional, Sequence, Tuple
 
 from vibeharness.core.sandbox import IMPORT_RECORD_NAME
+from vibeharness.core.sanitize import redact_secrets
 
 # 執行目錄裡 harness 的 conftest 檔名 ／ The name of the harness conftest in the run directory
 CONFTEST_NAME = "conftest.py"
+# 記錄裡一條路徑進到缺口訊息前最多保留的字元數（遮罩之後才截） ／ The most characters of one recorded entry kept for the
+# gap message (cut after redaction)
+ENTRY_MAX_CHARS = 300
 
 _CONFTEST = '''# --- VibeHarness import-order recorder (#375) ---
 import os
@@ -155,3 +159,12 @@ def host_entry(working_dir: str, entry: str) -> str:
         return entry
     return os.path.normpath(os.path.join(os.path.abspath(working_dir), entry))
 
+
+def shown_entry(working_dir: str, entry: str) -> str:
+    """記錄裡的一條路徑交給缺口訊息前的樣子：它是被測程式碼控制的文字，所以先遮罩憑證（在換成主機路徑之前：normpath 會把
+    `scheme://` 的 `//` 壓成一個，格式就認不出來），再換成主機路徑，最後截到 ENTRY_MAX_CHARS。
+    A recorded entry as handed to the gap message: it is text the code under test controls, so credentials are redacted
+    first (before it becomes a host path: normpath would collapse the `//` of `scheme://` and the format would no
+    longer be recognised), then it becomes a host path, and last it is cut to ENTRY_MAX_CHARS."""
+    text = host_entry(working_dir, redact_secrets(entry))
+    return text if len(text) <= ENTRY_MAX_CHARS else text[:ENTRY_MAX_CHARS] + "…"
