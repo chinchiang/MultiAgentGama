@@ -7,7 +7,7 @@ from typing import Any, Callable, List, Sequence, Set, Tuple, Optional, Dict
 from vibeharness.core.models import GeneratedTest, TestExecutionResult, unique_test_ids
 from vibeharness.core.sandbox import (
     REASON_JS_COVERAGE_UNSUPPORTED as REASON_JS_COVERAGE_UNSUPPORTED, NodeRuntime, Sandbox, SandboxUnavailableError,
-    TIMEOUT_EXIT_CODE, python_path_dirs,
+    TIMEOUT_EXIT_CODE, python_path_dirs, same_directory,
 )
 from vibeharness.core.codecheck import prepare_test_code, split_future_imports
 from vibeharness.core.settings import SKIPPED_DIRS
@@ -248,7 +248,7 @@ class TestSuiteExecutor:
         (The python_paths as absolute paths under working_dir, in configured order (#374), prepend_test_dirs without
         the directories already in the former (#373))."""
         listed = python_path_dirs(working_dir, self.python_paths)
-        return listed, [d for d in prepend_test_dirs(working_dir) if d not in listed]
+        return listed, [d for d in prepend_test_dirs(working_dir) if not any(same_directory(d, x) for x in listed)]
 
     @staticmethod
     def _python_header(working_dir: str, extra_dirs: List[str]) -> str:

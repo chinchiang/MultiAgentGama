@@ -70,6 +70,22 @@ def test_a_python_paths_entry_the_sandbox_copy_leaves_out_stops_before_the_audit
     assert commander.gateway.call_log == [], "a model was called before python_paths were checked"
 
 
+def _case_insensitive(path):
+    return os.path.exists(str(path).swapcase()) and str(path).swapcase() != str(path)
+
+
+def test_two_python_paths_entries_naming_one_directory_stop_before_the_audit(tmp_path):
+    """#374：載入時只比對正規化後的字串；在不分大小寫的檔案系統上 `app` 與 `APP` 是同一個目錄，稽核開始前以 exit 5 結束。
+    #374: load time only compares the normalized strings; on a case-insensitive file system `app` and `APP` are one
+    directory, which ends with exit 5 before the audit."""
+    target = _target(tmp_path)
+    if not _case_insensitive(target / "app"):
+        pytest.skip("the file system is case-sensitive")
+    commander = _commander(tmp_path, ["app", "APP"])
+    with pytest.raises(ConfigError, match="'APP' names the same directory as 'app'"):
+        commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
+
+
 def test_a_python_paths_symlink_inside_the_target_stops_before_the_audit(tmp_path):
     """#374：副本也略過指向目錄的 symlink，所以就算它指向目標內的目錄，也在稽核開始前以 exit 5 結束。
     #374: the copy leaves out symlinks to directories too, so even one pointing inside the target ends with exit 5

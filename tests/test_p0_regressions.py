@@ -99,6 +99,24 @@ def test_a_listed_python_path_lets_a_generated_test_import_through_it(tmp_path, 
         assert "No module named 'backend'" in results[0].failure_reason
 
 
+def test_a_listed_directory_spelled_in_another_case_is_still_inserted_once(tmp_path):
+    """#374：在不分大小寫的檔案系統上，python_paths 的 `Tests` 與 #373 的測試目錄 `tests` 是同一個目錄，只插入一次。
+    #374: on a case-insensitive file system, a python_paths `Tests` and the #373 test directory `tests` are one
+    directory, inserted once."""
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_t.py").write_text("", encoding="utf-8")
+    if not os.path.exists(str(tmp_path / "TESTS")):
+        pytest.skip("the file system is case-sensitive")
+    code = ("import os, sys\n\ndef test_once():\n"
+            f"    same = [p for p in sys.path if os.path.isdir(p) and os.path.samefile(p, {str(tests_dir)!r})]\n"
+            "    assert len(same) == 1, sys.path")
+    executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60), python_paths=("Tests",))
+    results = executor.execute_test_suite(
+        [_test("A", code, test_type="whitebox_unit")], working_dir=str(tmp_path)).results
+    assert results[0].status == TestStatus.PASSED, results[0].failure_reason
+
+
 def test_the_python_paths_are_logged_once_per_run_and_again_after_a_reset(tmp_path, caplog):
     """#374：python_paths 每次執行在 INFO 記一行；同一次執行再跑一批不再記，reset_run_state 之後的下一次執行再記。
     #374: the python_paths are logged in one INFO line per run; another batch in the same run does not log them again,

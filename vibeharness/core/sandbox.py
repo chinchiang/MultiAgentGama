@@ -394,6 +394,16 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_p
     return sorted(found)
 
 
+def same_directory(a: str, b: str) -> bool:
+    """`a` 與 `b` 是不是同一個目錄：用 samefile 比較，在不分大小寫的檔案系統上 `app` 與 `APP` 也算同一個；讀不到時比較字串。
+    Whether `a` and `b` are one directory: compared with samefile, so on a case-insensitive file system `app` and
+    `APP` count as one; when either cannot be read, the strings are compared."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return a == b
+
+
 def _left_out_of_the_copy(work_dir: str, entry: str) -> bool:
     """`entry`（以 `/` 分隔的相對路徑）是否落在目標副本略過的地方（`_copy_ignore`）：路徑上有 SKIPPED_DIRS 或以 `.` 開頭的
     名稱，或有一段是 symlink。
@@ -418,7 +428,9 @@ def check_python_paths(work_dir: str, python_paths: Sequence[str]) -> None:
     a ConfigError (exit 5). A symlink leading outside counts as outside by its realpath."""
     from vibeharness.core.settings import ConfigError
     root = os.path.realpath(work_dir)
+    checked: List[Tuple[str, str]] = []
     for entry, path in zip(python_paths, python_path_dirs(work_dir, python_paths), strict=True):
+        same = next((prev for prev, prev_path in checked if same_directory(prev_path, path)), None)
         resolved = os.path.realpath(path)
         if resolved == root:
             zh, en = "就是工作目錄本身", "is the work directory itself"
@@ -429,7 +441,10 @@ def check_python_paths(work_dir: str, python_paths: Sequence[str]) -> None:
                       "is left out of the sandbox copy (a SKIPPED_DIRS or dot directory, or a symlink, on its path)")
         elif not os.path.isdir(resolved):
             zh, en = "不是目錄", "is not a directory"
+        elif same is not None:
+            zh, en = f"和 {same!r} 是同一個目錄", f"names the same directory as {same!r}"
         else:
+            checked.append((entry, path))
             continue
         raise ConfigError(bi(f"global.python_paths 的項目 {entry!r} {zh}", f"global.python_paths entry {entry!r} {en}"))
 
