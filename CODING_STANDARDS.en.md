@@ -23,7 +23,9 @@ Apply every rule below to a diff under review. Only rules that need judgement li
 
 - Untrusted content enters a prompt only as `Untrusted(Content.X, text)` passed to `ask` / `ask_text` in `vibeharness/core/agent_call.py`, which wraps it in the provenance-labeled channel for its kind and adds that channel's policy.
 - Model-written text goes through `markdown_safe` (`vibeharness/core/sanitize.py`) or the report generator's `_cell` / `_code_span` / `_cell_code` before it reaches a report.
-- A violation looks like: an f-string splicing file content or a model answer into a prompt; calling `untrusted_block` directly instead of going through `ask`; model text written raw into Markdown or SARIF.
+- Text the target produces at run time (test output, a runner's stdout and stderr) goes through `redact_secrets` before anything cuts it (`[:N]`, `[-N:]`): a secret straddling the limit leaves a fragment no pattern matches.
+- When a change redacts or sanitizes data, the review lists every point on that data's path that cuts it and checks the sanitizer runs before each one. The fix for GHSA-9h3c-796f-7xmr first missed three: the 300-character failure-reason summary, the 200-character sandbox stderr in `not_run_for_sandbox` and the 6,000-character tail of the Node runner's stdout.
+- A violation looks like: an f-string splicing file content or a model answer into a prompt; calling `untrusted_block` directly instead of going through `ask`; model text written raw into Markdown or SARIF; target output truncated before it is redacted.
 
 ## 4. Configuration errors fail loudly at start-up
 

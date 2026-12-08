@@ -9,6 +9,7 @@
 ### 工程
 
 - `CONTRIBUTING.md`（中英）補上資安修正的流程：在 advisory 的暫存私密 fork 上修正，commit 與 PR 用 `Refs GHSA-…`、不寫利用細節；fork 不跑 CI，合併前在本機跑完整檢查與兩軸審查；advisory 頁面的合併會被 `master` 的兩個 ruleset 擋下，略過名單沒有用，要在任何改動之前、兩者還是 active 時先備份，暫時設成 disabled，合併後立刻改回並核對；新版發到 PyPI 後才補 advisory 的版本與嚴重度並發布。這是 GHSA-9h3c-796f-7xmr 實際走過的步驟。`Refs #N` 的規則（這裡與 `docs/agents/issue-tracker.md`）和 `SECURITY.md` 講 `master` 保護的那句，都指向這個例外。
+- `CODING_STANDARDS.md`（中英）第 3 條加兩則：目標在執行期產生的文字，要在被截斷（`[:N]`、`[-N:]`）之前先經過 `redact_secrets`，因為跨在界線上的機密會留下沒有樣式認得出的殘段；改動會遮蔽或清理資料時，審查要列出資料路上每一個截斷點，逐一確認遮蔽在前。違規清單加上「目標的輸出先截斷才遮蔽」。GHSA-9h3c-796f-7xmr 的修正就是先漏了三處這樣的截斷點，靠審查才找到。
 
 ## [0.17.0] - 2026-12-07
 
