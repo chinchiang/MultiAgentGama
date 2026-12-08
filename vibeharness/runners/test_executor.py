@@ -7,7 +7,7 @@ from typing import Any, Callable, List, Sequence, Set, Tuple, Optional, Dict
 from vibeharness.core.models import GeneratedTest, TestExecutionResult, unique_test_ids
 from vibeharness.core.sandbox import (
     REASON_JS_COVERAGE_UNSUPPORTED as REASON_JS_COVERAGE_UNSUPPORTED, NodeRuntime, Sandbox, SandboxUnavailableError,
-    TIMEOUT_EXIT_CODE,
+    TIMEOUT_EXIT_CODE, python_path_dirs,
 )
 from vibeharness.core.codecheck import prepare_test_code, split_future_imports
 from vibeharness.core.settings import SKIPPED_DIRS
@@ -247,8 +247,7 @@ class TestSuiteExecutor:
         """(python_paths 在 working_dir 底下的絕對路徑，照設定的順序（#374）, prepend_test_dirs 扣掉已列在前者的目錄（#373）)。
         (The python_paths as absolute paths under working_dir, in configured order (#374), prepend_test_dirs without
         the directories already in the former (#373))."""
-        root = os.path.abspath(working_dir)
-        listed = [os.path.normpath(os.path.join(root, p)) for p in self.python_paths]
+        listed = python_path_dirs(working_dir, self.python_paths)
         return listed, [d for d in prepend_test_dirs(working_dir) if d not in listed]
 
     @staticmethod

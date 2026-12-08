@@ -354,6 +354,15 @@ def _user_process_count() -> Optional[int]:
     return count
 
 
+def python_path_dirs(work_dir: str, python_paths: Sequence[str]) -> List[str]:
+    """global.python_paths（#374，以 `/` 分隔的相對路徑）在 `work_dir` 底下的絕對路徑，照設定的順序；header、runner 遮蔽
+    檢查與稽核前的檢查共用這一份。
+    The global.python_paths (#374, `/`-separated relative paths) as absolute paths under `work_dir`, in configured
+    order; shared by the header, the runner shadowing check and the pre-audit check."""
+    root = os.path.abspath(work_dir)
+    return [os.path.normpath(os.path.join(root, p)) for p in python_paths]
+
+
 def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_paths: Sequence[str] = ()) -> List[str]:
     """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH；還有 `python_paths`，相對於 base_dir
     的 global.python_paths，#374）頂層與 RUNNER_MODULES 同名的模組，
@@ -366,7 +375,7 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_p
     dirs = [os.path.abspath(base_dir)]
     if include_parent:
         dirs.append(os.path.dirname(dirs[0]))
-    dirs.extend(os.path.normpath(os.path.join(dirs[0], p)) for p in python_paths)
+    dirs.extend(python_path_dirs(base_dir, python_paths))
     found = set()
     for directory in dict.fromkeys(dirs):
         try:
@@ -393,8 +402,8 @@ def check_python_paths(work_dir: str, python_paths: Sequence[str]) -> None:
     outside counts as outside by its realpath."""
     from vibeharness.core.settings import ConfigError
     root = os.path.realpath(work_dir)
-    for entry in python_paths:
-        resolved = os.path.realpath(os.path.join(root, entry))
+    for entry, path in zip(python_paths, python_path_dirs(work_dir, python_paths), strict=True):
+        resolved = os.path.realpath(path)
         if resolved == root:
             zh, en = "就是工作目錄本身", "is the work directory itself"
         elif os.path.commonpath([root, resolved]) != root:
