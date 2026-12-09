@@ -477,6 +477,7 @@ docker build -t vibeharness-sandbox-node:latest -f docker/sandbox-node.Dockerfil
   USER 65534:65534
   ```
 
+- 產生的測試匯入不到映像裡沒有的套件時，摘要會點名：`missing_target_packages` 證據缺口列出每個缺的模組與它擋下幾個測試，`--summary-json` 的 `missing_target_packages` 也寫出同樣的計數（沒有時是 `{}`）。目標自己的模組、產生的測試模組，以及已匯入成功的套件缺的子模組（`pkg.sub`）不計入。用本機沙盒時，同一個缺口代表要把套件裝進它執行的環境。
 - 兩個基底映像都以 digest 釘死，Python 映像的測試工具（pytest、pytest-cov、requests、hypothesis）從帶雜湊的 `docker/sandbox-requirements.txt` 安裝。
 - 黑箱測試若要打正在執行的服務，需開放網路（例如 Linux 上 `docker_network: "host"`），這會降低隔離程度。
 - 找不到 docker 指令或映像時會直接報錯並提示建置指令，不會默默退回本機子程序。

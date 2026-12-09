@@ -477,6 +477,7 @@ Set `sandbox_provider: "docker"` in `vibeharness/config/agents_config.yaml`, or 
   USER 65534:65534
   ```
 
+- When generated tests cannot import a package the image lacks, the summary names it: the `missing_target_packages` evidence gap lists each missing module with how many tests it stopped, and `--summary-json` writes the same counts under `missing_target_packages` (`{}` when none). A module of the target itself, a generated test module, or a missing submodule of a package that did import (`pkg.sub`) is not counted. With the local sandbox the same gap means installing the packages into the environment it runs in.
 - Both base images are pinned by digest, and the Python image installs its test tools (pytest, pytest-cov, requests, hypothesis) from the hash-locked `docker/sandbox-requirements.txt`.
 - Black-box tests that hit a running service need network access (e.g. `docker_network: "host"` on Linux), which reduces isolation.
 - A missing docker command or image fails loudly with the build command — it never silently falls back to the local subprocess.
