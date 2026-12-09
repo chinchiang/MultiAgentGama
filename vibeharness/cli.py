@@ -628,6 +628,13 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
                 f"--check-models runs in live mode only (the mode is {mode}): pass -m live, or set execution_mode: "
                 "live in the config"), file=sys.stderr)
             sys.exit(USAGE_ERROR_EXIT_CODE)
+        # --cache-only 保證不連網，檢查卻一定要連網 ／ --cache-only promises no network call; a check must make some
+        if settings.gateway.cache_only:
+            print(f"{bi('錯誤', 'Error')}: " + bi(
+                "--check-models 不能和 --cache-only 一起使用：--cache-only 不呼叫供應商，檢查卻一定要呼叫",
+                "--check-models cannot be combined with --cache-only: --cache-only never calls a provider, and a check "
+                "must"), file=sys.stderr)
+            sys.exit(USAGE_ERROR_EXIT_CODE)
         from vibeharness.core.llm_gateway import LLMGateway
         from vibeharness.core.model_check import check_lines, check_models
         checks = check_models(LLMGateway(settings=settings))

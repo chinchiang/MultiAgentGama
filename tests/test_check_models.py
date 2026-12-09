@@ -296,3 +296,31 @@ def test_without_litellm_every_check_fails_with_the_runs_reason(fake_live, monke
     lines = [line for line in out.splitlines() if "FAILED" in line or "OK" in line]
     assert lines and all("FAILED" in line and "litellm is not installed" in line for line in lines), out
     assert "AttributeError" not in out, out
+
+
+def _check_with_flags(fake_live, monkeypatch, tmp_path, capsys, *flags):
+    """以 `--check-models -m live` 加上 `flags` 跑 CLI，回傳 (結束碼, 全部輸出, 送出的呼叫)。
+    Runs the CLI with `--check-models -m live` plus `flags`; returns (exit code, all output, the calls sent)."""
+    fake_live(lambda system, user: "unused")  # 假的 API 金鑰 ／ fake API keys
+    fake = _RepliesByModel({})
+    monkeypatch.setattr("vibeharness.core.transport.litellm", fake)
+    # 目標放在子目錄：--cache-dir 等路徑可以指到目標外面 ／ the target is a subdirectory, so paths such as --cache-dir
+    # can point outside it
+    target = tmp_path / "target"
+    target.mkdir(exist_ok=True)
+    code = _run_cli(monkeypatch, "--check-models", "-m", "live", *flags,
+                    "-c", write_config(tmp_path, load_config()), "-t", str(target))
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err, fake.calls
+
+
+def test_check_models_with_cache_only_is_a_usage_error(fake_live, monkeypatch, tmp_path, capsys):
+    """#370：--cache-only 保證不連網，--check-models 卻一定要連網：兩個一起給時以 exit 5 結束、點名兩個旗標、不送請求，
+    而不是悄悄違反 --cache-only。
+    #370: --cache-only promises no network call and --check-models must make some: together they exit 5, naming both
+    flags and sending nothing, instead of quietly breaking --cache-only."""
+    code, out, calls = _check_with_flags(fake_live, monkeypatch, tmp_path, capsys,
+                                         "--cache-only", "--cache-dir", str(tmp_path / "cache"))
+    assert code == 5, out
+    assert calls == [], [c["model"] for c in calls]
+    assert "--check-models" in out and "--cache-only" in out, out
