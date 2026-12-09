@@ -151,6 +151,9 @@ class ExecutionEvidence:
     # Tests that imported only through a sys.path entry another test of the batch added, and the number of Python
     # test modules without an import record (#375)
     import_order: ImportOrderEvidence = field(default_factory=ImportOrderEvidence)
+    # 目標自己的模組名稱：匯入不到它們不是映像檔缺套件（#372） ／ The target's own module names: failing to import one is
+    # not a package missing from the image (#372)
+    target_modules: Sequence[str] = ()
 
 @dataclass(frozen=True)
 class GateEvidence:
@@ -371,7 +374,7 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
             f"{not_run} generated test(s) errored, were skipped, or never ran; "
             "the boundaries they cover remain unverified by this run"
         ))
-    missing = _missing_packages([*ex.wb_results, *ex.bb_results])
+    missing = _missing_packages([*ex.wb_results, *ex.bb_results], ex.target_modules)
     if missing:
         ranked = missing.most_common()
         shown = ", ".join(f"{name} ({n})" for name, n in ranked[:MISSING_PACKAGES_SHOWN]) + (
@@ -510,19 +513,21 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
     return gaps
 
 
-def _missing_packages(results: Sequence[TestExecutionResult]) -> "Counter[str]":
+def _missing_packages(results: Sequence[TestExecutionResult], target_modules: Sequence[str]) -> "Counter[str]":
     """每個匯入不到的模組擋下幾個 ERROR 的測試（#372）。Python 報的是第一個找不到的那一段，名稱有點表示上層已經匯入
     成功、只缺子模組（例如映像檔裡的版本太舊），不算缺套件，只留在 tests_not_run 的計數裡。產生的測試模組（`test_vh_*`）
-    也不算：那是一個產生的測試 import 另一個，映像檔裝什麼都補不了。
+    也不算：那是一個產生的測試 import 另一個，映像檔裝什麼都補不了；目標自己的模組（`target_modules`）也一樣。
     How many ERROR tests each module that could not be imported stopped (#372). Python names the first part it cannot
     find, so a dotted name means the parent imported and only a submodule is missing (an old version in the image, say):
     not a missing package, it stays in tests_not_run's count only. Nor is a generated test module (`test_vh_*`): one
-    generated test importing another, which no image can supply."""
+    generated test importing another, which no image can supply; nor is one of the target's own modules
+    (`target_modules`)."""
     counts: "Counter[str]" = Counter()
+    own = set(target_modules)
     for r in results:
         found = _MISSING_MODULE_RE.search(r.failure_reason or "") if r.status == TestStatus.ERROR else None
         name = found.group(1) if found else ""
-        if name and "." not in name and not name.startswith("test_vh_"):
+        if name and "." not in name and not name.startswith("test_vh_") and name not in own:
             counts[name] += 1
     return counts
 

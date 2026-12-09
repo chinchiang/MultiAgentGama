@@ -346,6 +346,29 @@ def test_a_generated_test_module_is_not_a_missing_package():
     assert "2 generated test(s) errored" in gaps["tests_not_run"], gaps["tests_not_run"]
 
 
+def test_a_module_of_the_target_itself_is_not_a_missing_package():
+    """#372：`No module named 'test_lifecycle_and_review'`（#372 的實際執行裡，目標自己的測試模組）是目標根目錄底下的
+    模組，映像檔裝什麼都補不了它：缺口不列它，這個測試只算進 tests_not_run。目標的模組名稱由 harness 從目標目錄算出、
+    放進 ExecutionEvidence，閘門只比對名稱（同 runner_shadows）。
+    #372: `No module named 'test_lifecycle_and_review'` (a test module of the target itself in #372's live run) is a
+    module under the target root, which no image can supply: the gap does not list it, and the test counts in
+    tests_not_run only. The harness works out the target's module names from the target directory and puts them in
+    ExecutionEvidence; the gate only compares names (as for runner_shadows)."""
+    results = [_missing_module("WB-T-01", "feedparser"), _missing_module("WB-T-02", "test_lifecycle_and_review")]
+    # 欄位在 master 上還不存在：先檢查，紅燈才會出在斷言而不是 TypeError ／ the field does not exist on master yet:
+    # checked first, so the red is an assertion and not a TypeError
+    own = ({"target_modules": ["test_lifecycle_and_review", "app"]}
+           if "target_modules" in ExecutionEvidence.__dataclass_fields__ else {})
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results,
+                         **own))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    # 前提：缺口存在 ／ premise: the gap exists
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (1)" in gaps["missing_target_packages"]
+    assert "test_lifecycle_and_review" not in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert "2 generated test(s) errored" in gaps["tests_not_run"], gaps["tests_not_run"]
+
+
 def test_gap_messages_quote_the_limits():
     evidence = _with(clean(), "scope", oversized_files=["/srv/app/big.py"], skipped_files=["z.py"])
     reasons = " ".join(evaluate(evidence).reasons)
