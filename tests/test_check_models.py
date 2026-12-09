@@ -169,3 +169,45 @@ def test_a_fallback_model_is_checked_even_when_its_primary_is_ok(fake_live, monk
     assert code == 0, out
     assert "zai/glm-5.3-flash" in [c["model"] for c in fake.calls], sorted({c["model"] for c in fake.calls})
     assert any("zai/glm-5.3-flash " in line and "OK" in line for line in out.splitlines()), out
+
+
+def _check_in_mode(fake_live, monkeypatch, tmp_path, capsys, mode_flag, config_mode=None):
+    """以 `mode_flag`（例如 ["-m", "mock"]，或 [] 表示不給 -m）跑 `--check-models`；`config_mode` 改設定檔的
+    execution_mode。回傳 (結束碼, 全部輸出, 送出的呼叫)。
+    Runs `--check-models` with `mode_flag` (e.g. ["-m", "mock"], or [] for no -m); `config_mode` sets the config's
+    execution_mode. Returns (exit code, all output, the calls sent)."""
+    fake_live(lambda system, user: "unused")  # 假的 API 金鑰 ／ fake API keys
+    fake = _RepliesByModel({})
+    monkeypatch.setattr("vibeharness.core.transport.litellm", fake)
+    cfg = load_config()
+    if config_mode is not None:
+        cfg["global"]["execution_mode"] = config_mode
+    code = _run_cli(monkeypatch, "--check-models", *mode_flag, "-c", write_config(tmp_path, cfg), "-t", str(tmp_path))
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err, fake.calls
+
+
+@pytest.mark.parametrize("mode", ["mock", "hybrid"])
+def test_check_models_outside_live_mode_is_a_usage_error(fake_live, monkeypatch, tmp_path, capsys, mode):
+    """#370：--check-models 只在 live 模式下有意義：mock 不呼叫模型，hybrid 缺金鑰時改用模擬，檢查的結果就不是真實
+    模型的回答。搭配 -m mock 或 -m hybrid 時以 exit 5 結束、說明要用 live，而且一個請求都不送。
+    #370: --check-models only means something in live mode: mock calls no model, and hybrid falls back to simulation
+    without a key, so a check would not see a real model's answer. With -m mock or -m hybrid it exits 5, says to use
+    live, and sends no request."""
+    code, out, calls = _check_in_mode(fake_live, monkeypatch, tmp_path, capsys, ["-m", mode])
+    assert code == 5, out
+    assert "--check-models" in out and "live" in out, out
+    assert calls == [], [c["model"] for c in calls]
+
+
+def test_check_models_follows_the_config_mode_when_no_mode_flag_is_given(fake_live, monkeypatch, tmp_path, capsys):
+    """#370：沒給 -m 時看實際生效的模式：內建設定的 execution_mode 是 hybrid，所以單獨下 --check-models 以 exit 5
+    結束、不送請求；設定檔改成 live 就照常檢查。
+    #370: with no -m the effective mode decides: the bundled config's execution_mode is hybrid, so a bare
+    --check-models exits 5 and sends nothing; a config set to live runs the check."""
+    assert load_config()["global"]["execution_mode"] == "hybrid"  # 前提 ／ premise
+    code, out, calls = _check_in_mode(fake_live, monkeypatch, tmp_path, capsys, [])
+    assert code == 5 and calls == [], out
+    assert "--check-models" in out and "live" in out, out
+    code, out, calls = _check_in_mode(fake_live, monkeypatch, tmp_path, capsys, [], config_mode="live")
+    assert code == 0 and calls, out

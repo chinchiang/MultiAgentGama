@@ -618,6 +618,16 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         print(f"{bi('警告', 'Warning')}: {warning}", file=sys.stderr)
 
     if args.check_models:
+        # 實際生效的模式（-m，否則設定檔的 execution_mode）：mock 不呼叫模型、hybrid 缺金鑰時改用模擬，都看不到真實模型
+        # The effective mode (-m, else the config's execution_mode): mock calls no model and hybrid simulates without
+        # a key, so neither shows a real model's answer
+        mode = settings.gateway.execution_mode
+        if mode != "live":
+            print(f"{bi('錯誤', 'Error')}: " + bi(
+                f"--check-models 只能在 live 模式下執行（目前是 {mode}）：加上 -m live，或把設定檔的 execution_mode 設為 live",
+                f"--check-models runs in live mode only (the mode is {mode}): pass -m live, or set execution_mode: "
+                "live in the config"), file=sys.stderr)
+            sys.exit(USAGE_ERROR_EXIT_CODE)
         from vibeharness.core.llm_gateway import LLMGateway
         from vibeharness.core.model_check import check_lines, check_models
         checks = check_models(LLMGateway(settings=settings))
