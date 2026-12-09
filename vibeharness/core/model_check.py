@@ -60,9 +60,13 @@ def check_models(gateway: LLMGateway) -> List[ModelCheck]:
             checks.append(ModelCheck(alias, model, tuple(agents), False,
                                      f"{type(e).__name__}: {LLMGateway._safe_reason(first_line)}"))
             continue
-        checks.append(ModelCheck(alias, model, tuple(agents), True,
-                                 f"finish_reason={reply.finish_reason}, prompt={reply.prompt_tokens}, "
-                                 f"completion={reply.completion_tokens}, reasoning={reply.reasoning_tokens}"))
+        usage = (f"finish_reason={reply.finish_reason}, prompt={reply.prompt_tokens}, "
+                 f"completion={reply.completion_tokens}, reasoning={reply.reasoning_tokens}")
+        if not reply.text.strip():
+            checks.append(ModelCheck(alias, model, tuple(agents), False,
+                                     bi("空白回答", "empty answer") + f" ({usage})"))
+            continue
+        checks.append(ModelCheck(alias, model, tuple(agents), True, usage))
     return checks
 
 

@@ -97,3 +97,41 @@ def test_a_check_sends_the_params_the_run_sends_for_the_same_agent(scripted, tmp
     # 前提：正式執行確實帶著 extra_params ／ premise: the run does carry extra_params
     assert run_params.get("reasoning_effort") == "low", run_params
     assert run_params in check_params, (run_params, check_params)
+
+
+class _RepliesByModel:
+    """依 `model` 給出 (回答文字, finish_reason) 的 litellm 替身；沒列出的模型回答 ("OK", "stop")。
+    A litellm stand-in giving (text, finish_reason) by `model`; a model not listed answers ("OK", "stop")."""
+
+    def __init__(self, replies):
+        self.replies = dict(replies)
+
+    def completion(self, **kwargs):
+        text, finish_reason = self.replies.get(kwargs["model"], ("OK", "stop"))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text),
+                                                        finish_reason=finish_reason)], usage=None)
+
+
+def _check_with(fake_live, monkeypatch, tmp_path, capsys, replies):
+    """以 `replies` 的回答跑 `--check-models -m live`，回傳 (結束碼, glm 主要模型那一行, 全部輸出)。
+    Runs `--check-models -m live` with the answers in `replies`; returns (exit code, the glm primary's line, all
+    output)."""
+    fake_live(lambda system, user: "unused")  # 假的 API 金鑰 ／ fake API keys
+    monkeypatch.setattr("vibeharness.core.transport.litellm", _RepliesByModel(replies))
+    code = _run_cli(monkeypatch, "--check-models", "-m", "live", "-c", write_config(tmp_path, load_config()),
+                    "-t", str(tmp_path))
+    captured = capsys.readouterr()
+    out = captured.out + captured.err
+    glm = [line for line in out.splitlines() if "zai/glm-5.3 " in line]
+    assert glm, out
+    return code, glm[0], out
+
+
+def test_an_empty_answer_is_a_failed_check(fake_live, monkeypatch, tmp_path, capsys):
+    """#370：模型回答了，但文字是空的（#370 裡的 glm 把整個輸出預算花在推理上時就是這樣），這次檢查算失敗：結束碼 5，
+    那一行寫著空白回答。
+    #370: the model answered with empty text (as the glm of #370 did when it spent the whole output budget on
+    reasoning): the check fails, exit 5, and its line says the answer was empty."""
+    code, glm, out = _check_with(fake_live, monkeypatch, tmp_path, capsys, {"zai/glm-5.3": ("", "stop")})
+    assert code == 5, out
+    assert "FAILED" in glm and "empty" in glm, glm
