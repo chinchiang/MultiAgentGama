@@ -543,6 +543,9 @@ def _summary_json(
         # the Verdict (#233)
         "hardening_recommendations": summary.blackbox_hardening_recommendations,
         "new_hardening_recommendations": summary.new_blackbox_hardening_recommendations,
+        # 每個缺的套件擋下幾個測試，多的在前；沒有時是 {}（#372） ／ How many tests each missing package stopped, most
+        # first; {} when none did (#372)
+        "missing_target_packages": dict(summary.missing_target_packages),
     }
     return json.dumps(payload, indent=2, ensure_ascii=False)
 

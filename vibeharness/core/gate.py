@@ -173,6 +173,9 @@ class GateResult:
     verdict: Verdict
     gaps: List[EvidenceGap]
     recommendations: List[str]
+    # 每個缺的套件擋下幾個測試，多的在前（missing_target_packages 缺口的完整計數，#372） ／ How many tests each missing
+    # package stopped, most first (the missing_target_packages gap's full counts, #372)
+    missing_target_packages: Dict[str, int] = field(default_factory=dict)
 
     @property
     def reasons(self) -> List[str]:
@@ -209,7 +212,9 @@ def evaluate(evidence: GateEvidence) -> GateResult:
                f"{len(tally.known_problems)} problem(s) already in the baseline were not counted; they are still present")
             + ": " + ", ".join(f"`{s.id}`" for s in tally.known_problems)
         )
-    return GateResult(verdict=verdict, gaps=gaps, recommendations=recommendations)
+    missing = _missing_packages([*ex.wb_results, *ex.bb_results], ex.target_modules)
+    return GateResult(verdict=verdict, gaps=gaps, recommendations=recommendations,
+                      missing_target_packages=dict(missing.most_common()))
 
 
 def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:

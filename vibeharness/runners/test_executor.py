@@ -106,6 +106,24 @@ def prepend_test_dirs(target_dir: str) -> List[str]:
     return sorted(found)
 
 
+def target_module_names(target_dir: str) -> List[str]:
+    """目標裡每個 `.py` 檔的檔名（不含副檔名）與每個套件目錄（有 `__init__.py`）的名稱，不論在第幾層，排序後列出。
+    匯入不到這些名稱不是映像檔缺套件（#372）；目標自己的測試多半在 tests/ 底下，所以不只看根目錄。略過的目錄同
+    `prepend_test_dirs`。
+    The stem of every `.py` file in the target and the name of every package directory (one holding `__init__.py`),
+    at any depth, sorted. Failing to import one of these names is not a package missing from the image (#372); the
+    target's own tests usually sit under tests/, hence not the root only. Directories are skipped as in
+    `prepend_test_dirs`."""
+    root = os.path.abspath(target_dir)
+    names = set()
+    for current, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and not d.startswith(".")]
+        if current != root and "__init__.py" in files:
+            names.add(os.path.basename(current))
+        names.update(f[:-3] for f in files if f.endswith(".py"))
+    return sorted(names)
+
+
 class TestSuiteExecutor:
     __test__ = False
     """
