@@ -2,7 +2,7 @@
 
 [English](design.en.md) ｜ 正體中文（臺灣）
 
-本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.17.0`（`CHANGELOG.md` 的 `[0.17.0]`，2026-12-07，測試輸出遮蔽與目標副本輪：測試輸出在進入報告、SARIF 與模型提示前先遮蔽機密，本機沙盒改在目標的暫存副本裡執行測試（`global.sandbox_max_copy_mb`），報告路徑衝突時在稽核前以 exit 5 結束；`[0.16.0]`，2026-12-04，強化建議、JSON schema v3、JS/TS 靜態掃描與三輪安全強化輪：新增強化建議分類與確定性底線、JSON `schema_version: "3"` 與統一證據計數、JS/TS `VH-AI-005`/`006` 與 Docker ESM `node_modules` 掛載、CLI `--sandbox`/`--lang`、模組化拆分與三輪安全／設定／預檢強化；`[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `754b245` 的檔案為準（發布時改為 release tag）。
+本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.17.0`（`CHANGELOG.md` 的 `[0.17.0]`，2026-12-07，測試輸出遮蔽與目標副本輪：測試輸出在進入報告、SARIF 與模型提示前先遮蔽機密，本機沙盒改在目標的暫存副本裡執行測試（`global.sandbox_max_copy_mb`），報告路徑衝突時在稽核前以 exit 5 結束；`[0.16.0]`，2026-12-04，強化建議、JSON schema v3、JS/TS 靜態掃描與三輪安全強化輪：新增強化建議分類與確定性底線、JSON `schema_version: "3"` 與統一證據計數、JS/TS `VH-AI-005`/`006` 與 Docker ESM `node_modules` 掛載、CLI `--sandbox`/`--lang`、模組化拆分與三輪安全／設定／預檢強化；`[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `58f4a2f` 的檔案為準（發布時改為 release tag）。
 
 與其他文件的分工：
 
@@ -27,7 +27,7 @@ Vibe coding（以自然語言提示驅動的程式產生）常見的缺陷型態
 
 這六條原則貫穿所有模組，後面每一章都會指出它們落在哪裡：
 
-1. **以執行結果為準。** 模型的發現與威脅只是假設。只有實際執行過的測試，或者不經模型的確定性規則，才能讓閘門 fail 或 block（`vibeharness/core/gate.py:185-192`）。
+1. **以執行結果為準。** 模型的發現與威脅只是假設。只有實際執行過的測試，或者不經模型的確定性規則，才能讓閘門 fail 或 block（`vibeharness/core/gate.py:188-195`）。
 2. **證據缺口 fail closed。** 任何讓判定不可信的情況（用到模擬引擎、模型輸出無效、測試沒跑、威脅沒測、檔案沒分析）都記成 evidence gap，判定最多是 `INCONCLUSIVE`（exit 3）；未知的判定字串也以 exit 3 結束（`vibeharness/cli.py:130-140`；四種判定結果與其結束碼只在 `vibeharness/core/verdict.py:45-50` 定義一次）。
 3. **異構模型去偏差，沒有單一仲裁者。** 四個不同模型家族各自審查；每筆發現由「沒有回報它」的模型投票，模型不評審自己的發現（`vibeharness/agents/whitebox/debater.py:136-180`）。
 4. **威脅建模先行。** 黑箱測試由 STRIDE／OWASP 威脅矩陣逐項推導，不做盲目的暴力測試。
@@ -199,7 +199,7 @@ flowchart TD
 
 ### Phase 6：閘門與報告（`vibeharness/core/harness.py:691-885`）
 
-- 先以 `tally_evidence` 建出本次執行完整的證據計數（`vibeharness/core/harness.py:699-703`；有 `--baseline` 時它用 `_split_blocking` 把 blocking 證據分成新的與已知問題，第 10.5 節），再由它與各階段的輸出組成 `GateEvidence` 交給品質閘門 `evaluate`（`vibeharness/core/gate.py:179-209`）：它收集 evidence gap（第 10 章），只依新的問題判定並產生建議；pipeline 依它回傳的 `GateResult` 印出 evidence gap，依證據計數的已知問題印出 baseline 提示（`vibeharness/core/harness.py:697-780`）；用 `_target_revision`（`:205-213`）取目標的 git commit 與 dirty 狀態組 `RunMetadata`（`:782-796`），組 `VibeHarnessSummary`，寫出 Markdown 或 JSON（JSON 另由 `generate_json_report` 經 `annotate_report_payload` 加 `fingerprint`，`vibeharness/reports/report_generator.py:575-578`），另可寫 SARIF。
+- 先以 `tally_evidence` 建出本次執行完整的證據計數（`vibeharness/core/harness.py:699-703`；有 `--baseline` 時它用 `_split_blocking` 把 blocking 證據分成新的與已知問題，第 10.5 節），再由它與各階段的輸出組成 `GateEvidence` 交給品質閘門 `evaluate`（`vibeharness/core/gate.py:182-212`）：它收集 evidence gap（第 10 章），只依新的問題判定並產生建議；pipeline 依它回傳的 `GateResult` 印出 evidence gap，依證據計數的已知問題印出 baseline 提示（`vibeharness/core/harness.py:697-780`）；用 `_target_revision`（`:205-213`）取目標的 git commit 與 dirty 狀態組 `RunMetadata`（`:782-796`），組 `VibeHarnessSummary`，寫出 Markdown 或 JSON（JSON 另由 `generate_json_report` 經 `annotate_report_payload` 加 `fingerprint`，`vibeharness/reports/report_generator.py:575-578`），另可寫 SARIF。
 - SARIF 不帶測試程式碼（`vibeharness/core/harness.py:855-856`、`:871-872`）；Markdown 與 JSON 會。
 
 ### 失敗處理的共同模式
@@ -444,8 +444,8 @@ flowchart TD
 
 ### 7.2 運作方式
 
-- `scan_files`（`:470-505`）：所有檔案跑文字規則（007、008、009）；`.py` 另跑 AST 規則（001～006）；JS/TS 只做 AI 套件偵測。無法讀取或不是 UTF-8 的檔案在這裡直接略過、不另記錄（`:475-479`；擷取器已把它列入 `parse_failures`）。單一檔案的 AST 規則發生意外例外時記一筆警告，只略過該檔案的 AST 規則（`:483-490`；文字規則已經跑過）：它已找到的 AST 命中會被丟棄，它匯入的 AI 套件也不會加進 `ai_components`，整次執行照常繼續。每個檔案的 AST 規則另有 `_MAX_SCAN_SECONDS_PER_FILE`（30 秒，`:246`）的時間上限（`_scan_python`，`:622-663`；`_tick` 在走訪中檢查期限，`:1790-1796`）：超過時記一筆雙語警告，已找到的命中保留，其餘規則略過。這兩種情況的檔案都列入 `incomplete_files`，品質閘門記為 evidence gap #23（「could not fully scan N source file(s)」，`vibeharness/core/gate.py:323-330`），因為缺少的命中不能當成乾淨。
-- `scan_config_files`（`vibeharness/agents/whitebox/ai_static_scanner.py:520-548`）只對擷取器的 `config_files`（`.env`、YAML、JSON、TOML、INI、`Dockerfile`、Terraform、`.npmrc`／`.pypirc`／`.netrc` 等）跑 VH-AI-007：確定性、只在本機執行，絕不交給模型（這些檔案不是被分析的符號），佔位憑證的豁免與原始碼相同。文字以約 `_CONFIG_SCAN_CHUNK_CHARS`（64 Ki 個字元，`:250`）為一段送進 `find_secrets`，每段結束在行邊界、不會切開私鑰區塊（`_config_chunks`，`:550-569`），每段之後檢查單檔 30 秒上限；碰到上限的檔案保留已找到的命中，讀不了或碰到上限的檔案列入 `incomplete_config_files`。它與擷取器的 `skipped_config_files`（超過 200 個）、`oversized_config_files`（超過 `max_file_bytes`）合起來是 evidence gap #24（`vibeharness/core/gate.py:482-488`）。
+- `scan_files`（`:470-505`）：所有檔案跑文字規則（007、008、009）；`.py` 另跑 AST 規則（001～006）；JS/TS 只做 AI 套件偵測。無法讀取或不是 UTF-8 的檔案在這裡直接略過、不另記錄（`:475-479`；擷取器已把它列入 `parse_failures`）。單一檔案的 AST 規則發生意外例外時記一筆警告，只略過該檔案的 AST 規則（`:483-490`；文字規則已經跑過）：它已找到的 AST 命中會被丟棄，它匯入的 AI 套件也不會加進 `ai_components`，整次執行照常繼續。每個檔案的 AST 規則另有 `_MAX_SCAN_SECONDS_PER_FILE`（30 秒，`:246`）的時間上限（`_scan_python`，`:622-663`；`_tick` 在走訪中檢查期限，`:1790-1796`）：超過時記一筆雙語警告，已找到的命中保留，其餘規則略過。這兩種情況的檔案都列入 `incomplete_files`，品質閘門記為 evidence gap #23（「could not fully scan N source file(s)」，`vibeharness/core/gate.py:326-333`），因為缺少的命中不能當成乾淨。
+- `scan_config_files`（`vibeharness/agents/whitebox/ai_static_scanner.py:520-548`）只對擷取器的 `config_files`（`.env`、YAML、JSON、TOML、INI、`Dockerfile`、Terraform、`.npmrc`／`.pypirc`／`.netrc` 等）跑 VH-AI-007：確定性、只在本機執行，絕不交給模型（這些檔案不是被分析的符號），佔位憑證的豁免與原始碼相同。文字以約 `_CONFIG_SCAN_CHUNK_CHARS`（64 Ki 個字元，`:250`）為一段送進 `find_secrets`，每段結束在行邊界、不會切開私鑰區塊（`_config_chunks`，`:550-569`），每段之後檢查單檔 30 秒上限；碰到上限的檔案保留已找到的命中，讀不了或碰到上限的檔案列入 `incomplete_config_files`。它與擷取器的 `skipped_config_files`（超過 200 個）、`oversized_config_files`（超過 `max_file_bytes`）合起來是 evidence gap #24（`vibeharness/core/gate.py:485-491`）。
 - **AI 目標的判斷**：Python 解析 import 比對 `AI_PYTHON_MODULES`（`vibeharness/agents/whitebox/ai_static_scanner.py:53-59`），JS/TS 用 `_AI_JS_PACKAGE_RE`（`:60-64`）。結果寫進 `ai_components`，harness 再交給威脅建模器決定要不要加 OWASP LLM 清單。
 - VH-AI-006 的污點分析（`_taint_rule`）是同作用域、不分流程的：最多 4 輪 fixpoint 追衍生綁定（指派，以及 `for`／`with ... as`／comprehension／海象運算子的目標；`_bindings`，`vibeharness/agents/whitebox/ai_static_scanner.py:1742-1757`），刻意偏向 vibe coding 常見的 `answer = llm(...); eval(answer)` 形狀。每個範疇的綁定／修改索引（`_ScopeIndex`：字面值清單綁定、修改、標準輸入餵入）只建一次，argv 判斷依清單／名稱快取，屬性鏈摘要、接收者檢查與值的走訪都有備忘表，所以許多執行點或很深的 `a.b.b...` 鏈不再是平方時間，也不會 `RecursionError`。屬性目標以點號名稱追蹤（`self.last`），不會污染基底物件；`cache[key] = ...` 污染的是 `cache` 而不是 `key`（`_target_keys`，`:1759-1774`）。
 - `_dedupe`（`vibeharness/agents/whitebox/ai_static_scanner.py:1842-1873`）：同規則、同檔案、同行只留一筆；每個檔案每條規則最多 20 筆，先留最嚴重的；略過的（檔案, 規則, 筆數）記進 `ScanResult.capped_hits`，閘門揭露為 `static_hits_capped` 證據缺口（§10.2 #31）。
@@ -453,8 +453,8 @@ flowchart TD
 
 ### 7.3 對閘門的影響
 
-- 任何規則命中 CRITICAL／HIGH → `NEEDS_FIXES`（證據計數的 `blocking_rule_hits`，`vibeharness/core/tally.py:173`，嚴重度見 `_BLOCKING_SEVERITIES`，`:19`；判定讀其中新的命中，`vibeharness/core/gate.py:187-188`，所以 `--baseline` 時只算新的命中）。
-- VH-AI-008／009 屬 `REVIEW_INTEGRITY_RULES`（`vibeharness/agents/whitebox/ai_static_scanner.py:147`），`affects_review_integrity=True`，列為 evidence gap（`vibeharness/core/gate.py:271-280`）：模型階段的結論可能已被操弄，所以不可能 `READY_TO_SHIP`。
+- 任何規則命中 CRITICAL／HIGH → `NEEDS_FIXES`（證據計數的 `blocking_rule_hits`，`vibeharness/core/tally.py:173`，嚴重度見 `_BLOCKING_SEVERITIES`，`:19`；判定讀其中新的命中，`vibeharness/core/gate.py:190-191`，所以 `--baseline` 時只算新的命中）。
+- VH-AI-008／009 屬 `REVIEW_INTEGRITY_RULES`（`vibeharness/agents/whitebox/ai_static_scanner.py:147`），`affects_review_integrity=True`，列為 evidence gap（`vibeharness/core/gate.py:274-283`）：模型階段的結論可能已被操弄，所以不可能 `READY_TO_SHIP`。
 
 ---
 
@@ -586,7 +586,7 @@ docker run --rm --name vibeharness-<uuid12>
 - **建立時機**：harness 交給 `TestSuiteExecutor` 的 `js_sandbox_factory` 是一個呼叫 `build_node_sandbox` 的 lambda（`vibeharness/core/harness.py:121-125`；目標有沒有 TypeScript 看擷取到的檔案是否有 `.ts`／`.tsx`／`.mts`／`.cts`），第一個 JS 測試出現時才呼叫，結果只解析一次（`_js_sandbox_or_none`，`vibeharness/runners/test_executor.py:169-188`）。`build_node_sandbox`（`vibeharness/core/_sandbox_node.py:412-448`）依 `sandbox_node_provider`（預設沿用 `sandbox_provider`；啟動時驗證，非法值與非整數的 `sandbox_memory_mb` 直接 exit 5）選本機或 Docker，回傳 `NodeRuntime`（`vibeharness/core/_sandbox_node.py:398-409`：沙盒、`label`、`problem`、`ts_problem`）。本機用 `detect_node` 的結果建 `NodeSubprocessSandbox`，找不到可用的 Node 時沙盒為 None，原因放在 `problem`。`docker` 用映像檔自帶的 Node，不需要主機上的 node：`NodeDockerSandbox.with_probed_node`（`vibeharness/core/_sandbox_node.py:301-312`）先建沙盒（確認映像檔存在），再以 `probe_node_version`（`vibeharness/core/_sandbox_node.py:314-340`）用與測試相同的 `docker run` 前綴（`_docker_run_prefix`：同使用者、掛載、限制）在容器內讀 `node --version`，由沙盒自己設定 `node_version`、`supports_typescript` 與 `strip_types`——容器內有 `timeout` 兜底、主機端逾時會 `_after_timeout` 移除容器；讀不到就不猜（TypeScript 列為未執行，JS 照跑）。Python 與 Node 沙盒共用載入時驗證一次的 `SandboxSettings`（`_sandbox_settings`，`vibeharness/core/settings.py:1108-1157`：逾時、記憶體；任一沙盒用 docker 時再驗 pids（-1 = 不限制）、network、memory、cpus、docker_bin，`_docker_settings`，`:1160-1187`），Node 的 provider 與映像檔是同一步驗證出的 `NodeSettings`。沒有可用的 Node 不是啟動失敗，而是 evidence gap；只有沙盒建立成功時 `NodeRuntime.label` 才有值，寫進 `RunMetadata.node_runtime`。執行器把解析出的 `NodeRuntime` 放在每個含 JS/TS 測試的 `SuiteResult.node_runtime`，harness 取白箱或黑箱 suite 的那一份（`vibeharness/core/harness.py:696-697`）；工廠只把 `SandboxUnavailableError`／`OSError` 揭露為缺口，其他例外照常拋出。
 - **執行器**：JS 組的每個模組各自在一個 `node --test` 程序裡執行（`_run_js_modules`，`vibeharness/runners/test_executor.py:443-539`），因為 Node 的 junit reporter 不標示頂層測試所屬的檔案，但逾時語意與 Python 批次相同。模組依序每 `_JS_MODULES_PER_BATCH`（10，`:46`）個分成一組，每組各是一個批次、各拿一份 `sandbox_timeout_seconds`，因為每個 JS 模組都要付一次 Node 啟動成本（多個「慢但會通過」的模組共用一份預算時，光是啟動成本就會把它用完）；最壞情況總時間為 ceil(模組數 / 10) × 2 × `sandbox_timeout_seconds`。每一組之內，第一輪依序執行各模組，每個模組拿到這一組預算剩下的部分；有模組逾時就代表這一組逾時，尚未執行的模組（以及逾時時拿到的預算比單測預算還少的那個）各用 `min(per_test_timeout_seconds, 剩下的重跑預算)` 重跑（`:534`），第二輪不會超出這一組的預算，超出的模組標為「未重新執行」的 ERROR。`parse_junit`（`vibeharness/runners/attribution.py:133-233`）以 `module` 參數把所有 case 指派給該模組，並往上找 `<testsuite name>` 當備援。從未進入 `test()` 的檔案層級「通過」case 不算通過（空檔案不能是 PASSED），失敗的保留為該模組的載入錯誤，並把遮蔽過的 runner stdout 補進 details（`:205-210`），因為 junit body 只寫「test failed」而真正的 `ERR_MODULE_NOT_FOUND` 在 stdout。沒有 JS 沙盒時每個 JS 測試 ERROR「JavaScript/TypeScript 測試未執行 ／ JavaScript/TypeScript test was not run」（`REASON_JS_NOT_RUN`，`vibeharness/runners/test_executor.py:215-216`），後面接 `NodeRuntime.problem` 說明缺了什麼（哪個 `node_bin`、版本太舊、`--version` 失敗；沒有說明時是「找不到可用的 Node 執行環境」，`REASON_NO_NODE_RUNTIME`），與證據缺口的原因相同；TypeScript 遇到不支援型別剝除的 Node 也是 ERROR（`:217-218`）。
 - **JS JUnit 分類**（`vibeharness/runners/attribution.py`）：`_js_is_harness_failure`（`:513-539`）：檔案層級的 case（模組沒載入）一律是 harness 錯誤；沙盒單檔大小上限造成的 EFBIG 系統錯誤（`Error: EFBIG: file too large`，內文同時帶有 `errno: -27` 與 `code: 'EFBIG'`；`_JS_FILE_TOO_LARGE_RE`／`_JS_EFBIG_ERRNO_RE`／`_JS_EFBIG_CODE_RE`，`:103-105`）也是，與 Python 的 `[Errno 27]` 一樣，而目標自己 `new Error('EFBIG: ...')` 拋出的訊息不帶 errno，維持為目標的行為；否則看例外摘要（`_js_exception_summary`，不是整段 junit 內文——斷言失敗的內文可能提到目標拋出的 `SyntaxError`）是否含 `_JS_HARNESS_MARKERS`（`:94-96`：`ERR_MODULE_NOT_FOUND`、`Cannot find module`、`ERR_REQUIRE_ESM`、`SyntaxError` 等）或測試檔內層 frame 的 `ReferenceError`／`TypeError`；`_js_raised_in_target_code`（`:552-558`）看 V8 堆疊第一個（最內層）frame 是否不在 `test_vh_*`；`_js_raw_exception_summary`（`:567-594`）取 junit body 的 `cause:` 行（跳過加引號的 `'test failed'`）、否則在不是「Error: test failed」佔位的 `XError:` 行中優先取帶 harness 標記的那行（補進來的 runner 輸出可能含目標自己印的 Error 行）、否則第一行、否則 message，再由 `_js_exception_summary`（`:561-564`）剝掉 Node 22 加上的建構式標籤（`TypeError [Error]: x` 變成 `TypeError: x`，`_JS_CLASS_TAG_RE`，`:121`），但保留 `Error [ERR_MODULE_NOT_FOUND]:` 這類有意義的錯誤碼，harness 標記要靠它比對；`_js_is_assertion`（`:597-603`）：`ERR_ASSERTION`／`AssertionError`／`Error: expect(` 才算黑箱確認突破。目標內的 `TypeError` 是 FAILED（缺陷），不是 exploit；目標端的載入錯誤歸為「目標程式碼已損壞… ／ Target code is broken…」（`REASON_TARGET_BROKEN`）。
-- **證據缺口**（`vibeharness/core/gate.py:446-471`）三句：偵測到 JS/TS 但沒有生成任何 JS 測試（mock 模式必然如此，#13）；生成了但無法執行（`SuiteResult.js_runner_problem`：`NodeRuntime.problem`，或工廠拋出的 `SandboxUnavailableError`／`OSError`，#14）；TypeScript 測試因 Node < 22.6 未跑（#15）。Python 與 JS/TS 以外語言的原始碼不會被擷取或執行，改由擷取器計數並揭露為 evidence gap #16（`vibeharness/core/gate.py:472-481`；第 3 章 Phase 1）。
+- **證據缺口**（`vibeharness/core/gate.py:449-474`）三句：偵測到 JS/TS 但沒有生成任何 JS 測試（mock 模式必然如此，#13）；生成了但無法執行（`SuiteResult.js_runner_problem`：`NodeRuntime.problem`，或工廠拋出的 `SandboxUnavailableError`／`OSError`，#14）；TypeScript 測試因 Node < 22.6 未跑（#15）。Python 與 JS/TS 以外語言的原始碼不會被擷取或執行，改由擷取器計數並揭露為 evidence gap #16（`vibeharness/core/gate.py:475-484`；第 3 章 Phase 1）。
 - **JS/TS 行涵蓋率**（`vibeharness/core/jscoverage.py`）：只有白箱（`collect_coverage=True`）收集，黑箱不收，與 Python 相同。`_run_group`（`vibeharness/runners/test_executor.py:356-357`）向沙盒要一個 `JsLineCoverage` 累加器（`_js_coverage_or_none`，`:462-470`：沙盒的 `js_coverage_problem()` 回報問題時為 None，原因一起回傳；`LocalSubprocessSandbox` 的預設是 `REASON_JS_COVERAGE_UNSUPPORTED`，只有兩個 Node 沙盒依版本覆寫），`_run_js_modules` 的每個模組帶著 `collect_coverage`／`coverage_target` 執行並把 `SandboxRun.js_coverage` 併入累加器（`:480-493`；不收集時完全不傳這些參數，沙盒替身不必認得）。`node_test_command`（`vibeharness/core/_sandbox_node.py:68-100`）在 `--test` 之前加 `--experimental-test-coverage` 與 `--disable-warning=MaxListenersExceededWarning`（第三個報告器會讓 Node 印出監聽器警告，蓋掉「沒有產生報告」原因裡真正的錯誤），spec（stdout）與 junit 兩組報告器維持原樣，再多一組 `lcov` 報告器寫到執行目錄的 `lcov.info`。版本由 `node_coverage_problem`（`vibeharness/core/jscoverage.py:109-122`）決定：真正的門檻是與報告器一起傳入的 `--disable-warning`，它從 Node 20.11（20.x）／21.3 才有（lcov 報告器本身較早，20.10／21.2 就有），更舊或版本不明時完全不加這些旗標（舊版看到不認得的選項會讓整次執行失敗），測試照常執行；版本來自 `build_node_sandbox` 的 `detect_node`，或 `NodeDockerSandbox.with_probed_node` 的 `probe_node_version`（`node_version`），本機沙盒沒給版本時第一次需要才跑一次 `node --version`。Node ≥ 22.5 另外為目標目錄的每種寫法各加一個 `--test-coverage-include=<根目錄>/**`（本機沙盒給 abspath 與 realpath，Node 以 OR 合併多個 include；容器給掛載點），並排除 `<根目錄>/**/node_modules/**`（沒有 include 時是 `**/node_modules/**`）與 `**/test_vh_*`（`node_coverage_args`，`:125-152`）。`_glob_include_root`（`:301-342`）把一種寫法轉成 include 根目錄：不含 glob 特殊字元的絕對路徑，根目錄 `/` 除外；Windows 規則下（`windows`，預設看目前平台、容器內一律 POSIX，或路徑帶磁碟機代號）反斜線先改成正斜線，因為 Node 的 win32 matcher 把 `/` 與 `\` 當成同一種分隔符，UNC 路徑可以，`\\?\`／`\\.\` 裝置路徑與只有磁碟機代號的相對路徑 `C:foo` 不行；POSIX 規則下反斜線是 glob 的跳脫字元，含反斜線的路徑不加 include（0.10.1 會把 `/home/u/a\b` 改寫成指向別處的 `/home/u/a/b`）。`_glob_include_roots`（`:345-376`）只要有一種寫法不能當 include 就整個不加；Windows 上兩種寫法除了磁碟機代號大小寫之外還有差異時（對應的網路磁碟機與它的 UNC realpath、目錄名稱大小寫、junction：Node 回報的是匯入時的寫法，include 又分大小寫）也不加，退回只用排除模式與自己的篩選，因為猜錯的 include 會讓涵蓋率什麼都不剩（明確的 include 會取代 Node 預設「路徑含 `/node_modules/` 就排除」的規則，所以本身位於某個 `node_modules` 底下的目標也收得到涵蓋率）。Node ≥ 22.5 處理這些 glob 篩選時會在 stderr 印出沒有警告碼的「glob is an experimental feature」ExperimentalWarning；`--disable-warning` 只能停用整個 ExperimentalWarning 類型（會連 `--experimental-strip-types` 的警告一起藏起來），所以收集涵蓋率的執行結束後只從擷取到的 stderr 拿掉這一則（`strip_coverage_glob_warning`，`:94-102`；`_clean_coverage_stderr`，`vibeharness/core/sandbox.py:827-831`），讓「沒有產生報告」之類的原因顯示真正的錯誤；本機 Node 沙盒另把 `NODE_V8_COVERAGE` 固定在執行目錄裡（`vibeharness/core/_sandbox_node.py:240`），逾時被砍掉也會一起刪除。不論有沒有這些旗標，`_NodeCoverageMixin._collect_coverage`（`vibeharness/core/sandbox.py:816-825`，執行目錄刪除前、只在未逾時的執行；報告經 `read_lcov_file`，即 `read_untrusted_file` 讀回，第 9.3 節）都會自己篩一次：`parse_lcov`（`vibeharness/core/jscoverage.py:155-192`）只讀 SF／DA／end_of_record（BRDA、FN、LF／LH 忽略，壞掉的行跳過），`resolve_source_path`（`:195-210`）把 file:// URL 與相對於行程 cwd 的路徑轉成絕對路徑，`target_relative_path`（`:213-237`）只留目標根目錄底下、不在 `node_modules`、不是 `test_vh_*` 的檔案，鍵是以 `/` 分隔的目標相對路徑（Windows 規則不分大小寫，鍵也經 `normcase` 轉成小寫，同一模組以不同大小寫匯入時的兩筆 SF 會合併、不重複計算）。本機沙盒的根目錄同時接受 abspath 與 realpath（Node 回報實體路徑，`_coverage_paths`，`vibeharness/core/_sandbox_node.py:210-215`）；容器沙盒以掛載點 `/work/<name>` 為根與 cwd（`vibeharness/core/_sandbox_node.py:388-395`），相對路徑鍵與主機無關，所以容器路徑不必改寫回主機路徑，`/sandbox` 的測試模組自然落在根目錄外。`JsLineCoverage`（`vibeharness/core/jscoverage.py:240-288`）把各模組（以及同一份報告重複的 SF）取聯集：任一來源執行過的行就算涵蓋；百分比 = 涵蓋行 ／ 插樁行，四捨五入到一位小數。**只計入至少被一個模組載入過的檔案**：V8 不知道沒載入的檔案，`--test-coverage-include` 也只是篩選；要把它們算成 0% 就得自己猜可執行的行，所以刻意不做。這與 pytest-cov 不同（`--cov=<目錄>` 會把該目錄與套件子目錄中沒匯入的 `.py` 算成 0%），JS/TS 的數字因此通常偏高。Node 太舊／版本不明、全部模組逾時（`REASON_JS_COVERAGE_NO_REPORT`）、報告裡沒有目標檔案（`REASON_JS_COVERAGE_NO_TARGET_FILE`，`vibeharness/runners/test_executor.py:36-40`）時為 None，原因放在 `SuiteResult.js_coverage_problem` 並寫進 log；與 Python 一樣不是證據缺口。console 在有 JS/TS 白箱測試時於「行涵蓋率（Python） ／ Line Coverage (Python)」之後加上「行涵蓋率（JS/TS） ／ Line Coverage (JS/TS)」（`vibeharness/core/harness.py:537-545`）。
 - **設定**：`node_bin`（預設 `node`）、`sandbox_node_provider`（`local_subprocess`／`docker`）、`docker_node_image`。
 - **限制**：JS/TS 行涵蓋率只計入載入過的檔案、沒有分支涵蓋率；TypeScript 只做型別剝除（enum、namespace、parameter property、decorator 不支援）；Docker 內 ESM 的裸 specifier 無法解析（`NODE_PATH` 只對 CommonJS 有效）。
@@ -595,9 +595,9 @@ docker run --rm --name vibeharness-<uuid12>
 
 ## 10. 品質閘門（Quality Gate）
 
-判定只在一個地方決定：`evaluate(GateEvidence) -> GateResult`（`vibeharness/core/gate.py:179-209`）。`GateEvidence`（`:156-165`）放本次執行的事實，以及由這些事實推導出的證據計數：威脅報告、證據計數（`tally`）、訊息引用的上限（`GateLimits`）、呼叫紀錄、審查結果、未完整分析的檔案（`ScopeDisclosure`）、規則命中與已執行的測試。`GateResult`（`:169-176`）帶回 `Verdict`、evidence gap（`EvidenceGap`：穩定的 `GapCode` 與雙語訊息）與建議。這個函式是純函式（不做 I/O、不印出、不拋例外），所以 `tests/test_quality_gate.py` 不必跑 pipeline 就能測試閘門。計數在閘門之前完成：`tally_evidence`（`vibeharness/core/tally.py:143-176`）把決定判定的證據依種類各算一次（資安突破、強化建議、白箱失敗、未分類失敗、未執行的測試、阻擋性規則命中、未測試的威脅），每一種都依輸入順序分成 `all`、`new` 與 `known`（`Split`，`:25-31`）；沒有 baseline 時 `new` 等於 `all`，而 baseline 只記錄資安突破、白箱失敗與阻擋性規則命中，所以其他種類永遠沒有已知項目。閘門與 summary 讀第 6 階段的完整計數；console 在第 3、5 階段讀只含當時結果的部分計數。
+判定只在一個地方決定：`evaluate(GateEvidence) -> GateResult`（`vibeharness/core/gate.py:182-212`）。`GateEvidence`（`:159-168`）放本次執行的事實，以及由這些事實推導出的證據計數：威脅報告、證據計數（`tally`）、訊息引用的上限（`GateLimits`）、呼叫紀錄、審查結果、未完整分析的檔案（`ScopeDisclosure`）、規則命中與已執行的測試。`GateResult`（`:172-179`）帶回 `Verdict`、evidence gap（`EvidenceGap`：穩定的 `GapCode` 與雙語訊息）與建議。這個函式是純函式（不做 I/O、不印出、不拋例外），所以 `tests/test_quality_gate.py` 不必跑 pipeline 就能測試閘門。計數在閘門之前完成：`tally_evidence`（`vibeharness/core/tally.py:143-176`）把決定判定的證據依種類各算一次（資安突破、強化建議、白箱失敗、未分類失敗、未執行的測試、阻擋性規則命中、未測試的威脅），每一種都依輸入順序分成 `all`、`new` 與 `known`（`Split`，`:25-31`）；沒有 baseline 時 `new` 等於 `all`，而 baseline 只記錄資安突破、白箱失敗與阻擋性規則命中，所以其他種類永遠沒有已知項目。閘門與 summary 讀第 6 階段的完整計數；console 在第 3、5 階段讀只含當時結果的部分計數。
 
-### 10.1 判定順序（`vibeharness/core/gate.py:185-192`）
+### 10.1 判定順序（`vibeharness/core/gate.py:188-195`）
 
 ```mermaid
 flowchart TD
@@ -616,46 +616,46 @@ flowchart TD
 
 判定只讀證據計數的 `new` 清單。有 `--baseline` 時，證據計數已先用 `_split_blocking` 把資安突破、強化建議、白箱失敗與阻擋性規則命中分成新的與已知問題（`vibeharness/core/tally.py:164-165`，第 10.5 節）；已知問題仍在報告裡，但不決定判定與 exit code。
 
-### 10.2 Evidence gap 完整清單（`vibeharness/core/gate.py:212-510`）
+### 10.2 Evidence gap 完整清單（`vibeharness/core/gate.py:215-513`）
 
 出現任何一項就不可能 `READY_TO_SHIP`。每條訊息都由 `bi()` 組成「中文 ／ English」（第 11.5 節），下表的「條件」欄是摘要，不是逐字引用。evidence gap 依 `GapCode` 的宣告順序列出（`vibeharness/core/gate.py:30-70`），不是依下表的編號：
 
 | # | 行號（`gate.py`） | 條件 | `GapCode` · `GateEvidence` 欄位 |
 | :--- | :--- | :--- | :--- |
-| 1 | 223-229 | `max_model_calls` 預算用完，之後的呼叫改走模擬 | `BUDGET_EXHAUSTED` · `call_log` |
-| 2 | 237-242 | 任何呼叫用了模擬引擎 | `SIMULATED` · `call_log` |
-| 3 | 243-252 | 任何呼叫的輸出無效（非 JSON、缺欄位、空回應、被截斷），或審查、驗證、威脅建模、強化建議分類的批次或攻擊合成在 gateway 之外崩潰（`record_failure`）；訊息逐一列出 agent 與原因 | `INVALID_OUTPUT` · `call_log` |
-| 4 | 257-263 | 確認的 finding 沒有可用的模型測試，只由探針覆蓋（沒有套用跨模型驗證時，訊息稱它們為「未經驗證」而不是「已確認」） | `FINDINGS_WITHOUT_MODEL_TESTS` · `review.findings_without_model_tests` |
-| 5 | 271-280 | 目標中有對審查者的指令或隱形字元（VH-AI-008／009） | `REVIEW_INTEGRITY` · `static_findings` (`affects_review_integrity`) |
-| 6 | 288-290 | 沒有設定任何 `whitebox_reviewer_*` | `NO_REVIEWERS` · `review.reviewers_configured` |
-| 7 | 291-299 | 有審查者但只有一個不同的模型，交叉驗證無法進行（OWASP LLM07:2026；品質閘門依線上審查呼叫的模型分組，沒有線上審查紀錄的別名則採用設定的模型） | `SINGLE_REVIEWER_MODEL` · `review.reviewer_models` |
-| 8 | 315-316 | 沒有抽到任何符號 | `NO_SYMBOLS` · `scope.symbols_found` |
-| 9 | 317-322 | 有檔案解析失敗 | `PARSE_FAILURES` · `scope.parse_failures` |
-| 10 | 342-347 | 有檔案超過 `max_file_bytes` 未分析（列出前五個檔名） | `OVERSIZED_FILES` · `scope.oversized_files`, `limits.max_file_bytes` |
-| 11 | 354-359 | 有檔案超過 `max_files` 被跳過 | `MAX_FILES_SKIPPED` · `scope.skipped_files`, `limits.max_files` |
-| 12 | 367-373 | 白箱或黑箱測試 ERROR、SKIPPED 或沒跑 | `TESTS_NOT_RUN` · `tally.whitebox_not_run` / `blackbox_not_run` |
-| 13 | 456-461 | 偵測到 JS/TS 但沒有生成任何 JS/TS 測試（mock 模式必然如此） | `JS_NO_TESTS` · `scope.detected_langs`, `execution.wb_tests` / `bb_tests` |
-| 14 | 462-467 | 生成了 JS/TS 測試但無法執行（沒有可用的 Node、Node 太舊、Node 映像缺失） | `JS_TESTS_NOT_RUN` · `execution.js_runner_problem` |
-| 15 | 468-471 | 生成了 TypeScript 測試但 Node < 22.6，沒有型別剝除 | `TS_TESTS_NOT_RUN` · `execution.ts_problem` |
-| 16 | 472-481 | 擷取器不支援的語言（Go、Java、Kotlin、Rust、C／C++、C#、PHP、Ruby、Swift、Scala 等）的原始碼檔案沒有分析；訊息列出各語言的數量與最多五個檔名 | `UNSUPPORTED_LANGUAGES` · `scope.unsupported_count` / `unsupported_languages` / `unsupported_files` |
-| 17 | 489-498 | 黑箱測試 FAILED 但不符合 exploit 判定（證據模糊） | `UNCLASSIFIED_BLACKBOX_FAILURES` · `tally.unclassified_failures` |
-| 18 | 499-500 | 完全沒有執行任何白箱測試 | `NO_WHITEBOX_TESTS` · `execution.wb_results` |
-| 19 | 501-503 | 威脅建模沒有產出任何威脅 | `NO_THREATS` · `threat_report.threats` |
-| 20 | 504-508 | 有威脅沒有對應的可執行測試 | `UNTESTED_THREATS` · `tally.untested_threats` |
-| 21 | 418-445 | 突變測試：分數低於 `mutation_min_score`、清單被 `mutation_max_mutants` 截斷、已要求卻沒有結論，或無效的變異體多於有結論的（只在開啟時） | `MUTATION_NO_CONCLUSION` / `MUTATION_BELOW_THRESHOLD` / `MUTATION_MOSTLY_INVALID` / `MUTATION_TRUNCATED` · `execution.mutation_report`, `limits.mutation_min_score` |
-| 22 | 230-236 | `--cache-only` 時回應快取沒有答案的呼叫改走模擬（未呼叫任何模型） | `CACHE_MISS` · `call_log` |
-| 23 | 323-330 | 確定性 AI 安全規則未能完整掃描某些原始碼檔案（超過單檔時間上限或意外出錯，第 7.2 節） | `INCOMPLETE_SCAN` · `scope.incomplete_files` |
-| 24 | 482-488 | 設定類檔案沒有完整做密鑰掃描：超過 200 個的上限、超過 `max_file_bytes`，或掃描時讀不了／超過 30 秒上限（第 7.2 節） | `CONFIG_FILES_NOT_SCANNED` · `scope.config_files_not_fully_scanned` |
-| 25 | 360-366 | 自動發現的設定檔以 `include`／`exclude` 實際排除了檔案（未經 `--config` 或 CLI `--include`／`--exclude` 指定，第 13.1 節） | `DISCOVERED_SCOPE_FILTERED` · `scope.discovered_filtered_count` |
-| 26 | 300-314 | 有兩個以上不同審查模型，但獨立驗證模型少於兩個，或有非模擬發現卻未完成有效交叉驗證（全為 `unsure` 或無法使用） | `NO_CROSS_VERIFICATION` · `review.verifier_models`, `review.arbitration_applied`, `review.confirmed_findings` |
-| 27 | 281-287 | 某個符號單獨就超過一個審查批次的預算（`BATCH_MAX_TOKENS`），原始碼在審查提示詞中被截斷，後半段沒有模型審查過（`HeterogeneousReviewerEnsemble.truncated_symbols`） | `TRUNCATED_SYMBOLS` · `review.truncated_symbols` |
-| 28 | 348-353 | 走訪到的檔案是解析到目標之外的連結，或不是一般檔案（FIFO、裝置、懸空連結），所以沒有讀取、也沒有送給模型（`vibeharness/core/settings.py` 的 `is_unsafe_file`） | `UNSAFE_FILES_SKIPPED` · `scope.unsafe_files` |
-| 29 | 388-394 | 執行了 Python 測試，而目標（本機沙盒時還有它在 `PYTHONPATH` 上的父目錄，或 `global.python_paths` 的目錄，#374）頂層有與測試執行器同名的模組（`RUNNER_MODULES`：pytest、`_pytest`、pluggy、coverage、`pytest_cov`、sitecustomize……），會取代它（`vibeharness/core/sandbox.py` 的 `shadowed_runner_modules`） | `RUNNER_SHADOWED` · `execution.runner_shadows` |
-| 30 | 451-455 | 偵測到 Python，但產生的白箱測試全都是 JS/TS（#13 的對應項；一律以 Python 撰寫的黑箱測試不算） | `PYTHON_NO_TESTS` · `scope.detected_langs`, `execution.wb_tests` / `bb_tests` |
-| 31 | 331-341 | 確定性規則在某個檔案的某條規則超過每檔 20 筆的上限，略過的命中沒有列出、也沒有評估（`--baseline` 底下，已知命中佔滿上限時，新的命中會被略過而不是算成新的；訊息寫出略過筆數、（規則, 檔案）組數與前五組，第 7.2 節） | `STATIC_HITS_CAPPED` · `scope.capped_hits` |
-| 32 | 264-270 | 確認的 finding 對不上目標裡的任何符號（未知位置），所以沒有為它產生模型測試（#349；沒有套用跨模型驗證時稱「未經驗證」，同 #4） | `UNRESOLVED_FINDINGS` · `review.unresolved_findings` |
-| 33 | 395-410 | 一個產生的 Python 測試只靠同一批次另一個測試加上的 `sys.path` 路徑才匯入得到模組（第 9 節的 import 順序記錄）；訊息寫出受影響的測試數，以及前五個測試、路徑、加上它的測試，與它是在匯入時還是測試中加上的 | `ORDER_DEPENDENT_IMPORTS` · `execution.import_order.leaks` |
-| 34 | 411-417 | 有 Python 測試模組的 import 記錄不存在、讀不了或形狀不對，無法確認它們的匯入是否依賴另一個測試；訊息寫出模組數 | `IMPORT_ORDER_UNCHECKED` · `execution.import_order.unchecked_modules` |
+| 1 | 226-232 | `max_model_calls` 預算用完，之後的呼叫改走模擬 | `BUDGET_EXHAUSTED` · `call_log` |
+| 2 | 240-245 | 任何呼叫用了模擬引擎 | `SIMULATED` · `call_log` |
+| 3 | 246-255 | 任何呼叫的輸出無效（非 JSON、缺欄位、空回應、被截斷），或審查、驗證、威脅建模、強化建議分類的批次或攻擊合成在 gateway 之外崩潰（`record_failure`）；訊息逐一列出 agent 與原因 | `INVALID_OUTPUT` · `call_log` |
+| 4 | 260-266 | 確認的 finding 沒有可用的模型測試，只由探針覆蓋（沒有套用跨模型驗證時，訊息稱它們為「未經驗證」而不是「已確認」） | `FINDINGS_WITHOUT_MODEL_TESTS` · `review.findings_without_model_tests` |
+| 5 | 274-283 | 目標中有對審查者的指令或隱形字元（VH-AI-008／009） | `REVIEW_INTEGRITY` · `static_findings` (`affects_review_integrity`) |
+| 6 | 291-293 | 沒有設定任何 `whitebox_reviewer_*` | `NO_REVIEWERS` · `review.reviewers_configured` |
+| 7 | 294-302 | 有審查者但只有一個不同的模型，交叉驗證無法進行（OWASP LLM07:2026；品質閘門依線上審查呼叫的模型分組，沒有線上審查紀錄的別名則採用設定的模型） | `SINGLE_REVIEWER_MODEL` · `review.reviewer_models` |
+| 8 | 318-319 | 沒有抽到任何符號 | `NO_SYMBOLS` · `scope.symbols_found` |
+| 9 | 320-325 | 有檔案解析失敗 | `PARSE_FAILURES` · `scope.parse_failures` |
+| 10 | 345-350 | 有檔案超過 `max_file_bytes` 未分析（列出前五個檔名） | `OVERSIZED_FILES` · `scope.oversized_files`, `limits.max_file_bytes` |
+| 11 | 357-362 | 有檔案超過 `max_files` 被跳過 | `MAX_FILES_SKIPPED` · `scope.skipped_files`, `limits.max_files` |
+| 12 | 370-376 | 白箱或黑箱測試 ERROR、SKIPPED 或沒跑 | `TESTS_NOT_RUN` · `tally.whitebox_not_run` / `blackbox_not_run` |
+| 13 | 459-464 | 偵測到 JS/TS 但沒有生成任何 JS/TS 測試（mock 模式必然如此） | `JS_NO_TESTS` · `scope.detected_langs`, `execution.wb_tests` / `bb_tests` |
+| 14 | 465-470 | 生成了 JS/TS 測試但無法執行（沒有可用的 Node、Node 太舊、Node 映像缺失） | `JS_TESTS_NOT_RUN` · `execution.js_runner_problem` |
+| 15 | 471-474 | 生成了 TypeScript 測試但 Node < 22.6，沒有型別剝除 | `TS_TESTS_NOT_RUN` · `execution.ts_problem` |
+| 16 | 475-484 | 擷取器不支援的語言（Go、Java、Kotlin、Rust、C／C++、C#、PHP、Ruby、Swift、Scala 等）的原始碼檔案沒有分析；訊息列出各語言的數量與最多五個檔名 | `UNSUPPORTED_LANGUAGES` · `scope.unsupported_count` / `unsupported_languages` / `unsupported_files` |
+| 17 | 492-501 | 黑箱測試 FAILED 但不符合 exploit 判定（證據模糊） | `UNCLASSIFIED_BLACKBOX_FAILURES` · `tally.unclassified_failures` |
+| 18 | 502-503 | 完全沒有執行任何白箱測試 | `NO_WHITEBOX_TESTS` · `execution.wb_results` |
+| 19 | 504-506 | 威脅建模沒有產出任何威脅 | `NO_THREATS` · `threat_report.threats` |
+| 20 | 507-511 | 有威脅沒有對應的可執行測試 | `UNTESTED_THREATS` · `tally.untested_threats` |
+| 21 | 421-448 | 突變測試：分數低於 `mutation_min_score`、清單被 `mutation_max_mutants` 截斷、已要求卻沒有結論，或無效的變異體多於有結論的（只在開啟時） | `MUTATION_NO_CONCLUSION` / `MUTATION_BELOW_THRESHOLD` / `MUTATION_MOSTLY_INVALID` / `MUTATION_TRUNCATED` · `execution.mutation_report`, `limits.mutation_min_score` |
+| 22 | 233-239 | `--cache-only` 時回應快取沒有答案的呼叫改走模擬（未呼叫任何模型） | `CACHE_MISS` · `call_log` |
+| 23 | 326-333 | 確定性 AI 安全規則未能完整掃描某些原始碼檔案（超過單檔時間上限或意外出錯，第 7.2 節） | `INCOMPLETE_SCAN` · `scope.incomplete_files` |
+| 24 | 485-491 | 設定類檔案沒有完整做密鑰掃描：超過 200 個的上限、超過 `max_file_bytes`，或掃描時讀不了／超過 30 秒上限（第 7.2 節） | `CONFIG_FILES_NOT_SCANNED` · `scope.config_files_not_fully_scanned` |
+| 25 | 363-369 | 自動發現的設定檔以 `include`／`exclude` 實際排除了檔案（未經 `--config` 或 CLI `--include`／`--exclude` 指定，第 13.1 節） | `DISCOVERED_SCOPE_FILTERED` · `scope.discovered_filtered_count` |
+| 26 | 303-317 | 有兩個以上不同審查模型，但獨立驗證模型少於兩個，或有非模擬發現卻未完成有效交叉驗證（全為 `unsure` 或無法使用） | `NO_CROSS_VERIFICATION` · `review.verifier_models`, `review.arbitration_applied`, `review.confirmed_findings` |
+| 27 | 284-290 | 某個符號單獨就超過一個審查批次的預算（`BATCH_MAX_TOKENS`），原始碼在審查提示詞中被截斷，後半段沒有模型審查過（`HeterogeneousReviewerEnsemble.truncated_symbols`） | `TRUNCATED_SYMBOLS` · `review.truncated_symbols` |
+| 28 | 351-356 | 走訪到的檔案是解析到目標之外的連結，或不是一般檔案（FIFO、裝置、懸空連結），所以沒有讀取、也沒有送給模型（`vibeharness/core/settings.py` 的 `is_unsafe_file`） | `UNSAFE_FILES_SKIPPED` · `scope.unsafe_files` |
+| 29 | 391-397 | 執行了 Python 測試，而目標（本機沙盒時還有它在 `PYTHONPATH` 上的父目錄，或 `global.python_paths` 的目錄，#374）頂層有與測試執行器同名的模組（`RUNNER_MODULES`：pytest、`_pytest`、pluggy、coverage、`pytest_cov`、sitecustomize……），會取代它（`vibeharness/core/sandbox.py` 的 `shadowed_runner_modules`） | `RUNNER_SHADOWED` · `execution.runner_shadows` |
+| 30 | 454-458 | 偵測到 Python，但產生的白箱測試全都是 JS/TS（#13 的對應項；一律以 Python 撰寫的黑箱測試不算） | `PYTHON_NO_TESTS` · `scope.detected_langs`, `execution.wb_tests` / `bb_tests` |
+| 31 | 334-344 | 確定性規則在某個檔案的某條規則超過每檔 20 筆的上限，略過的命中沒有列出、也沒有評估（`--baseline` 底下，已知命中佔滿上限時，新的命中會被略過而不是算成新的；訊息寫出略過筆數、（規則, 檔案）組數與前五組，第 7.2 節） | `STATIC_HITS_CAPPED` · `scope.capped_hits` |
+| 32 | 267-273 | 確認的 finding 對不上目標裡的任何符號（未知位置），所以沒有為它產生模型測試（#349；沒有套用跨模型驗證時稱「未經驗證」，同 #4） | `UNRESOLVED_FINDINGS` · `review.unresolved_findings` |
+| 33 | 398-413 | 一個產生的 Python 測試只靠同一批次另一個測試加上的 `sys.path` 路徑才匯入得到模組（第 9 節的 import 順序記錄）；訊息寫出受影響的測試數，以及前五個測試、路徑、加上它的測試，與它是在匯入時還是測試中加上的 | `ORDER_DEPENDENT_IMPORTS` · `execution.import_order.leaks` |
+| 34 | 414-420 | 有 Python 測試模組的 import 記錄不存在、讀不了或形狀不對，無法確認它們的匯入是否依賴另一個測試；訊息寫出模組數 | `IMPORT_ORDER_UNCHECKED` · `execution.import_order.unchecked_modules` |
 
 ### 10.3 Exit code（`vibeharness/cli.py:130-140`、`:218-271`、`:550-729`）
 
@@ -669,9 +669,9 @@ flowchart TD
 | 5 | 設定或用法錯誤：`--target` 指定的路徑不存在、`ConfigError`（含設定檔是目錄、無法讀取或是二進位檔，最上層、區段或 `models`／`agents` 項目不是 mapping，或 `extra_params` 設了保留鍵或名稱像端點／憑證的鍵）、`agents.<id>.model_alias` 指向 `models` 區段沒有的別名、自動發現的設定檔設定了安全敏感的鍵或調高花費（`check_discovered_config`，第 13.1 節）、`--cache-only` 卻沒有回應快取、`SandboxUnavailableError`、`--output`／`--sarif`／`--summary-json` 不可寫（`--summary-json` 是在報告寫好之後才寫出，那時寫不進去只印警告、維持判定的 exit code）、`--changed-since` 的 ref 無法解析（或是空的、以 `-` 開頭，或 `git diff`／`git ls-files` 失敗）、`--base-url` 不是帶主機名的 http(s) URL 或連接埠不在 1–65535（`validate_base_url`）、`--cache-dir` 不可建立或不可寫、`--baseline` 不是本工具的完整 JSON 報告（`.partial.json` 也拒絕；schema 版本 1 的報告仍可使用）、`--init-config` 的目標已存在卻沒有 `--force`、是目錄、符號連結（不論是否懸空）或其他不是一般檔案的東西（加了 `--force` 也拒絕），或無法寫入（`_init_config`，`:163-215`；寫入成功則 exit 0）、沒有 `--init-config` 卻給了 `--force`、安裝不完整（缺少相依套件或模組匯入失敗：harness 模組在 `main()` 的防護內才延遲匯入，`_load_dependencies`，`:64-69`、`:247-264`，印出重新安裝的指示，而不是在 `main()` 執行前以 Python 的 1 當掉；參數在載入相依套件之前就解析（`_build_parser`，`:282-501`，只用標準函式庫），所以 `--help`、`--version` 與 `--init-config` 在安裝不完整時也能用，只有真正的稽核才會 exit 5；`python -m vibeharness` 走同一個 `main`）、解析參數或執行 `--help`／`--version`／`--init-config` 時的意外錯誤（它們在 `main` 的第一個防護內，`:231-246`）、CLI 誤用（argparse 的 exit 2 被改成 5，避免與 BLOCKED 撞號）、任何地方的意外例外：建構或設定 harness 時、`--estimate` 中、執行期間（印完整 traceback；已完成階段在 `<output>.partial.json`），或在所有階段之外，`main`（`:218-271`）包住 `_main`，崩潰絕不會落到 Python 預設的 1。argparse 的程式名稱固定為 `vibeharness`（否則 Python 3.14 在 `python -m` 下會改用模組路徑），用法錯誤維持 `vibeharness:` 前綴 |
 | 130 | Ctrl-C 中斷（128 + SIGINT，`INTERRUPTED_EXIT_CODE`，`:89`、`:701-705`，執行之外則是 `:242-244`／`:249-251`／`:267-269`），未寫出完整報告；已完成階段在 `<output>.partial.json` |
 
-### 10.4 建議的排序（`_recommendations`，`vibeharness/core/gate.py:530-567`）
+### 10.4 建議的排序（`_recommendations`，`vibeharness/core/gate.py:535-572`）
 
-已確認的突破 → 確定性規則 HIGH 以上命中 → 白箱 FAILED → 強化建議（每一條都說明它不是資安突破）→ 未分類的黑箱 FAILED → 未測試的威脅 → 有 evidence gap 時的提示 → 都沒有時的預設文字。它收到證據計數，只列其中新的資安突破、規則命中、白箱失敗與強化建議（未分類失敗與未測試的威脅全部列出）；有 `--baseline` 時另加一條列出未計入的已知問題（`tally.known_problems`）；有存活的變異體時也多一條（`:195-208`）。
+已確認的突破 → 確定性規則 HIGH 以上命中 → 白箱 FAILED → 強化建議（每一條都說明它不是資安突破）→ 未分類的黑箱 FAILED → 未測試的威脅 → 有 evidence gap 時的提示 → 都沒有時的預設文字。它收到證據計數，只列其中新的資安突破、規則命中、白箱失敗與強化建議（未分類失敗與未測試的威脅全部列出）；有 `--baseline` 時另加一條列出未計入的已知問題（`tally.known_problems`）；有存活的變異體時也多一條（`:198-211`）。
 
 ### 10.5 `--baseline`：只對新問題失敗（鍵在 `vibeharness/core/identity.py`，比對在 `vibeharness/core/tally.py`，載入與報告指紋加註在 `vibeharness/core/baseline.py`）
 
@@ -1016,7 +1016,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 
 ## 18. 附錄
 
-行號對應 commit `754b245` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
+行號對應 commit `58f4a2f` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
 
 ### 18.1 關鍵常數
 
@@ -1088,7 +1088,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - `vibeharness/cli.py`：`_load_dependencies` 64、`verdict_exit_code` 130、`_writable_location` 143、`_crash_exit` 154、`_init_config` 163、`main` 218、`_build_parser` 282、`_InspectionParser` 274、`parse_args_for_inspection` 504、`_summary_json` 515、`_main` 550
 - `vibeharness/action_runner.py`：`fails_job` 56、`run_cli` 67、`_non_audit_error` 90、`given_flags` 96、`check_extra_args` 108、`config_from_extra_args` 130、`extra_args_main` 136、`_written` 161、`warnings_for` 211、`main` 245
 - `vibeharness/core/harness.py`：`sorted_call_log` 69、`work_dir_for` 163、`select_symbols` 168、`changed_files` 215、`set_mutation` 261、`_build_sandbox` 271、`run_full_pipeline` 288、`GateEvidence` 組成 592-638、`_write_partial_report` 888
-- `vibeharness/core/gate.py`：`GapCode` 30、`EvidenceGap` 82、`GateLimits` 90、`ReviewEvidence` 100、`ScopeDisclosure` 117、`ExecutionEvidence` 137、`GateEvidence` 156、`GateResult` 169、`evaluate` 179、判定 148-155、`_evidence_gaps` 212、`_recommendations` 530
+- `vibeharness/core/gate.py`：`GapCode` 30、`EvidenceGap` 82、`GateLimits` 90、`ReviewEvidence` 100、`ScopeDisclosure` 117、`ExecutionEvidence` 137、`GateEvidence` 159、`GateResult` 172、`evaluate` 182、判定 148-155、`_evidence_gaps` 215、`_recommendations` 535
 - `vibeharness/core/tally.py`：`_BLOCKING_SEVERITIES` 19、`Split` 23、`EvidenceTally` 33、`_BaselineSplit` 50、`_unsplit` 61、`_partition` 66、`_split_blocking` 91、`tally_evidence` 143、未測試的威脅 171、baseline 比對 161-162
 - `vibeharness/core/verdict.py`：`Verdict` 9、`exit_code` 26、`from_exit_code` 30、`parse` 36
 - `vibeharness/core/llm_gateway.py`：`ResponseCache` 47、`key` 60、`lookup` 85、`store` 99、`_write` 117、`ModelAnswer` 140、`NO_ANSWER` 178、`budget_exhausted_calls`／`cache_miss_calls`／`simulated_calls`／`invalid_calls`（呼叫紀錄的分類）208-223、`set_cache_dir` 295、`_safe_reason` 301、`_reserve_live_call` 308、`cache_miss_calls` 322、`is_live_configured` 339、`generate` 350、`_complete` 567、`_max_output_tokens` 644、`record_failure` 657、`_record` 693
