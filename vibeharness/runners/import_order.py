@@ -39,8 +39,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _RECORD = os.path.join(_HERE, {record!r})
 
 
+# realpath：目標腳本用 resolve() 插入的目錄，和 header 經過 symlink 插入的同一個目錄，算成同一條路徑
+# realpath: a directory a target script inserts with resolve() counts as the one the header inserts through a symlink
 def _norm(path):
-    return os.path.normcase(os.path.abspath(path)) if path else path
+    return os.path.normcase(os.path.realpath(path)) if path else path
 
 
 _BASELINE = {{_norm(p) for p in sys.path}} | {{_norm(p) for p in {baseline!r}}} | {{_norm(_HERE)}}
