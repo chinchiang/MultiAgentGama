@@ -9,6 +9,8 @@ Only executed evidence (tests that actually ran, deterministic rule hits) can ma
 BLOCKED_CRITICAL_RISK; model findings and modeled threats are hypotheses until a test confirms them. Evidence
 gaps forbid READY_TO_SHIP. `evaluate` is pure: no I/O, no printing, no exceptions."""
 import os
+import re
+from collections import Counter
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional, Sequence
@@ -19,7 +21,7 @@ from vibeharness.core.settings import UNCONFIGURED_ALIAS
 from vibeharness.core.models import (
     AgentCallRecord, CappedHits, ImportOrderEvidence, MutationReport, OrderDependentImport, ReviewFinding,
     StaticFinding,
-    GeneratedTest, TestExecutionResult, ThreatModelReport,
+    GeneratedTest, TestExecutionResult, TestStatus, ThreatModelReport,
 )
 from vibeharness.core.tally import EvidenceTally
 from vibeharness.core.verdict import Verdict
@@ -48,6 +50,7 @@ class GapCode(str, Enum):
     MAX_FILES_SKIPPED = "max_files_skipped"
     DISCOVERED_SCOPE_FILTERED = "discovered_scope_filtered"
     TESTS_NOT_RUN = "tests_not_run"
+    MISSING_TARGET_PACKAGES = "missing_target_packages"
     RUNNER_SHADOWED = "runner_shadowed"
     ORDER_DEPENDENT_IMPORTS = "order_dependent_imports"
     IMPORT_ORDER_UNCHECKED = "import_order_unchecked"
@@ -68,6 +71,11 @@ class GapCode(str, Enum):
 
 
 _GAP_ORDER = {code: i for i, code in enumerate(GapCode)}
+# 測試失敗原因裡匯入不到的模組名稱（本機與 docker 沙盒的寫法相同，#372） ／ The module name a test's failure reason says
+# could not be imported (the local and the docker sandbox spell it the same, #372)
+_MISSING_MODULE_RE = re.compile(r"No module named '([^']+)'")
+# 缺口最多列出幾個缺的模組 ／ The most missing modules the gap lists
+MISSING_PACKAGES_SHOWN = 10
 
 
 @dataclass(frozen=True)
@@ -363,6 +371,19 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
             f"{not_run} generated test(s) errored, were skipped, or never ran; "
             "the boundaries they cover remain unverified by this run"
         ))
+    missing = _missing_packages([*ex.wb_results, *ex.bb_results])
+    if missing:
+        ranked = missing.most_common()
+        shown = ", ".join(f"{name} ({n})" for name, n in ranked[:MISSING_PACKAGES_SHOWN]) + (
+            " …" if len(ranked) > MISSING_PACKAGES_SHOWN else "")
+        n_tests = sum(missing.values())
+        gap(GapCode.MISSING_TARGET_PACKAGES, bi(
+            f"{n_tests} 個產生的測試因為匯入不到模組而無法執行：{shown}；沙盒裡沒有目標的相依套件。請把它們裝進專案的映像檔"
+            "並設定 docker_image（Docker 沙盒），或裝進本機沙盒使用的環境",
+            f"{n_tests} generated test(s) could not run because a module could not be imported: {shown}; the sandbox "
+            "lacks the target's dependencies. Bake them into a project image and set docker_image (Docker sandbox), "
+            "or install them in the environment the local sandbox uses"
+        ))
     ran_python = any(t.language == "python" for t in [*ex.wb_tests, *ex.bb_tests])
     if ex.runner_shadows and ran_python:
         shown = ", ".join(ex.runner_shadows[:5]) + (" …" if len(ex.runner_shadows) > 5 else "")
@@ -487,6 +508,17 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
             f"{len(untested)} modeled threat(s) have no executable test"
         ) + f": {', '.join(untested)}")
     return gaps
+
+
+def _missing_packages(results: Sequence[TestExecutionResult]) -> "Counter[str]":
+    """每個匯入不到的模組擋下幾個 ERROR 的測試（#372）。
+    How many ERROR tests each module that could not be imported stopped (#372)."""
+    counts: "Counter[str]" = Counter()
+    for r in results:
+        found = _MISSING_MODULE_RE.search(r.failure_reason or "") if r.status == TestStatus.ERROR else None
+        if found:
+            counts[found.group(1)] += 1
+    return counts
 
 
 def _recommendations(tally: EvidenceTally, threat_report: ThreatModelReport, has_gaps: bool) -> List[str]:

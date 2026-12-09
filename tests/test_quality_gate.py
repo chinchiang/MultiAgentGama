@@ -190,6 +190,8 @@ GAP_CASES = {
     **({GapCode.DISCOVERED_SCOPE_FILTERED: lambda e: _with(e, "scope", discovered_filtered_count=2)}
        if hasattr(GapCode, "DISCOVERED_SCOPE_FILTERED") else {}),
     GapCode.TESTS_NOT_RUN: lambda e: _with(e, "execution", wb_results=[_result("WB-T-01", TestStatus.ERROR)]),
+    **({GapCode.MISSING_TARGET_PACKAGES: lambda e: _with(e, "execution", wb_results=[_missing_module("WB-T-01", "fastapi")])}
+       if hasattr(GapCode, "MISSING_TARGET_PACKAGES") else {}),
     **({GapCode.RUNNER_SHADOWED: lambda e: _with(e, "execution", runner_shadows=["/srv/app/pytest.py"])}
        if hasattr(GapCode, "RUNNER_SHADOWED") else {}),
     **({GapCode.ORDER_DEPENDENT_IMPORTS: lambda e: _with(e, "execution", import_order=_import_order([
@@ -283,6 +285,30 @@ def test_order_dependent_import_gaps_name_the_tests_the_adding_test_and_the_entr
                                                  if g.code is GapCode.ORDER_DEPENDENT_IMPORTS)
     assert "WB-T-06" not in leak and "/srv/app/more" not in leak and leak.endswith(" …"), leak
     assert "3 Python test module(s)" in gaps[GapCode.IMPORT_ORDER_UNCHECKED], gaps[GapCode.IMPORT_ORDER_UNCHECKED]
+
+
+def _missing_module(tid, module):
+    # 真實 pytest 的寫法（本機與 docker 沙盒相同） ／ the shape real pytest gives (the same in the local and the docker
+    # sandbox)
+    return TestExecutionResult(test_id=tid, test_type="whitebox_unit", status=TestStatus.ERROR,
+                               failure_reason="測試無法正常執行 ／ Test could not run correctly: "
+                                              f"ModuleNotFoundError: No module named '{module}'")
+
+
+def test_tests_stopped_by_missing_packages_name_the_packages_and_the_image():
+    """#372：產生的測試因為沙盒裡沒有目標的相依套件而 ERROR 時，缺口要列出缺的模組與各擋下幾個測試（多的在前），並指出
+    docker_image；只給計數時，使用者看不出原因是映像檔。
+    #372: when generated tests are ERROR because the sandbox lacks the target's dependencies, a gap names each missing
+    module with how many tests it stopped (most first) and points at docker_image; counts alone do not tell the user
+    the cause is the image."""
+    results = [_missing_module("WB-T-01", "fastapi"), _missing_module("WB-T-02", "feedparser"),
+               _missing_module("WB-T-03", "feedparser")]
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (2), fastapi (1)" in gaps["missing_target_packages"]
+    assert "docker_image" in gaps["missing_target_packages"]
+    assert "tests_not_run" in gaps
 
 
 def test_gap_messages_quote_the_limits():
