@@ -279,3 +279,20 @@ def test_an_alias_that_cannot_be_called_gets_one_line_naming_its_agents_and_the_
     assert len(glm) == 1, glm
     assert "whitebox_reviewer_glm" in glm[0] and "whitebox_verifier_glm" in glm[0], glm[0]
     assert "FAILED" in glm[0] and "LLMGatewayError" in glm[0], glm[0]
+
+
+def test_without_litellm_every_check_fails_with_the_runs_reason(fake_live, monkeypatch, tmp_path, capsys):
+    """#370：沒有安裝 litellm 時，正式執行說「未安裝 litellm」而不呼叫模型；檢查每一行也是這句話的失敗、不送請求，
+    而不是對 None 呼叫 completion 印出 AttributeError。
+    #370: without litellm installed, a run says "litellm is not installed" and calls no model; each check line fails
+    with the same words and sends nothing, instead of printing the AttributeError of calling completion on None."""
+    fake_live(lambda system, user: "unused")  # 假的 API 金鑰 ／ fake API keys
+    monkeypatch.setattr("vibeharness.core.transport.litellm", None)
+    code = _run_cli(monkeypatch, "--check-models", "-m", "live", "-c", write_config(tmp_path, load_config()),
+                    "-t", str(tmp_path))
+    captured = capsys.readouterr()
+    out = captured.out + captured.err
+    assert code == 5, out
+    lines = [line for line in out.splitlines() if "FAILED" in line or "OK" in line]
+    assert lines and all("FAILED" in line and "litellm is not installed" in line for line in lines), out
+    assert "AttributeError" not in out, out
