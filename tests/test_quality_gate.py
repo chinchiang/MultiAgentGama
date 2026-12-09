@@ -190,6 +190,8 @@ GAP_CASES = {
     **({GapCode.DISCOVERED_SCOPE_FILTERED: lambda e: _with(e, "scope", discovered_filtered_count=2)}
        if hasattr(GapCode, "DISCOVERED_SCOPE_FILTERED") else {}),
     GapCode.TESTS_NOT_RUN: lambda e: _with(e, "execution", wb_results=[_result("WB-T-01", TestStatus.ERROR)]),
+    **({GapCode.MISSING_TARGET_PACKAGES: lambda e: _with(e, "execution", wb_results=[_missing_module("WB-T-01", "fastapi")])}
+       if hasattr(GapCode, "MISSING_TARGET_PACKAGES") else {}),
     **({GapCode.RUNNER_SHADOWED: lambda e: _with(e, "execution", runner_shadows=["/srv/app/pytest.py"])}
        if hasattr(GapCode, "RUNNER_SHADOWED") else {}),
     **({GapCode.ORDER_DEPENDENT_IMPORTS: lambda e: _with(e, "execution", import_order=_import_order([
@@ -283,6 +285,121 @@ def test_order_dependent_import_gaps_name_the_tests_the_adding_test_and_the_entr
                                                  if g.code is GapCode.ORDER_DEPENDENT_IMPORTS)
     assert "WB-T-06" not in leak and "/srv/app/more" not in leak and leak.endswith(" …"), leak
     assert "3 Python test module(s)" in gaps[GapCode.IMPORT_ORDER_UNCHECKED], gaps[GapCode.IMPORT_ORDER_UNCHECKED]
+
+
+def _missing_module(tid, module, test_type="whitebox_unit"):
+    # 真實 pytest 的寫法（本機與 docker 沙盒相同，白箱與黑箱也相同） ／ the shape real pytest gives (the same in the local
+    # and the docker sandbox, and for white-box and black-box tests)
+    return TestExecutionResult(test_id=tid, test_type=test_type, status=TestStatus.ERROR,
+                               failure_reason="測試無法正常執行 ／ Test could not run correctly: "
+                                              f"ModuleNotFoundError: No module named '{module}'")
+
+
+def test_tests_stopped_by_missing_packages_name_the_packages_and_the_image():
+    """#372：產生的測試因為沙盒裡沒有目標的相依套件而 ERROR 時，缺口要列出缺的模組與各擋下幾個測試（多的在前），並指出
+    docker_image；只給計數時，使用者看不出原因是映像檔。
+    #372: when generated tests are ERROR because the sandbox lacks the target's dependencies, a gap names each missing
+    module with how many tests it stopped (most first) and points at docker_image; counts alone do not tell the user
+    the cause is the image."""
+    results = [_missing_module("WB-T-01", "fastapi"), _missing_module("WB-T-02", "feedparser"),
+               _missing_module("WB-T-03", "feedparser")]
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (2), fastapi (1)" in gaps["missing_target_packages"]
+    assert "docker_image" in gaps["missing_target_packages"]
+    assert "tests_not_run" in gaps
+
+
+def test_black_box_tests_stopped_by_a_missing_package_count_too():
+    """#372：白箱與黑箱的結果都算：兩個黑箱測試缺 feedparser、一個白箱測試缺 fastapi，缺口是 feedparser (2), fastapi (1)。
+    #372: white-box and black-box results both count: two black-box tests lacking feedparser and one white-box test
+    lacking fastapi give feedparser (2), fastapi (1)."""
+    bb = [_missing_module(f"BB-T-0{i}", "feedparser", "blackbox_security") for i in (1, 2)]
+    wb = [_missing_module("WB-T-01", "fastapi")]
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test("WB-T-01")], wb_results=wb,
+                         bb_tests=[_test(r.test_id, source_ref="THREAT-01") for r in bb], bb_results=bb))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (2), fastapi (1)" in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert res.missing_target_packages == {"feedparser": 2, "fastapi": 1}
+
+
+def test_the_gap_lists_ten_missing_packages_then_an_ellipsis_and_the_counts_keep_them_all():
+    """#372：缺口最多列 10 個，多的在前，同數時照結果出現的順序，之後接「…」；GateResult（summary JSON 的來源）保留全部。
+    12 個缺的套件，結果依 pkg_k 到 pkg_a 的倒序出現（出現順序和字母順序不同），最後是擋下 2 個測試的 pkg_l：pkg_l 排第一，
+    pkg_k 到 pkg_c 各 1 個接在後面，pkg_b 與 pkg_a 不列出。
+    #372: the gap lists at most 10, most first, ties in the order the results show them, then "…"; GateResult (the
+    summary JSON's source) keeps them all. Twelve missing packages, the results showing pkg_k down to pkg_a (so the
+    order they appear in differs from the alphabetical one), then pkg_l, which stopped 2 tests: pkg_l comes first,
+    pkg_k to pkg_c with 1 each follow, pkg_b and pkg_a are not listed."""
+    names = [f"pkg_{c}" for c in "kjihgfedcba"]
+    results = [_missing_module(f"WB-T-{i:02d}", name) for i, name in enumerate([*names, "pkg_l", "pkg_l"])]
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results))
+    gap = next(g.message for g in res.gaps if g.code.value == "missing_target_packages")
+    shown = "pkg_l (2), " + ", ".join(f"pkg_{c} (1)" for c in "kjihgfedc") + " …;"
+    assert shown in gap, gap
+    assert "pkg_b" not in gap and "pkg_a" not in gap, gap
+    assert list(res.missing_target_packages) == ["pkg_l", *names], res.missing_target_packages
+    assert res.missing_target_packages["pkg_l"] == 2 and len(res.missing_target_packages) == 12
+
+
+def test_a_missing_submodule_of_an_imported_package_is_not_a_missing_package():
+    """#372：`No module named 'pytest.vh_missing_sub'` 表示 pytest 已經 import 成功、只缺子模組，不是映像檔缺套件：
+    缺口不列 pytest（取頂層名稱會叫使用者安裝已經有的套件），這個測試只算進 tests_not_run。
+    #372: `No module named 'pytest.vh_missing_sub'` means pytest imported and only a submodule is missing, not a package
+    missing from the image: the gap does not list pytest (taking the top-level part would tell the user to install a
+    package they have), and the test counts in tests_not_run only."""
+    results = [_missing_module("WB-T-01", "feedparser"), _missing_module("WB-T-02", "pytest.vh_missing_sub")]
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    # 前提：缺口存在，所以「沒有 pytest」不是因為整個缺口沒出現 ／ premise: the gap exists, so "no pytest" is not
+    # because the whole gap is missing
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (1)" in gaps["missing_target_packages"]
+    # 不寫 `"pytest" not in`：缺口的說明文字可能提到 pytest ／ not `"pytest" not in`: the gap's advice may name pytest
+    assert "pytest (" not in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert "vh_missing_sub" not in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert "2 generated test(s) errored" in gaps["tests_not_run"], gaps["tests_not_run"]
+
+
+def test_a_generated_test_module_is_not_a_missing_package():
+    """#372：`No module named 'test_vh_other'` 是一個產生的測試 import 另一個產生的測試模組（每個測試模組各自執行時
+    找不到），不是映像檔缺套件：缺口不列它，這個測試只算進 tests_not_run。
+    #372: `No module named 'test_vh_other'` is a generated test importing another generated test module (each test
+    module runs on its own and does not find it), not a package missing from the image: the gap does not list it, and
+    the test counts in tests_not_run only."""
+    results = [_missing_module("WB-T-01", "feedparser"), _missing_module("WB-T-02", "test_vh_other")]
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    # 前提：缺口存在 ／ premise: the gap exists
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (1)" in gaps["missing_target_packages"]
+    assert "test_vh_other" not in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert "2 generated test(s) errored" in gaps["tests_not_run"], gaps["tests_not_run"]
+
+
+def test_a_module_of_the_target_itself_is_not_a_missing_package():
+    """#372：`No module named 'test_lifecycle_and_review'`（#372 的實際執行裡，目標自己的測試模組）是目標根目錄底下的
+    模組，映像檔裝什麼都補不了它：缺口不列它，這個測試只算進 tests_not_run。目標的模組名稱由 harness 從目標目錄算出、
+    放進 ExecutionEvidence，閘門只比對名稱（同 runner_shadows）。
+    #372: `No module named 'test_lifecycle_and_review'` (a test module of the target itself in #372's live run) is a
+    module under the target root, which no image can supply: the gap does not list it, and the test counts in
+    tests_not_run only. The harness works out the target's module names from the target directory and puts them in
+    ExecutionEvidence; the gate only compares names (as for runner_shadows)."""
+    results = [_missing_module("WB-T-01", "feedparser"), _missing_module("WB-T-02", "test_lifecycle_and_review")]
+    # 欄位在 master 上還不存在：先檢查，紅燈才會出在斷言而不是 TypeError ／ the field does not exist on master yet:
+    # checked first, so the red is an assertion and not a TypeError
+    own = ({"target_modules": ["test_lifecycle_and_review", "app"]}
+           if "target_modules" in ExecutionEvidence.__dataclass_fields__ else {})
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results,
+                         **own))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    # 前提：缺口存在 ／ premise: the gap exists
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (1)" in gaps["missing_target_packages"]
+    assert "test_lifecycle_and_review" not in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert "2 generated test(s) errored" in gaps["tests_not_run"], gaps["tests_not_run"]
 
 
 def test_gap_messages_quote_the_limits():

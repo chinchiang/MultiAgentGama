@@ -396,6 +396,9 @@ class VibeHarnessSummary(BaseModel):
     blackbox_tests_failed: int = 0
     blackbox_tests_not_run: int = 0
     untested_threat_ids: List[str] = Field(default_factory=list)
+    # 每個缺的套件擋下幾個產生的測試，多的在前；沒有時是空的（#372） ／ How many generated tests each missing package
+    # stopped, most first; empty when none did (#372)
+    missing_target_packages: Dict[str, int] = Field(default_factory=dict)
     agent_calls: List[AgentCallRecord] = Field(default_factory=list)
     inconclusive_reasons: List[str] = Field(default_factory=list)
     # 白箱測試的行涵蓋率：line_coverage_pct 只代表 Python（pytest-cov），js_line_coverage_pct 是 JS/TS（Node 內建涵蓋率，

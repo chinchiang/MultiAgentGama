@@ -49,7 +49,7 @@ from vibeharness.agents.whitebox.test_generator import WhiteboxTestGenerator
 from vibeharness.agents.blackbox.threat_modeler import AutomatedThreatModeler
 from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
 from vibeharness.agents.blackbox.hardening import HardeningClassifier
-from vibeharness.runners.test_executor import TestSuiteExecutor
+from vibeharness.runners.test_executor import TestSuiteExecutor, target_module_names
 from vibeharness.reports.report_generator import JSON_SCHEMA_VERSION, ReportGenerator, agreement_display
 
 logger = logging.getLogger("VibeHarness.Commander")
@@ -763,6 +763,9 @@ class VibeHarnessCommander:
                 runner_shadows=shadowed_runner_modules(
                     work_dir, include_parent=not isinstance(self.sandbox, DockerSandbox),
                     python_paths=self.settings.sandbox.python_paths),
+                # 目標自己的模組名稱：匯入不到它們不是映像檔缺套件（#372）
+                # The target's own module names: failing to import one is not a package missing from the image (#372)
+                target_modules=target_module_names(work_dir),
             ),
         ))
         overall_status, inconclusive_reasons, recommendations = gate.verdict, gate.reasons, gate.recommendations
@@ -821,6 +824,7 @@ class VibeHarnessCommander:
             blackbox_tests_failed=len(tally.unclassified_failures.all),
             blackbox_tests_not_run=len(tally.blackbox_not_run.all),
             untested_threat_ids=list(tally.untested_threats.all),
+            missing_target_packages=gate.missing_target_packages,
             agent_calls=sorted_call_log(self.gateway.snapshot_call_log()),
             inconclusive_reasons=inconclusive_reasons,
             line_coverage_pct=cov_pct,

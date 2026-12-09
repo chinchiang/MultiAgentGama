@@ -759,7 +759,8 @@ def test_the_readme_lists_exactly_the_keys_summary_json_writes(readme):
     from vibeharness.cli import _summary_json
 
     summary = SimpleNamespace(agent_calls=[], overall_status="READY_TO_SHIP", inconclusive_reasons=[],
-                              blackbox_hardening_recommendations=0, new_blackbox_hardening_recommendations=0)
+                              blackbox_hardening_recommendations=0, new_blackbox_hardening_recommendations=0,
+                              missing_target_packages={})
     written = json.loads(_summary_json(summary, "mock"))
     with open(os.path.join(REPO_ROOT, readme), encoding="utf-8") as f:
         listed, listed_calls = _summary_json_fields(f.read(), _SUMMARY_JSON_END[readme])
