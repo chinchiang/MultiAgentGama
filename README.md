@@ -259,6 +259,7 @@ MultiAgentGama/
 │   ├── runners/
 │   │   ├── __init__.py
 │   │   ├── attribution.py           # 結果歸因：JUnit 報告 → 每個測試的狀態、資安突破與重現 PoC（不碰沙盒，除了 log 之外沒有 I/O）
+│   │   ├── import_order.py          # 記錄同一批次測試之間 sys.path 汙染的 harness conftest，以及讀回它的記錄（#375）
 │   │   └── test_executor.py         # 沙盒測試執行器（pytest；JS/TS 走 node:test；白箱與黑箱共用）；每組測試回傳一個 SuiteResult
 │   ├── reports/
 │   │   ├── __init__.py
@@ -329,6 +330,7 @@ MultiAgentGama/
 │   ├── test_model_output.py            # 透過 model_output 測試解析與形狀檢查：各種包裝、型別規格、清單規則、any_of、模擬輸出符合 schema
 │   ├── test_model_output_robustness.py # 模型輸出異常時優雅降級、形狀錯誤重問後記 invalid、探針回退的揭露
 │   ├── test_node_runtime.py            # Node 執行環境的選擇：build_node_sandbox、docker 內的版本偵測、harness 的工廠、SuiteResult.node_runtime
+│   ├── test_order_dependent_imports.py # 只靠同批次另一個測試加上的 sys.path 路徑才 import 得到時會被記錄，再記成證據缺口（#375）
 │   ├── test_p0_regressions.py          # 執行器正確性、自我修復與結果來源誠實性的回歸測試
 │   ├── test_parallel_and_budgets.py    # 測試生成並行、模型呼叫預算、檔案／worker 上限
 │   ├── test_pr_issue_link.py           # 哪些 PR 需要 issue、關閉關鍵字、commit 的 Refs、workflow 只有讀取權限

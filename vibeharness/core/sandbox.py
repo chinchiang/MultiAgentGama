@@ -70,6 +70,13 @@ class SandboxRun:
     coverage_pct: Optional[float] = None
     junit_xml: Optional[str] = None
     js_coverage: Optional[JsLineCoverage] = None
+    # 有 support_files 時讀回的 import 記錄檔（IMPORT_RECORD_NAME，#375） ／ the import record read back when support_files
+    # were given (IMPORT_RECORD_NAME, #375)
+    import_record: Optional[str] = None
+
+
+# harness 的 conftest 在執行目錄寫下的 import 記錄（#375） ／ the import record the harness conftest writes in the run directory (#375)
+IMPORT_RECORD_NAME = "vh_import_record.txt"
 
 
 class Sandbox(Protocol):
@@ -93,6 +100,7 @@ class Sandbox(Protocol):
         collect_coverage: bool = False,
         coverage_target: Optional[str] = None,
         timeout_seconds: Optional[int] = None,
+        support_files: Optional[Dict[str, str]] = None,
     ) -> SandboxRun: ...
 
 
@@ -601,13 +609,19 @@ class LocalSubprocessSandbox:
         collect_coverage: bool = False,
         coverage_target: Optional[str] = None,
         timeout_seconds: Optional[int] = None,
+        support_files: Optional[Dict[str, str]] = None,
     ) -> SandboxRun:
         """
         把每個 {filename: code} 項目寫成獨立的測試模組，並在同一個 pytest 行程中執行。
+        `support_files` 同樣寫進執行目錄、經過同樣的路徑改寫，但不交給 pytest 收集（例如 harness 的 conftest.py）；
+        有它們時，執行後讀回 IMPORT_RECORD_NAME 放在 SandboxRun.import_record（#375）。
         某一模組的收集錯誤不會中止其他模組。
         Node 沙盒在 collect_coverage 時，把這次執行的逐行 JS/TS 涵蓋率放在
         SandboxRun.js_coverage 回傳，讓呼叫端能跨模組合併；逾時的執行不會回傳涵蓋率。
         Writes each {filename: code} entry as a separate test module and runs them in one pytest process.
+        `support_files` are written into the run directory too, with the same path rewriting, but not handed to pytest
+        to collect (the harness's conftest.py, say); when given, IMPORT_RECORD_NAME is read back afterwards into
+        SandboxRun.import_record (#375).
         A collection error in one module does not abort the others.
         In Node sandboxes, with collect_coverage, this run's per-line JS/TS coverage is returned on
         SandboxRun.js_coverage so the caller can combine modules;
@@ -639,7 +653,7 @@ class LocalSubprocessSandbox:
             if copy_root is not None:
                 exec_dir = os.path.join(copy_root, _copy_name(base_dir))
                 to_copy = copy_path_mapping(base_dir, exec_dir)
-            for filename, code in files.items():
+            for filename, code in {**(support_files or {}), **files}.items():
                 with open(os.path.join(run_dir, filename), "w", encoding="utf-8") as f:
                     f.write(self._prepare_code(rewrite_host_paths(code, to_copy), exec_dir))
             if coverage_target and to_copy:
@@ -679,6 +693,14 @@ class LocalSubprocessSandbox:
             coverage_percent, js_coverage = self._collect_coverage(
                 run_dir, stdout, exec_dir, coverage_target
             ) if collect_coverage else (None, None)
+            import_record = None
+            if support_files:
+                # 記錄同樣是被測程式碼碰得到的檔案：安全讀回，拒絕的原因放進 stderr；先讀記錄，JUnit 報告的原因才會在最前面
+                # The record is reachable by the code under test too: read safely, with a refusal's reason in stderr; the
+                # record is read first so the JUnit report's reason stays at the front
+                import_record, refusal = read_untrusted_file(os.path.join(run_dir, IMPORT_RECORD_NAME), MAX_REPORT_BYTES)
+                if refusal:
+                    stderr = f"{refusal}\n{stderr}" if stderr else refusal
             # 被測程式碼可以把 junit.xml 換成 symlink、FIFO 或巨大的檔案：安全地讀回，拒絕時把原因放在 stderr 最前面
             # （「沙盒沒有產生報告」的原因只顯示 stderr 的開頭）
             # The code under test can swap junit.xml for a symlink, a FIFO or a huge file: it is read back safely, and a
@@ -689,7 +711,8 @@ class LocalSubprocessSandbox:
                 stderr = f"{refusal}\n{stderr}" if stderr else refusal
             if junit_xml is not None and copy_root is not None:
                 junit_xml = map_copy_paths_back(junit_xml, copy_root, _copy_name(base_dir), base_dir)
-            return SandboxRun(returncode, stdout, stderr, duration, coverage_percent, junit_xml, js_coverage)
+            return SandboxRun(returncode, stdout, stderr, duration, coverage_percent, junit_xml, js_coverage,
+                              import_record)
         except Exception as e:
             duration = time.time() - start_time
             return SandboxRun(EXECUTION_FAILURE_EXIT_CODE, "", f"Execution failed: {str(e)}", duration)

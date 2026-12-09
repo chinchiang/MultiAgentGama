@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Dict, List, NamedTuple, Optional, Sequence
+from typing import Literal, Dict, List, NamedTuple, Optional, Sequence
 from pydantic import BaseModel, Field
 from enum import Enum
 
@@ -142,6 +142,34 @@ class ThreatModelReport(BaseModel):
     assets: List[str] = Field(default_factory=list)
     threats: List[ThreatItem] = Field(default_factory=list)
     is_simulated: bool = False
+
+
+class OrderDependentImport(BaseModel):
+    """一個產生的測試只靠另一個測試加上的 sys.path 路徑才 import 得到（#375）：`test_id` 是受影響的測試，`added_by`
+    是加上路徑的那個測試，`entry` 是那條路徑（主機上的路徑，已遮罩、截短），`added_during` 是加上它的時候："import"
+    （那個測試模組被匯入時）或 "test"（它的測試執行時）。
+    A generated test resolved an import only through a sys.path entry another test added (#375): `test_id` is the
+    affected test, `added_by` the test that added the entry, `entry` the entry (as a host path, redacted and cut), and
+    `added_during` when it was added: "import" (while that test module was imported) or "test" (while its test ran)."""
+    test_id: str
+    added_by: str
+    entry: str
+    added_during: Literal["import", "test"]
+
+
+class ImportOrderEvidence(BaseModel):
+    """一批（或合併後幾批）Python 測試的 import 順序結果（#375）：`leaks` 是只靠另一個測試加上的 sys.path 路徑才 import
+    得到的測試，`unchecked_modules` 是沒有 import 記錄、無法確認的測試模組數。
+    The import-order outcome of one Python batch, or of several combined (#375): `leaks` are the tests that imported
+    only through a sys.path entry another test added, `unchecked_modules` the number of test modules without an import
+    record, so unchecked."""
+    leaks: List[OrderDependentImport] = Field(default_factory=list)
+    unchecked_modules: int = 0
+
+    def plus(self, other: "ImportOrderEvidence") -> "ImportOrderEvidence":
+        """兩份結果合在一起（例如白箱與黑箱兩個階段） ／ Both outcomes together (the white-box and black-box phases, say)."""
+        return ImportOrderEvidence(leaks=[*self.leaks, *other.leaks],
+                                   unchecked_modules=self.unchecked_modules + other.unchecked_modules)
 
 
 class GeneratedTest(BaseModel):
