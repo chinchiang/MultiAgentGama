@@ -50,29 +50,32 @@ def check_models(gateway: LLMGateway) -> List[ModelCheck]:
     checks = list(failures)
     for key, agents in groups.items():
         alias = key[0]
-        params = params_of[key]
-        model = str((gateway.models_config.get(alias) or {}).get("model") or alias)
-        try:
-            reply = gateway.transport.complete(ModelRequest(
-                agent_id=agents[0], model_alias=alias, model=model, messages=_PING, params=dict(params)))
-        except Exception as e:  # 供應商錯誤就是這次檢查要回報的結果 ／ a provider error is what this check reports
-            first_line = (str(e).splitlines() or [""])[0]
-            checks.append(ModelCheck(alias, model, tuple(agents), False,
-                                     f"{type(e).__name__}: {LLMGateway._safe_reason(first_line)}"))
-            continue
-        usage = (f"finish_reason={reply.finish_reason}, prompt={reply.prompt_tokens}, "
-                 f"completion={reply.completion_tokens}, reasoning={reply.reasoning_tokens}")
-        if not reply.text.strip():
-            checks.append(ModelCheck(alias, model, tuple(agents), False,
-                                     bi("空白回答", "empty answer") + f" ({usage})"))
-            continue
-        if reply.finish_reason == "length":
-            checks.append(ModelCheck(alias, model, tuple(agents), False,
-                                     bi("輸出被 token 上限截斷", "cut off by the token limit")
-                                     + f", finish_reason: length ({usage})"))
-            continue
-        checks.append(ModelCheck(alias, model, tuple(agents), True, usage))
+        info = gateway.models_config.get(alias) or {}
+        # 備援模型在正式執行時只在主要模型失敗後才被呼叫，所以這裡照樣檢查 ／ a run calls the fallback only after the
+        # primary fails, so it is checked here regardless
+        candidates = [str(info.get("model") or alias)] + ([str(info["fallback_model"])] if info.get("fallback_model") else [])
+        for model in candidates:
+            checks.append(_check_one(gateway, alias, model, tuple(agents), params_of[key]))
     return checks
+
+
+def _check_one(gateway: LLMGateway, alias: str, model: str, agents: Tuple[str, ...],
+               params: Dict[str, Any]) -> ModelCheck:
+    """對一個候選模型送一次短請求 ／ One short request to one candidate model."""
+    try:
+        reply = gateway.transport.complete(ModelRequest(
+            agent_id=agents[0], model_alias=alias, model=model, messages=_PING, params=dict(params)))
+    except Exception as e:  # 供應商錯誤就是這次檢查要回報的結果 ／ a provider error is what this check reports
+        first_line = (str(e).splitlines() or [""])[0]
+        return ModelCheck(alias, model, agents, False, f"{type(e).__name__}: {LLMGateway._safe_reason(first_line)}")
+    usage = (f"finish_reason={reply.finish_reason}, prompt={reply.prompt_tokens}, "
+             f"completion={reply.completion_tokens}, reasoning={reply.reasoning_tokens}")
+    if not reply.text.strip():
+        return ModelCheck(alias, model, agents, False, bi("空白回答", "empty answer") + f" ({usage})")
+    if reply.finish_reason == "length":
+        return ModelCheck(alias, model, agents, False,
+                          bi("輸出被 token 上限截斷", "cut off by the token limit") + f", finish_reason: length ({usage})")
+    return ModelCheck(alias, model, agents, True, usage)
 
 
 def check_lines(checks: List[ModelCheck]) -> List[str]:

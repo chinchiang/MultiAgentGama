@@ -100,13 +100,16 @@ def test_a_check_sends_the_params_the_run_sends_for_the_same_agent(scripted, tmp
 
 
 class _RepliesByModel:
-    """依 `model` 給出 (回答文字, finish_reason) 的 litellm 替身；沒列出的模型回答 ("OK", "stop")。
-    A litellm stand-in giving (text, finish_reason) by `model`; a model not listed answers ("OK", "stop")."""
+    """依 `model` 給出 (回答文字, finish_reason) 的 litellm 替身；沒列出的模型回答 ("OK", "stop")；`calls` 記下每次呼叫。
+    A litellm stand-in giving (text, finish_reason) by `model`; a model not listed answers ("OK", "stop"); `calls`
+    records every call."""
 
     def __init__(self, replies):
         self.replies = dict(replies)
+        self.calls = []
 
     def completion(self, **kwargs):
+        self.calls.append(kwargs)
         text, finish_reason = self.replies.get(kwargs["model"], ("OK", "stop"))
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text),
                                                         finish_reason=finish_reason)], usage=None)
@@ -147,3 +150,22 @@ def test_an_answer_cut_off_by_the_token_limit_is_a_failed_check(fake_live, monke
     # 不只找 "length"：正常的那一行也印著 finish_reason=length ／ not just "length": an OK line prints
     # finish_reason=length too
     assert "FAILED" in glm and "finish_reason: length" in glm, glm
+
+
+
+def test_a_fallback_model_is_checked_even_when_its_primary_is_ok(fake_live, monkeypatch, tmp_path, capsys):
+    """#370：正式執行時，備援模型只在主要模型失敗時才會被呼叫，所以它的問題要等主要模型出錯才看得到；檢查時主要模型
+    正常，備援模型也照樣送一次請求、有自己的一行。glm 的備援是 zai/glm-5.3-flash（內建設定）。
+    #370: in a run a fallback model is called only when its primary fails, so its problems show only once the primary
+    errs; a check sends the fallback its own request and gives it its own line even when the primary is OK. glm's
+    fallback is zai/glm-5.3-flash (the bundled config)."""
+    fake_live(lambda system, user: "unused")  # 假的 API 金鑰 ／ fake API keys
+    fake = _RepliesByModel({})
+    monkeypatch.setattr("vibeharness.core.transport.litellm", fake)
+    code = _run_cli(monkeypatch, "--check-models", "-m", "live", "-c", write_config(tmp_path, load_config()),
+                    "-t", str(tmp_path))
+    captured = capsys.readouterr()
+    out = captured.out + captured.err
+    assert code == 0, out
+    assert "zai/glm-5.3-flash" in [c["model"] for c in fake.calls], sorted({c["model"] for c in fake.calls})
+    assert any("zai/glm-5.3-flash " in line and "OK" in line for line in out.splitlines()), out
