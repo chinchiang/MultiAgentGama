@@ -336,6 +336,18 @@ class LLMGateway:
         First attempts whose answer was unusable and that were re-asked (disclosed, not an evidence gap)."""
         return [rec for rec in self.snapshot_call_log() if rec.mode == "retried"]
 
+    def live_unavailable_reason(self, model_alias: str) -> Optional[str]:
+        """為什麼這個別名現在不能呼叫真實模型（轉接器不可用、或沒有憑證）；可以呼叫時是 None。正式執行與 `--check-models`
+        （#370）共用。
+        Why this alias cannot call a real model now (the transport is unavailable, or there are no credentials); None
+        when it can. Shared by the run and `--check-models` (#370)."""
+        if self.transport.unavailable_reason is not None:
+            return self.transport.unavailable_reason
+        if not self.is_live_configured(model_alias):
+            env_var = (self.models_config.get(model_alias) or {}).get("api_key_env") or "<no api_key_env configured>"
+            return bi(f"未設定 API 金鑰環境變數 {env_var}", f"API key env var {env_var} is not set")
+        return None
+
     def is_live_configured(self, model_alias: str) -> bool:
         """檢查所要求的模型是否具備憑證：其 API 金鑰，或 AWS 設定檔
         （Bedrock 透過 AWS 憑證鏈驗證，而非 API 金鑰）。
@@ -395,11 +407,8 @@ class LLMGateway:
             # 只讀快取不需要 litellm 或金鑰：命中直接取用，未命中在下方登記為 CACHE_MISS_REASON
             # Reading the cache needs neither litellm nor a key: a hit is served, a miss is booked below as CACHE_MISS_REASON
             pass
-        elif self.transport.unavailable_reason is not None:
-            fallback_reason = self.transport.unavailable_reason
-        elif not self.is_live_configured(model_alias):
-            env_var = model_info.get("api_key_env") or "<no api_key_env configured>"
-            fallback_reason = bi(f"未設定 API 金鑰環境變數 {env_var}", f"API key env var {env_var} is not set")
+        else:
+            fallback_reason = self.live_unavailable_reason(model_alias)
         cached: Optional[Dict[str, Any]] = None
         cache_key = ""
         # 這次邏輯呼叫的第幾次詢問，登記在每筆紀錄上，讓 sorted_call_log 保留時間順序

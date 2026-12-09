@@ -238,3 +238,23 @@ def test_a_model_without_credentials_is_a_failed_check_not_a_crash(fake_live, mo
     assert glm and all("FAILED" in line and "api_key_env" in line for line in glm), out
     assert any("claude-sonnet-5-5" in line and "OK" in line for line in out.splitlines()), out
     assert not any(c["model"].startswith("zai/") for c in fake.calls), [c["model"] for c in fake.calls]
+
+
+def test_a_model_whose_key_env_var_is_empty_is_a_failed_check(fake_live, monkeypatch, tmp_path, capsys):
+    """#370：api_key_env 有設定、但那個環境變數是空的時，正式執行在 live 模式下不呼叫模型就失敗（API key env var … is
+    not set）；檢查也一樣判成失敗、用同一句話，而不是帶著 api_key=None 送出請求、可能被供應商預設的金鑰接受而顯示 OK。
+    #370: with api_key_env set but that variable empty, a live run fails without calling the model (API key env var
+    … is not set); the check fails it the same way with the same words, instead of sending api_key=None, which a
+    provider default key might accept and show as OK."""
+    fake_live(lambda system, user: "unused")  # 假的 API 金鑰 ／ fake API keys
+    monkeypatch.setenv("ZAI_API_KEY", "")
+    fake = _RepliesByModel({})
+    monkeypatch.setattr("vibeharness.core.transport.litellm", fake)
+    code = _run_cli(monkeypatch, "--check-models", "-m", "live", "-c", write_config(tmp_path, load_config()),
+                    "-t", str(tmp_path))
+    captured = capsys.readouterr()
+    out = captured.out + captured.err
+    assert code == 5, out
+    glm = [line for line in out.splitlines() if line.startswith("glm ")]
+    assert glm and all("FAILED" in line and "API key env var ZAI_API_KEY is not set" in line for line in glm), out
+    assert not any(c["model"].startswith("zai/") for c in fake.calls), [c["model"] for c in fake.calls]

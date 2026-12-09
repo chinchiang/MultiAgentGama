@@ -39,6 +39,10 @@ def check_models(gateway: LLMGateway) -> List[ModelCheck]:
         alias = gateway.settings.alias_for(agent_id)
         info = dict(gateway.models_config.get(alias) or {})
         model = str(info.get("model") or alias)
+        unavailable = gateway.live_unavailable_reason(alias)
+        if unavailable is not None:
+            failures.append(ModelCheck(alias, model, (agent_id,), False, unavailable))
+            continue
         try:
             params = gateway.request_params(info, model, gateway.temperature_for(agent_id))
         except LLMGatewayError as e:
