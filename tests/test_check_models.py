@@ -96,7 +96,13 @@ def test_a_check_sends_the_params_the_run_sends_for_the_same_agent(scripted, tmp
 
     # 前提：正式執行確實帶著 extra_params ／ premise: the run does carry extra_params
     assert run_params.get("reasoning_effort") == "low", run_params
-    assert run_params in check_params, (run_params, check_params)
+    # 同一組（temperature 相同）的檢查請求，逐鍵比對，紅燈時寫出不一樣的鍵 ／ the check request of the same group (equal
+    # temperature), compared key by key so a red names the keys that differ
+    same = [c for c in check_params if c.get("temperature") == run_params["temperature"]]
+    assert same, (run_params["temperature"], [c.get("temperature") for c in check_params])
+    differing = {k: (run_params.get(k), same[0].get(k)) for k in sorted(set(run_params) | set(same[0]))
+                 if run_params.get(k) != same[0].get(k)}
+    assert differing == {}, differing
 
 
 class _RepliesByModel:
