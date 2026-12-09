@@ -3,7 +3,7 @@ import os
 import time
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Sequence, Set, Tuple, Optional, Dict
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 from vibeharness.core.models import (
     GeneratedTest, ImportOrderEvidence, OrderDependentImport, TestExecutionResult, unique_test_ids,
 )
@@ -82,6 +82,16 @@ def _collected_by_pytest(name: str) -> bool:
     return name == "conftest.py" or (name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py")))
 
 
+def _walk_target(root: str) -> Iterator[Tuple[str, List[str]]]:
+    """(目錄, 檔名) 走訪目標，略過 SKIPPED_DIRS 與以 `.` 開頭的目錄，不跟隨符號連結（`prepend_test_dirs` 與
+    `target_module_names` 共用）。
+    (directory, file names) over the target, skipping SKIPPED_DIRS and directories starting with `.`, not following
+    symbolic links (shared by `prepend_test_dirs` and `target_module_names`)."""
+    for current, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and not d.startswith(".")]
+        yield current, files
+
+
 def prepend_test_dirs(target_dir: str) -> List[str]:
     """pytest 的 `prepend` 匯入模式會放上 sys.path 的目標內目錄（不含目標本身），排序後的絕對路徑：對每個 pytest 會收集
     的檔案（`test_*.py`、`*_test.py`、`conftest.py`），從它所在的目錄往上找第一個沒有 `__init__.py` 的目錄（pytest 的
@@ -94,8 +104,7 @@ def prepend_test_dirs(target_dir: str) -> List[str]:
     `.` are skipped, and symbolic links are not followed."""
     root = os.path.abspath(target_dir)
     found = set()
-    for current, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and not d.startswith(".")]
+    for current, files in _walk_target(root):
         if not any(_collected_by_pytest(f) for f in files):
             continue
         basedir = current
@@ -109,15 +118,14 @@ def prepend_test_dirs(target_dir: str) -> List[str]:
 def target_module_names(target_dir: str) -> List[str]:
     """目標裡每個 `.py` 檔的檔名（不含副檔名）與每個套件目錄（有 `__init__.py`）的名稱，不論在第幾層，排序後列出。
     匯入不到這些名稱不是映像檔缺套件（#372）；目標自己的測試多半在 tests/ 底下，所以不只看根目錄。略過的目錄同
-    `prepend_test_dirs`。
+    `prepend_test_dirs`（`_walk_target`）。
     The stem of every `.py` file in the target and the name of every package directory (one holding `__init__.py`),
     at any depth, sorted. Failing to import one of these names is not a package missing from the image (#372); the
     target's own tests usually sit under tests/, hence not the root only. Directories are skipped as in
-    `prepend_test_dirs`."""
+    `prepend_test_dirs` (`_walk_target`)."""
     root = os.path.abspath(target_dir)
     names = set()
-    for current, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and not d.startswith(".")]
+    for current, files in _walk_target(root):
         if current != root and "__init__.py" in files:
             names.add(os.path.basename(current))
         names.update(f[:-3] for f in files if f.endswith(".py"))

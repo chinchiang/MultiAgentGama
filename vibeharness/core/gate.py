@@ -75,7 +75,7 @@ _GAP_ORDER = {code: i for i, code in enumerate(GapCode)}
 # could not be imported (the local and the docker sandbox spell it the same, #372)
 _MISSING_MODULE_RE = re.compile(r"No module named '([^']+)'")
 # 缺口最多列出幾個缺的模組 ／ The most missing modules the gap lists
-MISSING_PACKAGES_SHOWN = 10
+_MISSING_PACKAGES_SHOWN = 10
 
 
 @dataclass(frozen=True)
@@ -183,7 +183,9 @@ class GateResult:
 
 
 def evaluate(evidence: GateEvidence) -> GateResult:
-    gaps = sorted(_evidence_gaps(evidence), key=lambda gap: _GAP_ORDER[gap.code])
+    # 缺口與 GateResult 共用同一份計數（#372） ／ The gap and GateResult share one count (#372)
+    missing = _missing_packages(evidence.execution)
+    gaps = sorted(_evidence_gaps(evidence, missing), key=lambda gap: _GAP_ORDER[gap.code])
     ex, tally = evidence.execution, evidence.tally
     # 判定結果只看新的：已知問題（--baseline）仍列在報告中，並列於「Known from baseline」之下
     # Only new evidence decides the verdict: Known problems (--baseline) stay in the reports, listed under
@@ -212,12 +214,10 @@ def evaluate(evidence: GateEvidence) -> GateResult:
                f"{len(tally.known_problems)} problem(s) already in the baseline were not counted; they are still present")
             + ": " + ", ".join(f"`{s.id}`" for s in tally.known_problems)
         )
-    missing = _missing_packages([*ex.wb_results, *ex.bb_results], ex.target_modules)
-    return GateResult(verdict=verdict, gaps=gaps, recommendations=recommendations,
-                      missing_target_packages=dict(missing.most_common()))
+    return GateResult(verdict=verdict, gaps=gaps, recommendations=recommendations, missing_target_packages=missing)
 
 
-def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
+def _evidence_gaps(evidence: GateEvidence, missing: Dict[str, int]) -> List[EvidenceGap]:
     """使 READY_TO_SHIP 判定結果不成立的證據缺口。
     Evidence gaps that forbid a READY_TO_SHIP verdict."""
     gaps: List[EvidenceGap] = []
@@ -379,11 +379,10 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
             f"{not_run} generated test(s) errored, were skipped, or never ran; "
             "the boundaries they cover remain unverified by this run"
         ))
-    missing = _missing_packages([*ex.wb_results, *ex.bb_results], ex.target_modules)
     if missing:
-        ranked = missing.most_common()
-        shown = ", ".join(f"{name} ({n})" for name, n in ranked[:MISSING_PACKAGES_SHOWN]) + (
-            " …" if len(ranked) > MISSING_PACKAGES_SHOWN else "")
+        ranked = list(missing.items())
+        shown = ", ".join(f"{name} ({n})" for name, n in ranked[:_MISSING_PACKAGES_SHOWN]) + (
+            " …" if len(ranked) > _MISSING_PACKAGES_SHOWN else "")
         n_tests = sum(missing.values())
         gap(GapCode.MISSING_TARGET_PACKAGES, bi(
             f"{n_tests} 個產生的測試因為匯入不到模組而無法執行：{shown}；沙盒裡沒有目標的相依套件。請把它們裝進專案的映像檔"
@@ -518,23 +517,25 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
     return gaps
 
 
-def _missing_packages(results: Sequence[TestExecutionResult], target_modules: Sequence[str]) -> "Counter[str]":
+def _missing_packages(ex: ExecutionEvidence) -> Dict[str, int]:
     """每個匯入不到的模組擋下幾個 ERROR 的測試（#372）。Python 報的是第一個找不到的那一段，名稱有點表示上層已經匯入
     成功、只缺子模組（例如映像檔裡的版本太舊），不算缺套件，只留在 tests_not_run 的計數裡。產生的測試模組（`test_vh_*`）
-    也不算：那是一個產生的測試 import 另一個，映像檔裝什麼都補不了；目標自己的模組（`target_modules`）也一樣。
+    也不算：那是一個產生的測試 import 另一個，映像檔裝什麼都補不了；目標自己的模組（`target_modules`）也一樣。白箱與黑箱
+    的結果都算；多的在前，同數時照結果出現的順序。
     How many ERROR tests each module that could not be imported stopped (#372). Python names the first part it cannot
     find, so a dotted name means the parent imported and only a submodule is missing (an old version in the image, say):
     not a missing package, it stays in tests_not_run's count only. Nor is a generated test module (`test_vh_*`): one
     generated test importing another, which no image can supply; nor is one of the target's own modules
-    (`target_modules`)."""
+    (`target_modules`). White-box and black-box results both count; most first, ties in the order the results show
+    them."""
     counts: "Counter[str]" = Counter()
-    own = set(target_modules)
-    for r in results:
+    own = set(ex.target_modules)
+    for r in [*ex.wb_results, *ex.bb_results]:
         found = _MISSING_MODULE_RE.search(r.failure_reason or "") if r.status == TestStatus.ERROR else None
         name = found.group(1) if found else ""
         if name and "." not in name and not name.startswith("test_vh_") and name not in own:
             counts[name] += 1
-    return counts
+    return dict(counts.most_common())
 
 
 def _recommendations(tally: EvidenceTally, threat_report: ThreatModelReport, has_gaps: bool) -> List[str]:

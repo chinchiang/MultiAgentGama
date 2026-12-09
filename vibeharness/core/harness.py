@@ -760,12 +760,12 @@ class VibeHarnessCommander:
                 import_order=wb_suite.import_order.plus(bb_suite.import_order),
                 # docker 沙盒的 PYTHONPATH 只有目標；本機沙盒還有目標的父目錄
                 # The docker sandbox's PYTHONPATH holds the target only; the local one also its parent
-                # 目標自己的模組名稱：匯入不到它們不是映像檔缺套件（#372）
-                # The target's own module names: failing to import one is not a package missing from the image (#372)
-                target_modules=target_module_names(work_dir),
                 runner_shadows=shadowed_runner_modules(
                     work_dir, include_parent=not isinstance(self.sandbox, DockerSandbox),
                     python_paths=self.settings.sandbox.python_paths),
+                # 目標自己的模組名稱：匯入不到它們不是映像檔缺套件（#372）
+                # The target's own module names: failing to import one is not a package missing from the image (#372)
+                target_modules=target_module_names(work_dir),
             ),
         ))
         overall_status, inconclusive_reasons, recommendations = gate.verdict, gate.reasons, gate.recommendations
