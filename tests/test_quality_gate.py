@@ -330,6 +330,22 @@ def test_a_missing_submodule_of_an_imported_package_is_not_a_missing_package():
     assert "2 generated test(s) errored" in gaps["tests_not_run"], gaps["tests_not_run"]
 
 
+def test_a_generated_test_module_is_not_a_missing_package():
+    """#372：`No module named 'test_vh_other'` 是一個產生的測試 import 另一個產生的測試模組（每個測試模組各自執行時
+    找不到），不是映像檔缺套件：缺口不列它，這個測試只算進 tests_not_run。
+    #372: `No module named 'test_vh_other'` is a generated test importing another generated test module (each test
+    module runs on its own and does not find it), not a package missing from the image: the gap does not list it, and
+    the test counts in tests_not_run only."""
+    results = [_missing_module("WB-T-01", "feedparser"), _missing_module("WB-T-02", "test_vh_other")]
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    # 前提：缺口存在 ／ premise: the gap exists
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (1)" in gaps["missing_target_packages"]
+    assert "test_vh_other" not in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert "2 generated test(s) errored" in gaps["tests_not_run"], gaps["tests_not_run"]
+
+
 def test_gap_messages_quote_the_limits():
     evidence = _with(clean(), "scope", oversized_files=["/srv/app/big.py"], skipped_files=["z.py"])
     reasons = " ".join(evaluate(evidence).reasons)
