@@ -135,3 +135,15 @@ def test_an_empty_answer_is_a_failed_check(fake_live, monkeypatch, tmp_path, cap
     code, glm, out = _check_with(fake_live, monkeypatch, tmp_path, capsys, {"zai/glm-5.3": ("", "stop")})
     assert code == 5, out
     assert "FAILED" in glm and "empty" in glm, glm
+
+
+def test_an_answer_cut_off_by_the_token_limit_is_a_failed_check(fake_live, monkeypatch, tmp_path, capsys):
+    """#370：回答有文字，但 finish_reason 是 "length"（輸出被 token 上限截斷），這次檢查算失敗：結束碼 5，那一行寫著
+    finish_reason: length。
+    #370: the answer has text but finish_reason is "length" (the token limit cut the output off): the check fails,
+    exit 5, and its line says finish_reason: length."""
+    code, glm, out = _check_with(fake_live, monkeypatch, tmp_path, capsys, {"zai/glm-5.3": ("O", "length")})
+    assert code == 5, out
+    # 不只找 "length"：正常的那一行也印著 finish_reason=length ／ not just "length": an OK line prints
+    # finish_reason=length too
+    assert "FAILED" in glm and "finish_reason: length" in glm, glm

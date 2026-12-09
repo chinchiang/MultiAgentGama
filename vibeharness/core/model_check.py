@@ -66,6 +66,11 @@ def check_models(gateway: LLMGateway) -> List[ModelCheck]:
             checks.append(ModelCheck(alias, model, tuple(agents), False,
                                      bi("空白回答", "empty answer") + f" ({usage})"))
             continue
+        if reply.finish_reason == "length":
+            checks.append(ModelCheck(alias, model, tuple(agents), False,
+                                     bi("輸出被 token 上限截斷", "cut off by the token limit")
+                                     + f", finish_reason: length ({usage})"))
+            continue
         checks.append(ModelCheck(alias, model, tuple(agents), True, usage))
     return checks
 
