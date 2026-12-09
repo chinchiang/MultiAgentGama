@@ -217,3 +217,24 @@ def test_check_models_follows_the_config_mode_when_no_mode_flag_is_given(fake_li
     assert "--check-models" in out and "live" in out, out
     code, out, calls = _check_in_mode(fake_live, monkeypatch, tmp_path, capsys, [], config_mode="live")
     assert code == 0 and calls, out
+
+
+def test_a_model_without_credentials_is_a_failed_check_not_a_crash(fake_live, monkeypatch, tmp_path, capsys):
+    """#370：別名沒有設定 api_key_env（也沒有 aws_profile_name）時，正式執行會在呼叫前就失敗；檢查把它印成失敗的那一行、
+    說明缺什麼，其他模型照樣檢查，整個指令以 exit 5 結束，而不是當掉。
+    #370: an alias with no api_key_env (and no aws_profile_name) makes a run fail before the call; a check prints it
+    as a failed line saying what is missing, still checks the other models, and the command exits 5 instead of
+    crashing."""
+    fake_live(lambda system, user: "unused")  # 假的 API 金鑰 ／ fake API keys
+    fake = _RepliesByModel({})
+    monkeypatch.setattr("vibeharness.core.transport.litellm", fake)
+    cfg = load_config()
+    del cfg["models"]["glm"]["api_key_env"]
+    code = _run_cli(monkeypatch, "--check-models", "-m", "live", "-c", write_config(tmp_path, cfg), "-t", str(tmp_path))
+    captured = capsys.readouterr()
+    out = captured.out + captured.err
+    assert code == 5, out
+    glm = [line for line in out.splitlines() if line.startswith("glm ")]
+    assert glm and all("FAILED" in line and "api_key_env" in line for line in glm), out
+    assert any("claude-sonnet-5-5" in line and "OK" in line for line in out.splitlines()), out
+    assert not any(c["model"].startswith("zai/") for c in fake.calls), [c["model"] for c in fake.calls]
