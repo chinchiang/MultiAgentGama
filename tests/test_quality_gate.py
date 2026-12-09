@@ -327,20 +327,22 @@ def test_black_box_tests_stopped_by_a_missing_package_count_too():
 
 def test_the_gap_lists_ten_missing_packages_then_an_ellipsis_and_the_counts_keep_them_all():
     """#372：缺口最多列 10 個，多的在前，同數時照結果出現的順序，之後接「…」；GateResult（summary JSON 的來源）保留全部。
-    12 個缺的套件：pkg_l 擋下 2 個測試、排第一，pkg_a 到 pkg_i 各 1 個接在後面，pkg_j 與 pkg_k 不列出。
+    12 個缺的套件，結果依 pkg_k 到 pkg_a 的倒序出現（出現順序和字母順序不同），最後是擋下 2 個測試的 pkg_l：pkg_l 排第一，
+    pkg_k 到 pkg_c 各 1 個接在後面，pkg_b 與 pkg_a 不列出。
     #372: the gap lists at most 10, most first, ties in the order the results show them, then "…"; GateResult (the
-    summary JSON's source) keeps them all. Twelve missing packages: pkg_l stopped 2 tests and comes first, pkg_a to
-    pkg_i with 1 each follow, pkg_j and pkg_k are not listed."""
-    names = [f"pkg_{c}" for c in "abcdefghijkl"]
-    results = [_missing_module(f"WB-T-{i:02d}", name) for i, name in enumerate(names)]
-    results.append(_missing_module("WB-T-99", "pkg_l"))
+    summary JSON's source) keeps them all. Twelve missing packages, the results showing pkg_k down to pkg_a (so the
+    order they appear in differs from the alphabetical one), then pkg_l, which stopped 2 tests: pkg_l comes first,
+    pkg_k to pkg_c with 1 each follow, pkg_b and pkg_a are not listed."""
+    names = [f"pkg_{c}" for c in "kjihgfedcba"]
+    results = [_missing_module(f"WB-T-{i:02d}", name) for i, name in enumerate([*names, "pkg_l", "pkg_l"])]
     res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results))
     gap = next(g.message for g in res.gaps if g.code.value == "missing_target_packages")
-    shown = "pkg_l (2), " + ", ".join(f"pkg_{c} (1)" for c in "abcdefghi") + " …;"
+    shown = "pkg_l (2), " + ", ".join(f"pkg_{c} (1)" for c in "kjihgfedc") + " …;"
     assert shown in gap, gap
-    assert "pkg_j" not in gap and "pkg_k" not in gap, gap
-    assert list(res.missing_target_packages) == ["pkg_l", *names[:11]], res.missing_target_packages
+    assert "pkg_b" not in gap and "pkg_a" not in gap, gap
+    assert list(res.missing_target_packages) == ["pkg_l", *names], res.missing_target_packages
     assert res.missing_target_packages["pkg_l"] == 2 and len(res.missing_target_packages) == 12
+
 
 def test_a_missing_submodule_of_an_imported_package_is_not_a_missing_package():
     """#372：`No module named 'pytest.vh_missing_sub'` 表示 pytest 已經 import 成功、只缺子模組，不是映像檔缺套件：
