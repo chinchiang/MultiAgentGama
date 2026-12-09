@@ -75,3 +75,26 @@ def test_a_test_module_of_the_target_is_not_named_as_a_missing_package(clean_liv
     assert len(gap) == 1, summary.inconclusive_reasons
     assert "test_lifecycle_and_review" not in gap[0], gap[0]
     assert json.loads(_summary_json(summary, "live")).get("missing_target_packages") == {"vh372_missing_pkg": 1}
+
+
+def test_a_package_directory_of_the_target_is_not_named_as_a_missing_package(clean_live_run, tmp_path):
+    """#372：目標的 tests/vh372_pkgdir/ 只是套件目錄（有 `__init__.py`、沒有同名的 `.py` 檔），tests/ 本身也是套件，
+    所以生成的測試直接 import vh372_pkgdir 會失敗。它是目標自己的模組，缺口只列另一個測試缺的 vh372_missing_pkg (1)：
+    排除它的只有 target_module_names 收的套件目錄名稱。
+    #372: the target's tests/vh372_pkgdir/ is only a package directory (an `__init__.py`, no `.py` file of that name),
+    and tests/ is a package too, so a generated test importing vh372_pkgdir directly fails. It is a module of the
+    target, and the gap lists only vh372_missing_pkg (1), which the other test lacks: only the package directory names
+    target_module_names collects exclude it."""
+    missing = "import vh372_missing_pkg\nfrom calc import add\n\n\ndef test_first():\n    assert add(1, 1) == 2\n"
+    own = "import vh372_pkgdir\n\n\ndef test_second():\n    assert vh372_pkgdir.X == 1\n"
+    summary = clean_live_run({"more.py": 'def sub(a, b):\n    """Return a minus b."""\n    return a - b\n',
+                              "tests/__init__.py": "", "tests/vh372_pkgdir/__init__.py": "X = 1\n"},
+                             responder=_two_whitebox_tests_responder(missing, own))
+    # 前提：兩個測試都因為 import 失敗而沒跑成 ／ premise: both tests did not run because an import failed
+    assert summary.whitebox_tests_not_run == 2, summary.inconclusive_reasons
+    report = (tmp_path / "r.md").read_text(encoding="utf-8")
+    assert "No module named 'vh372_pkgdir'" in report and "No module named 'vh372_missing_pkg'" in report
+    gap = [g for g in summary.inconclusive_reasons if "vh372_missing_pkg (1)" in g]
+    assert len(gap) == 1, summary.inconclusive_reasons
+    assert "vh372_pkgdir" not in gap[0], gap[0]
+    assert summary.missing_target_packages == {"vh372_missing_pkg": 1}

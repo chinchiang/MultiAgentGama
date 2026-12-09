@@ -287,10 +287,10 @@ def test_order_dependent_import_gaps_name_the_tests_the_adding_test_and_the_entr
     assert "3 Python test module(s)" in gaps[GapCode.IMPORT_ORDER_UNCHECKED], gaps[GapCode.IMPORT_ORDER_UNCHECKED]
 
 
-def _missing_module(tid, module):
-    # 真實 pytest 的寫法（本機與 docker 沙盒相同） ／ the shape real pytest gives (the same in the local and the docker
-    # sandbox)
-    return TestExecutionResult(test_id=tid, test_type="whitebox_unit", status=TestStatus.ERROR,
+def _missing_module(tid, module, test_type="whitebox_unit"):
+    # 真實 pytest 的寫法（本機與 docker 沙盒相同，白箱與黑箱也相同） ／ the shape real pytest gives (the same in the local
+    # and the docker sandbox, and for white-box and black-box tests)
+    return TestExecutionResult(test_id=tid, test_type=test_type, status=TestStatus.ERROR,
                                failure_reason="測試無法正常執行 ／ Test could not run correctly: "
                                               f"ModuleNotFoundError: No module named '{module}'")
 
@@ -310,6 +310,37 @@ def test_tests_stopped_by_missing_packages_name_the_packages_and_the_image():
     assert "docker_image" in gaps["missing_target_packages"]
     assert "tests_not_run" in gaps
 
+
+def test_black_box_tests_stopped_by_a_missing_package_count_too():
+    """#372：白箱與黑箱的結果都算：兩個黑箱測試缺 feedparser、一個白箱測試缺 fastapi，缺口是 feedparser (2), fastapi (1)。
+    #372: white-box and black-box results both count: two black-box tests lacking feedparser and one white-box test
+    lacking fastapi give feedparser (2), fastapi (1)."""
+    bb = [_missing_module(f"BB-T-0{i}", "feedparser", "blackbox_security") for i in (1, 2)]
+    wb = [_missing_module("WB-T-01", "fastapi")]
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test("WB-T-01")], wb_results=wb,
+                         bb_tests=[_test(r.test_id, source_ref="THREAT-01") for r in bb], bb_results=bb))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (2), fastapi (1)" in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert res.missing_target_packages == {"feedparser": 2, "fastapi": 1}
+
+
+def test_the_gap_lists_ten_missing_packages_then_an_ellipsis_and_the_counts_keep_them_all():
+    """#372：缺口最多列 10 個，多的在前，同數時照結果出現的順序，之後接「…」；GateResult（summary JSON 的來源）保留全部。
+    12 個缺的套件：pkg_l 擋下 2 個測試、排第一，pkg_a 到 pkg_i 各 1 個接在後面，pkg_j 與 pkg_k 不列出。
+    #372: the gap lists at most 10, most first, ties in the order the results show them, then "…"; GateResult (the
+    summary JSON's source) keeps them all. Twelve missing packages: pkg_l stopped 2 tests and comes first, pkg_a to
+    pkg_i with 1 each follow, pkg_j and pkg_k are not listed."""
+    names = [f"pkg_{c}" for c in "abcdefghijkl"]
+    results = [_missing_module(f"WB-T-{i:02d}", name) for i, name in enumerate(names)]
+    results.append(_missing_module("WB-T-99", "pkg_l"))
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results))
+    gap = next(g.message for g in res.gaps if g.code.value == "missing_target_packages")
+    shown = "pkg_l (2), " + ", ".join(f"pkg_{c} (1)" for c in "abcdefghi") + " …;"
+    assert shown in gap, gap
+    assert "pkg_j" not in gap and "pkg_k" not in gap, gap
+    assert list(res.missing_target_packages) == ["pkg_l", *names[:11]], res.missing_target_packages
+    assert res.missing_target_packages["pkg_l"] == 2 and len(res.missing_target_packages) == 12
 
 def test_a_missing_submodule_of_an_imported_package_is_not_a_missing_package():
     """#372：`No module named 'pytest.vh_missing_sub'` 表示 pytest 已經 import 成功、只缺子模組，不是映像檔缺套件：
