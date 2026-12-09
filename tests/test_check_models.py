@@ -66,3 +66,34 @@ def test_check_models_prints_each_model_and_exits_5_when_one_fails(fake_live, mo
     assert "AuthenticationError" in glm[0] and "<REDACTED:openai-key>" in glm[0], glm[0]
     assert _LEAKED_KEY not in out and "second line of the response body" not in out, out
     assert "OK" in claude[0] and "stop" in claude[0], claude[0]
+
+
+def test_a_check_sends_the_params_the_run_sends_for_the_same_agent(scripted, tmp_path):
+    """#370：檢查送出的 ModelRequest.params 要和正式執行對同一個代理、同一個別名送出的一樣（含 extra_params），
+    手寫的檢查腳本就是在這裡和真正的呼叫走樣的。同一個別名被幾個參數不同的代理用到時，每組參數各檢查一次，所以斷言
+    正式執行的參數在該別名的檢查請求之中。
+    #370: the ModelRequest.params a check sends equal those the run sends for the same agent and alias (extra_params
+    included), which is where a hand-written check script drifted from the real call. An alias several agents use
+    with different params is checked once per distinct params, so the run's params must be among that alias's check
+    requests."""
+    from vibeharness.core.llm_gateway import LLMGateway
+    from vibeharness.core.model_check import check_models
+    from vibeharness.core.settings import Overrides, load_settings
+
+    cfg = load_config()
+    cfg["models"]["deepseek"]["extra_params"] = {"reasoning_effort": "low"}
+    settings = load_settings(write_config(tmp_path, cfg), origin="explicit", overrides=Overrides(execution_mode="live"))
+    agent = "whitebox_test_generator"
+    assert settings.gateway.alias_for(agent) == "deepseek"
+
+    run_transport = scripted({"*": "OK"})
+    LLMGateway(settings=settings, transport=run_transport).generate(agent, "system", "user", json_output=False)
+    run_params = run_transport.requests[0].params
+
+    check_transport = scripted({"*": "OK"})
+    check_models(LLMGateway(settings=settings, transport=check_transport))
+    check_params = [r.params for r in check_transport.requests if r.model_alias == "deepseek"]
+
+    # 前提：正式執行確實帶著 extra_params ／ premise: the run does carry extra_params
+    assert run_params.get("reasoning_effort") == "low", run_params
+    assert run_params in check_params, (run_params, check_params)

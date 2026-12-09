@@ -375,11 +375,8 @@ class LLMGateway:
         model, a new dict on every call); when omitted it is a generic status dict. The gateway puts it in a ModelAnswer
         with mode "simulated" and books the call as simulated.
         """
-        agent_meta = self.agents_config.get(agent_id) or {}
         model_alias = self.settings.alias_for(agent_id)
-        # null 與省略相同（預設值）：None 絕不會送進 litellm 或快取鍵 ／ null means omitted (the default): None never reaches litellm or the cache key
-        raw_temperature = agent_meta.get("temperature")
-        temperature = DEFAULT_TEMPERATURE if raw_temperature is None else raw_temperature
+        temperature = self.temperature_for(agent_id)
         model_info = self.models_config.get(model_alias) or {}
         model_name = model_info.get("model") or f"(no model configured for alias '{model_alias}')"
         # 重新詢問一律從主要模型開始：model_name 之後會改成實際回答的模型（可能是 fallback），
@@ -580,6 +577,41 @@ class LLMGateway:
             # 縱深防禦：generate 在 --cache-only 下不會走到這裡；萬一走到，也絕不發出網路呼叫
             # Defense in depth: generate never gets here under --cache-only; if it ever did, no network call is made
             raise LLMGatewayError(bi("--cache-only 模式下不允許網路呼叫", "network calls are not allowed in --cache-only mode"))
+        kwargs = self.request_params(model_info, model_name, temperature)
+
+        candidates = [model_name] + ([model_info["fallback_model"]] if model_info.get("fallback_model") else [])
+        last_error: Optional[Exception] = None
+        for candidate in candidates:
+            try:
+                reply = self.transport.complete(ModelRequest(
+                    agent_id=agent_id, model_alias=model_alias, model=candidate, messages=messages, params=dict(kwargs),
+                    kind=kind))
+                return (reply.text, candidate, reply.finish_reason,
+                        reply.prompt_tokens, reply.completion_tokens, reply.reasoning_tokens)
+            except Exception as e:
+                last_error = e
+                logger.warning(bi(f"模型 {candidate} 失敗：{self._safe_reason(str(e))}",
+                                  f"Model {candidate} failed: {self._safe_reason(str(e))}"))
+        if last_error is None:
+            # 實務上不會執行到：candidates 絕不會是空的，但絕不拋出 Optional
+            # Unreachable in practice: candidates is never empty, but never raise an Optional
+            raise LLMGatewayError(bi(f"模型 {model_name}：沒有任何候選模型可以嘗試",
+                                     f"Model {model_name}: no candidate model could be attempted"))
+        raise last_error
+
+    def temperature_for(self, agent_id: str) -> float:
+        """代理的 temperature；null 與省略相同（預設值），None 絕不會送進 litellm 或快取鍵。
+        The agent's temperature; null means omitted (the default), so None never reaches litellm or the cache key."""
+        raw = (self.agents_config.get(agent_id) or {}).get("temperature")
+        return DEFAULT_TEMPERATURE if raw is None else raw
+
+    def request_params(self, model_info: Dict[str, Any], model_name: str, temperature: float) -> Dict[str, Any]:
+        """一次模型嘗試的 litellm 參數（`ModelRequest.params`），正式執行與 `--check-models`（#370）共用同一份：
+        temperature、drop_params、逾時、重試、max_tokens、憑證與端點、過濾後的 extra_params。模型沒有設定憑證時拋出
+        LLMGatewayError。
+        The litellm keyword arguments of one model attempt (`ModelRequest.params`), the one copy the run and
+        `--check-models` (#370) share: temperature, drop_params, timeout, retries, max_tokens, credentials and
+        endpoint, the filtered extra_params. Raises LLMGatewayError when the model has no credentials configured."""
         env_var = model_info.get("api_key_env")
         aws_profile = model_info.get("aws_profile_name")
         if not env_var and not aws_profile:
@@ -620,26 +652,7 @@ class LLMGateway:
         # Reserved parameters (endpoint, credentials, timeout, retries, request content) are rejected at
         # start-up; they are filtered again here as defense in depth
         kwargs.update({k: v for k, v in (model_info.get("extra_params") or {}).items() if not is_reserved_extra_param(k)})
-
-        candidates = [model_name] + ([model_info["fallback_model"]] if model_info.get("fallback_model") else [])
-        last_error: Optional[Exception] = None
-        for candidate in candidates:
-            try:
-                reply = self.transport.complete(ModelRequest(
-                    agent_id=agent_id, model_alias=model_alias, model=candidate, messages=messages, params=dict(kwargs),
-                    kind=kind))
-                return (reply.text, candidate, reply.finish_reason,
-                        reply.prompt_tokens, reply.completion_tokens, reply.reasoning_tokens)
-            except Exception as e:
-                last_error = e
-                logger.warning(bi(f"模型 {candidate} 失敗：{self._safe_reason(str(e))}",
-                                  f"Model {candidate} failed: {self._safe_reason(str(e))}"))
-        if last_error is None:
-            # 實務上不會執行到：candidates 絕不會是空的，但絕不拋出 Optional
-            # Unreachable in practice: candidates is never empty, but never raise an Optional
-            raise LLMGatewayError(bi(f"模型 {model_name}：沒有任何候選模型可以嘗試",
-                                     f"Model {model_name}: no candidate model could be attempted"))
-        raise last_error
+        return kwargs
 
     def _max_output_tokens(self, model_info: Dict[str, Any]) -> int:
         """逐模型的 `max_output_tokens` 會覆寫全域設定：推理模型（GLM、DeepSeek、
