@@ -3,17 +3,22 @@
 The baseline of the `clean_live_run` fixture itself: the clean small target is READY_TO_SHIP in live mode with the
 fake litellm, with no evidence gap. Tests built on the fixture (such as #195's `--baseline` test) assert the Verdict
 itself with it, which mock mode, always carrying the `simulated` gap, cannot (#200)."""
+import json
+
 import yaml
+
+from vibeharness.cli import _summary_json
 
 
 def test_the_clean_target_is_ready_to_ship_with_no_evidence_gap(clean_live_run):
     """乾淨目標跑完是 READY_TO_SHIP、沒有缺口、沒有阻擋的命中；之後若有新缺口在乾淨目標上成立，這裡先紅，而不是讓建在
     夾具上的測試悄悄失去意義（#200）。它用的設定至少有兩個不同的審查與驗證模型、突變測試關閉，這些缺口不成立是夾具
-    保證的，不是剛好。
+    保證的，不是剛好。沒有測試因為缺套件而沒跑成，summary JSON 的 missing_target_packages 是 {}，不是沒有這個鍵（#372）。
     The clean target ends READY_TO_SHIP with no gap and no blocking hit; a future gap that fires on the clean target
     turns this red first, instead of quietly weakening every test built on the fixture (#200). The config it ran with
     has at least two distinct reviewer and verifier models and mutation testing off, so those gaps are false by the
-    fixture, not by chance."""
+    fixture, not by chance. No test was stopped by a missing package, so the summary JSON's missing_target_packages is
+    {}, not an absent key (#372)."""
     summary = clean_live_run()
     with open(clean_live_run.config_path, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
@@ -25,6 +30,7 @@ def test_the_clean_target_is_ready_to_ship_with_no_evidence_gap(clean_live_run):
     assert summary.overall_status == "READY_TO_SHIP"
     assert summary.blocking_rule_hits == 0 and summary.whitebox_tests_failed == 0
     assert summary.blackbox_security_breaches == 0
+    assert json.loads(_summary_json(summary, "live"))["missing_target_packages"] == {}
 
 
 def test_a_config_edit_reaches_the_run(clean_live_run):
