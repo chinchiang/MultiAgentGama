@@ -202,7 +202,9 @@ def test_check_models_outside_live_mode_is_a_usage_error(fake_live, monkeypatch,
     live, and sends no request."""
     code, out, calls = _check_in_mode(fake_live, monkeypatch, tmp_path, capsys, ["-m", mode])
     assert code == 5, out
-    assert "--check-models" in out and "live" in out, out
+    # 要求我們自己的訊息：沒有這個旗標時 argparse 的 usage 也會印出 --check-models 與 live ／ require our own message:
+    # without the flag, argparse's usage prints --check-models and live too
+    assert "unrecognized arguments" not in out and "--check-models runs in live mode only" in out, out
     assert calls == [], [c["model"] for c in calls]
 
 
@@ -214,7 +216,7 @@ def test_check_models_follows_the_config_mode_when_no_mode_flag_is_given(fake_li
     assert load_config()["global"]["execution_mode"] == "hybrid"  # 前提 ／ premise
     code, out, calls = _check_in_mode(fake_live, monkeypatch, tmp_path, capsys, [])
     assert code == 5 and calls == [], out
-    assert "--check-models" in out and "live" in out, out
+    assert "unrecognized arguments" not in out and "--check-models runs in live mode only" in out, out
     code, out, calls = _check_in_mode(fake_live, monkeypatch, tmp_path, capsys, [], config_mode="live")
     assert code == 0 and calls, out
 
@@ -323,7 +325,9 @@ def test_check_models_with_cache_only_is_a_usage_error(fake_live, monkeypatch, t
                                          "--cache-only", "--cache-dir", str(tmp_path / "cache"))
     assert code == 5, out
     assert calls == [], [c["model"] for c in calls]
-    assert "--check-models" in out and "--cache-only" in out, out
+    # 要求我們自己的訊息：沒有這個旗標時 argparse 的 usage 也會列出這兩個旗標 ／ require our own message: without
+    # the flag, argparse's usage lists both flags too
+    assert "unrecognized arguments" not in out and "--check-models cannot be combined with --cache-only" in out, out
 
 
 def test_check_models_with_estimate_is_a_usage_error(fake_live, monkeypatch, tmp_path, capsys):
@@ -334,4 +338,5 @@ def test_check_models_with_estimate_is_a_usage_error(fake_live, monkeypatch, tmp
     code, out, calls = _check_with_flags(fake_live, monkeypatch, tmp_path, capsys, "--estimate")
     assert code == 5, out
     assert calls == [], [c["model"] for c in calls]
-    assert "--check-models" in out and "--estimate" in out, out
+    # 要求我們自己的訊息（同上） ／ require our own message (as above)
+    assert "unrecognized arguments" not in out and "--check-models cannot be combined with --estimate" in out, out
