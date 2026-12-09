@@ -443,6 +443,13 @@ def _build_parser(inspection: bool = False) -> argparse.ArgumentParser:
              "is configured); with --format json the estimate is written to --output. Exit 0"
     )
     parser.add_argument(
+        "--check-models",
+        action="store_true",
+        help="正式執行前，對每個代理用到的模型送一次短請求，逐一印出結果；不跑任何階段、不寫報告。全部正常 exit 0，"
+             "任一失敗 exit 5 ／ Before a live run, send one short request per model an agent uses and print each "
+             "result; runs no phase and writes no report. Exit 0 when every check is OK, 5 when any fails"
+    )
+    parser.add_argument(
         "--cache-dir",
         metavar="DIR",
         default=None,
@@ -609,6 +616,13 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         _crash_exit("harness 無法啟動", "harness failed to start", e)
     for warning in settings.warnings:
         print(f"{bi('警告', 'Warning')}: {warning}", file=sys.stderr)
+
+    if args.check_models:
+        from vibeharness.core.llm_gateway import LLMGateway
+        from vibeharness.core.model_check import check_lines, check_models
+        checks = check_models(LLMGateway(settings=settings))
+        print("\n".join(check_lines(checks)))
+        sys.exit(0 if all(c.ok for c in checks) else USAGE_ERROR_EXIT_CODE)
 
     target_path = os.path.abspath(args.target)
     if not os.path.exists(target_path):

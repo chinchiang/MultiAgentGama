@@ -220,6 +220,7 @@ MultiAgentGama/
 │   │   ├── codecheck.py             # 生成測試的靜態檢查與圍欄剝除（prepare_test_code；每個測試都要有斷言；拒絕安裝套件）
 │   │   ├── codecontext.py           # 提供給模型的原始碼與 import 指引（經不受信任程式碼通道）
 │   │   ├── estimate.py              # --estimate：加總各代理的呼叫計畫，不呼叫模型即估算呼叫數、token 與花費
+│   │   ├── model_check.py           # --check-models：正式執行前對每個代理用到的模型送一次短請求，逐一回報能不能用
 │   │   ├── gate.py                  # 品質閘門：證據缺口、判定與建議（純函式）
 │   │   ├── i18n.py                  # 「中文 ／ English」雙語輸出的工具（bi／en_only）
 │   │   ├── identity.py              # 身分識別：模型文字正規化、位置規則、嚴重度順序，--baseline 鍵與 SARIF 指紋並排（雜湊必須不變）
@@ -302,6 +303,7 @@ MultiAgentGama/
 │   ├── test_call_kinds.py              # 每筆呼叫紀錄、送出的請求與報告都帶著呼叫的種類（含修復與當掉的呼叫）
 │   ├── test_call_plans.py              # 每個代理的呼叫計畫（plan）等於它實際發出的呼叫
 │   ├── test_check_all.py               # check_all.py：摘要留下 TOTAL 覆蓋率、計數與 red-on-base 每一行，失敗、逾時與 --skip 都寫明，逾時的命令會被停掉
+│   ├── test_check_models.py            # --check-models：每個模型一行、失敗時 exit 5、錯誤的第一行與金鑰遮罩
 │   ├── test_check_new_tests_red_on_base.py # 新測試在基準上要紅：挑哪些測試（含類別、子目錄）、紅綠、skip（含整個檔案）與 xfail、參數化、收集不到與語法、編碼錯誤、rootdir 與 -x、結束碼與清除、收集錯誤不擋其他檔案並點名、逾時列成 hang 並停掉行程樹
 │   ├── test_check_reversions.py        # 改回一項就列出變紅的測試、沒有紅燈時結束碼 1、收集錯誤算紅、工作目錄不乾淨、原文不唯一、夾帶 pytest 選項、讀不懂輸出或原始檔案上測試沒全過就拒絕、印出失敗行與被略過的測試（含整個模組）、pytest 跑不起來也寫回
 │   ├── test_check_venv_lock.py         # check_venv_lock.py：讀 lock 的 marker 與 extras、版本依 PEP 440 比較、有差異時 exit 1 並印出同步指令

@@ -220,6 +220,7 @@ MultiAgentGama/
 │   │   ├── codecheck.py             # Static checks and fence stripping on generated tests (prepare_test_code; every test asserts; refuses package installs)
 │   │   ├── codecontext.py           # Source code and import guidance handed to the models (through the untrusted-code channel)
 │   │   ├── estimate.py              # --estimate: adds up the agents' call plans into calls, tokens and cost without calling a model
+│   │   ├── model_check.py           # --check-models: one short request per model an agent uses before a live run, reported one by one
 │   │   ├── gate.py                  # Quality gate: evidence gaps, verdict and recommendations (pure)
 │   │   ├── i18n.py                  # bilingual "中文 ／ English" output helpers (bi / en_only)
 │   │   ├── identity.py              # Identity: text normalization, the location rule, severity order, --baseline keys next to SARIF fingerprints (hashes must not change)
@@ -302,6 +303,7 @@ MultiAgentGama/
 │   ├── test_call_kinds.py              # Every call record, request sent and report carries its call's kind (heals and crashed calls included)
 │   ├── test_call_plans.py              # Each agent's call plan (plan) equals the calls it actually makes
 │   ├── test_check_all.py               # check_all.py: the summary keeps the TOTAL coverage, the counts and every red-on-base line, names failures, timeouts and --skip; a timed-out command is stopped
+│   ├── test_check_models.py            # --check-models: one line per model, exit 5 on a failure, the error's first line with the key redacted
 │   ├── test_check_new_tests_red_on_base.py # New tests red on the base: which tests (classes, subdirectories), red / green / skipped (whole files too) / xfail, parametrized, uncollected tests, syntax and encoding errors, rootdir and -x, exit codes, cleanup, a collection error blocking no other file and named, a timeout listed as hang with the process tree stopped
 │   ├── test_check_reversions.py        # A reversion lists the tests it turns red, exit 1 when none, collection errors count, a dirty tree, a non-unique old text, a pytest option, unreadable output or tests not passing on the unmodified file are refused, failure lines and skipped tests (whole modules too) shown, written back when pytest cannot run
 │   ├── test_check_venv_lock.py         # check_venv_lock.py: reads the lock's markers and extras, compares versions per PEP 440, exits 1 with the sync command on a difference
