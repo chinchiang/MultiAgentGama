@@ -258,3 +258,24 @@ def test_a_model_whose_key_env_var_is_empty_is_a_failed_check(fake_live, monkeyp
     glm = [line for line in out.splitlines() if line.startswith("glm ")]
     assert glm and all("FAILED" in line and "API key env var ZAI_API_KEY is not set" in line for line in glm), out
     assert not any(c["model"].startswith("zai/") for c in fake.calls), [c["model"] for c in fake.calls]
+
+
+def test_an_alias_that_cannot_be_called_gets_one_line_naming_its_agents_and_the_exception(fake_live, monkeypatch,
+                                                                                         tmp_path, capsys):
+    """#370：同一個別名不能呼叫時（這裡是 glm 的金鑰是空的），它的幾個代理只印一行，列出全部代理，並和其他失敗一樣寫出
+    例外類別（正式執行在 live 模式下會拋 LLMGatewayError），而不是每個代理各印一行一樣的話。
+    #370: when an alias cannot be called (here glm's key is empty), its agents get one line listing them all, with
+    the exception class like any other failure (a live run raises LLMGatewayError), not one identical line per
+    agent."""
+    fake_live(lambda system, user: "unused")  # 假的 API 金鑰 ／ fake API keys
+    monkeypatch.setenv("ZAI_API_KEY", "")
+    monkeypatch.setattr("vibeharness.core.transport.litellm", _RepliesByModel({}))
+    code = _run_cli(monkeypatch, "--check-models", "-m", "live", "-c", write_config(tmp_path, load_config()),
+                    "-t", str(tmp_path))
+    captured = capsys.readouterr()
+    out = captured.out + captured.err
+    assert code == 5, out
+    glm = [line for line in out.splitlines() if line.startswith("glm ")]
+    assert len(glm) == 1, glm
+    assert "whitebox_reviewer_glm" in glm[0] and "whitebox_verifier_glm" in glm[0], glm[0]
+    assert "FAILED" in glm[0] and "LLMGatewayError" in glm[0], glm[0]

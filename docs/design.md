@@ -210,7 +210,7 @@ flowchart TD
 - `LLMGatewayError` 往上拋。live 模式的失敗要大聲，CLI 以 exit 4 結束。往上拋之前（以及 Ctrl-C 時），該階段仍在排隊的呼叫會被取消、絕不送出：失敗的工作執行緒在自己的執行緒裡就設下中止旗標（`_run_ordered`，`:447-496`），不會再接手排隊中的下一個呼叫，即使主執行緒還在等前面較慢的呼叫。已經在進行中的呼叫會跑完。
 - 其他例外由 `fan_out` 記一行 log（用代理自己的 logger 與它給的雙語標籤，`_book`，`:433-444`），經 `gateway.record_failure` 記成一筆 `invalid` 呼叫，種類是該 `Call` 宣告的 `kind`（`vibeharness/core/llm_gateway.py:670-680`），該呼叫的結果換成代理給的 fallback，其餘呼叫不受影響。六個代理（含強化建議分類）都一樣，所以缺席的那批會成為 evidence gap #3，不會被當成「沒有發現」（測試生成崩潰時，該發現另外留在回傳的 `GeneratedTests.findings_without_model_tests`，即 gap #4）。
 - 空結果會在後續階段變成 evidence gap（沒有測試、威脅未測），不會變成「通過」。
-- **崩潰時的部分報告**：這個 `try` 裡（Phase 1 到寫出報告）的任何例外或 Ctrl-C 都會先由 `_write_partial_report`（`vibeharness/core/harness.py:892-937`）把已完成階段的結果寫到 `<output>.partial.json`（`partial: true`、`schema_version`、`phase_reached`、錯誤型別與經 `_safe_reason` 遮蔽的訊息、與摘要相同穩定順序的完整 `agent_calls`（`sorted_call_log`，`vibeharness/core/harness.py:69-79`），以及 `progress` 裡每個階段結束時放進去的靜態命中、發現、驗證結果、白箱測試與結果、威脅、黑箱測試與結果），再 `raise`（`:402-404`）；已付費的模型結果不歸零。CLI 對 Ctrl-C 以 `INTERRUPTED_EXIT_CODE` 130 結束並說明只有 partial 報告（`vibeharness/cli.py:728-732`），其他崩潰經 `_crash_exit`（`vibeharness/cli.py:154-160`）印 traceback 後 exit 5。partial 報告不能當 `--baseline`。
+- **崩潰時的部分報告**：這個 `try` 裡（Phase 1 到寫出報告）的任何例外或 Ctrl-C 都會先由 `_write_partial_report`（`vibeharness/core/harness.py:892-937`）把已完成階段的結果寫到 `<output>.partial.json`（`partial: true`、`schema_version`、`phase_reached`、錯誤型別與經 `safe_reason` 遮蔽的訊息、與摘要相同穩定順序的完整 `agent_calls`（`sorted_call_log`，`vibeharness/core/harness.py:69-79`），以及 `progress` 裡每個階段結束時放進去的靜態命中、發現、驗證結果、白箱測試與結果、威脅、黑箱測試與結果），再 `raise`（`:402-404`）；已付費的模型結果不歸零。CLI 對 Ctrl-C 以 `INTERRUPTED_EXIT_CODE` 130 結束並說明只有 partial 報告（`vibeharness/cli.py:728-732`），其他崩潰經 `_crash_exit`（`vibeharness/cli.py:154-160`）印 traceback 後 exit 5。partial 報告不能當 `--baseline`。
 
 ---
 
@@ -313,7 +313,7 @@ flowchart TD
 - **只允許 https**：`_validate_endpoints`（`vibeharness/core/settings.py:976-1000`）在載入時檢查每個 `api_base`，`http://` 只放行 `localhost`、`127.0.0.1`、`::1`。目標程式碼會送到這些端點，所以不能讓設定錯誤把程式碼明文送到任意主機。
 - **`prompt_sha256`**：`sha256(system + "\x00" + user)`（`vibeharness/core/llm_gateway.py:459`），四種 mode 的每一筆紀錄都有（只有 `record_failure` 記的崩潰紀錄沒有）；它一律是原始提示的雜湊，所以重問的呼叫裡 `retried` 與最後那筆紀錄是同一個值，即使重問實際送出的是加上 `_RETRY_SUFFIX` 的提示。稽核時可以把判定對回確切的輸入，而報告不必保存程式碼。
 - **`unconfigured` 別名**（`UNCONFIGURED_ALIAS`，`vibeharness/core/settings.py:101`；由 `GatewaySettings.alias_for` 解析，`vibeharness/core/settings.py:743-749`，閘道、審查者、辯論者與 `--estimate` 都用它）：agent 沒有 `model_alias`（或為 `null`／`unconfigured`）時，沒有模型也沒有金鑰。hybrid 走模擬、live 失敗。舊版會默默改走 `gpt-4o`，這是刻意移除的行為。`model_alias` 指向 `models` 區段沒有的別名（打錯字）時啟動即 `ConfigError`（`_validate_models_and_agents`，`vibeharness/core/settings.py:1046-1053`），不再悄悄解析成 `unconfigured`：過去 hybrid 會改走模擬，live 則在付費呼叫之後才中途失敗。
-- **供應商錯誤訊息先遮蔽**：`_safe_reason`（`vibeharness/core/llm_gateway.py:301-306`）對每筆 `reason`、`LLMGatewayError` 訊息與 litellm 的失敗 log 先 `redact_secrets` 再去控制字元，因為 HTTP 用戶端的例外可能回顯帶金鑰的 URL 或標頭。
+- **供應商錯誤訊息先遮蔽**：`safe_reason`（`vibeharness/core/llm_gateway.py:301-306`）對每筆 `reason`、`LLMGatewayError` 訊息與 litellm 的失敗 log 先 `redact_secrets` 再去控制字元，因為 HTTP 用戶端的例外可能回顯帶金鑰的 URL 或標頭。
 - **數值設定在啟動時驗證**：`load_settings`（`vibeharness/core/settings.py:849-926`）見第 13.1 節；寫錯不再等到呼叫時由 litellm 失敗、hybrid 再悄悄退回模擬。
 
 ### 5.7 模擬輸出（`vibeharness/core/llm_gateway.py:553-562`）
@@ -746,7 +746,7 @@ VibeHarness 本身是一個 LLM 應用：目標程式碼是每個 prompt 的不�
 | `sanitize_prompt_field` | 1210-1220 | 單行提示詞欄位的不可信文字清理：`prepare_untrusted_code`、去 ANSI 與控制字元、中和 `_CHANNEL_TAG_RE` 通道標籤，並把換行折成空白 | `threat_modeler.py`（描述、進入點與路由標頭）、`test_generator.py`、`codecontext.py`（匯入說明、匯出名稱與清單標頭） |
 | `markdown_safe` | 1227-1232 | 在 `clean_model_text` 上再把 `![` 改成 `!\[`（停用圖片，防圖片 URL 外洩）、`<tag` 改成 `&lt;`（停用原始 HTML） | Markdown 的自由文字欄位（經 `_inline`，第 11.4 節） |
 
-console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:10`）。供應商回傳的錯誤文字進 `call_log`、報告或 stderr 前先經 `LLMGateway._safe_reason`（`vibeharness/core/llm_gateway.py:301-306`）：`redact_secrets` 加 `clean_model_text`，HTTP 用戶端回顯的帶金鑰 URL 不會進報告。執行測試的輸出在任何截斷之前就先遮蔽：`parse_junit`（`vibeharness/runners/attribution.py:133`）讀進每個 JUnit 案例時，對失敗訊息、details、stdout 與 stderr 跑 `redact_secrets`，截成 300 字元的失敗原因摘要因此只看到遮蔽過的文字；`_result`（`vibeharness/runners/attribution.py:627`）再對每個輸出欄位（失敗訊息、traceback、stdout、stderr 與重現腳本）跑一次，之後才把 stdout 與 stderr 截成 500 字元、traceback 截成 2,000 字元。所以報告、SARIF 與強化建議分類的提示都只讀到遮蔽過的文字。
+console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:10`）。供應商回傳的錯誤文字進 `call_log`、報告或 stderr 前先經 `LLMGateway.safe_reason`（`vibeharness/core/llm_gateway.py:301-306`）：`redact_secrets` 加 `clean_model_text`，HTTP 用戶端回顯的帶金鑰 URL 不會進報告。執行測試的輸出在任何截斷之前就先遮蔽：`parse_junit`（`vibeharness/runners/attribution.py:133`）讀進每個 JUnit 案例時，對失敗訊息、details、stdout 與 stderr 跑 `redact_secrets`，截成 300 字元的失敗原因摘要因此只看到遮蔽過的文字；`_result`（`vibeharness/runners/attribution.py:627`）再對每個輸出欄位（失敗訊息、traceback、stdout、stderr 與重現腳本）跑一次，之後才把 stdout 與 stderr 截成 500 字元、traceback 截成 2,000 字元。所以報告、SARIF 與強化建議分類的提示都只讀到遮蔽過的文字。
 
 **資料外送**：目標原始碼會送到 `agents` 區段指到的每一家供應商（送出前已去隱形字元、遮蔽憑證），資安突破的失敗訊息會送到強化建議分類者的供應商（建立結果時已遮蔽）。`api_base` 只允許 https。每次呼叫記 `prompt_sha256`。這些控制減少但不能消除注入成功的可能，所以閘門從不只憑模型的「沒有發現」就放行。
 
@@ -819,7 +819,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:10`�
 ### 14.4 `--check-models`：正式執行前對每個模型送一次短請求（`vibeharness/core/model_check.py`）
 
 - `check_models` 用 `LLMGateway.request_params` 與 `LLMGateway.temperature_for` 組出每個代理的參數，和正式執行的 `_complete`、`generate` 用的是同一份程式，所以檢查不會和真正的呼叫走樣（#370）。同一個別名、參數相同的代理算一組；每組透過閘道的 `ModelTransport` 對主要模型與它的 `fallback_model` 各送一次請求，提示詞是固定的兩則訊息。
-- 拋出例外（例外類別與第一行，經 `_safe_reason`）、空白回答，或 `finish_reason` 是 `"length"` 時，這次檢查算失敗；模型沒有設定憑證也算失敗，不會當掉。`check_lines` 每次檢查印一行。
+- 拋出例外（例外類別與第一行，經 `safe_reason`）、空白回答，或 `finish_reason` 是 `"length"` 時，這次檢查算失敗；模型沒有設定憑證也算失敗，不會當掉。`check_lines` 每次檢查印一行。
 - CLI 在設定載入後、檢查目標之前就執行它：不跑任何階段、不用沙盒、不寫報告、不用回應快取，也不計入 `--max-model-calls`（請求不經過 `generate`）。實際生效的模式必須是 live（`-m`，否則 `execution_mode`），否則以 exit 5 結束、不送任何請求。全部正常 exit 0，任一失敗 exit 5。
 - Action 把它列在 `NON_AUDIT_FLAGS`：`extra-args` 帶 `--check-models` 時，在執行 CLI 之前就以 exit 5 拒絕，錯誤訊息點名它（第 15.2 節）。
 
@@ -1100,7 +1100,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - `vibeharness/core/gate.py`：`GapCode` 30、`EvidenceGap` 82、`GateLimits` 90、`ReviewEvidence` 100、`ScopeDisclosure` 117、`ExecutionEvidence` 137、`GateEvidence` 159、`GateResult` 172、`evaluate` 185、判定 148-155、`_evidence_gaps` 220、`_recommendations` 541
 - `vibeharness/core/tally.py`：`_BLOCKING_SEVERITIES` 19、`Split` 23、`EvidenceTally` 33、`_BaselineSplit` 50、`_unsplit` 61、`_partition` 66、`_split_blocking` 91、`tally_evidence` 143、未測試的威脅 171、baseline 比對 161-162
 - `vibeharness/core/verdict.py`：`Verdict` 9、`exit_code` 26、`from_exit_code` 30、`parse` 36
-- `vibeharness/core/llm_gateway.py`：`ResponseCache` 47、`key` 60、`lookup` 85、`store` 99、`_write` 117、`ModelAnswer` 140、`NO_ANSWER` 178、`budget_exhausted_calls`／`cache_miss_calls`／`simulated_calls`／`invalid_calls`（呼叫紀錄的分類）208-223、`set_cache_dir` 295、`_safe_reason` 301、`_reserve_live_call` 308、`cache_miss_calls` 322、`is_live_configured` 339、`generate` 350、`_complete` 564、`_max_output_tokens` 657、`record_failure` 670、`_record` 706
+- `vibeharness/core/llm_gateway.py`：`ResponseCache` 47、`key` 60、`lookup` 85、`store` 99、`_write` 117、`ModelAnswer` 140、`NO_ANSWER` 178、`budget_exhausted_calls`／`cache_miss_calls`／`simulated_calls`／`invalid_calls`（呼叫紀錄的分類）208-223、`set_cache_dir` 295、`safe_reason` 301、`_reserve_live_call` 308、`cache_miss_calls` 322、`is_live_configured` 339、`generate` 350、`_complete` 564、`_max_output_tokens` 657、`record_failure` 670、`_record` 706
 - `vibeharness/core/model_output.py`：`FieldType` 28、`LIST_OF_OBJECTS` 75、`OutputSchema` 96、`extract_items` 107、`parse_json_object` 134、`check_output` 203、`mark_cached` 230
 - `vibeharness/core/transport.py`：`ModelRequest` 33、`ModelReply` 51、`ModelTransport` 59、`LiteLLMTransport` 71
 - `vibeharness/core/agent_call.py`：`Channel` 38、`Content` 46、`Untrusted` 69、`CallContext` 80、`AgentCall` 96、`AgentReply` 125、`NO_REPLY` 151、`_system_prompt` 154、`_user_prompt` 159、`ask` 163、`_usable_items` 182、`TextReply` 195、`ask_text` 209、`HealSpec` 223、`heal_invalid_test` 244、`Call` 310、`PlannedCalls` 334、`AgentInput` 365、`ask_batch` 374、`fan_out` 413、`_book` 433、`_run_ordered` 447、`_fatal_error` 499

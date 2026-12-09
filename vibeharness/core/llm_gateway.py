@@ -298,7 +298,7 @@ class LLMGateway:
         self.cache.cache_dir = prepare_cache_dir(path)
 
     @staticmethod
-    def _safe_reason(text: str) -> str:
+    def safe_reason(text: str) -> str:
         """可供記錄或列入報告的供應商錯誤文字：憑證已遮蔽（HTTP 用戶端
         可能回聲出帶有 API 金鑰的請求 URL 或標頭），控制字元已移除。
         Provider error text as it may be logged or reported: credentials redacted (an HTTP client
@@ -335,6 +335,14 @@ class LLMGateway:
         """回答無法使用而被重新詢問的首次嘗試（會揭露，但不是證據缺口）。
         First attempts whose answer was unusable and that were re-asked (disclosed, not an evidence gap)."""
         return [rec for rec in self.snapshot_call_log() if rec.mode == "retried"]
+
+    def model_candidates(self, model_alias: str) -> List[str]:
+        """別名依序會嘗試的模型字串：主要模型，再來是設定了的 `fallback_model`。正式執行與 `--check-models`（#370）共用。
+        The model strings an alias tries in order: the primary, then the `fallback_model` when one is configured.
+        Shared by the run and `--check-models` (#370)."""
+        model_info = self.models_config.get(model_alias) or {}
+        primary = model_info.get("model") or f"(no model configured for alias '{model_alias}')"
+        return [str(primary)] + ([str(model_info["fallback_model"])] if model_info.get("fallback_model") else [])
 
     def live_unavailable_reason(self, model_alias: str) -> Optional[str]:
         """為什麼這個別名現在不能呼叫真實模型（轉接器不可用、或沒有憑證）；可以呼叫時是 None。正式執行與 `--check-models`
@@ -390,7 +398,7 @@ class LLMGateway:
         model_alias = self.settings.alias_for(agent_id)
         temperature = self.temperature_for(agent_id)
         model_info = self.models_config.get(model_alias) or {}
-        model_name = model_info.get("model") or f"(no model configured for alias '{model_alias}')"
+        model_name = self.model_candidates(model_alias)[0]
         # 重新詢問一律從主要模型開始：model_name 之後會改成實際回答的模型（可能是 fallback），
         # 若拿它當下一次的主要模型，主要模型會被跳過、fallback 被呼叫兩次
         # A re-ask always starts from the primary: model_name later becomes the model that actually answered
@@ -459,7 +467,7 @@ class LLMGateway:
                             agent_id, model_alias, model_info, primary_model, messages, temperature, kind
                         )
                 except Exception as e:
-                    fallback_reason = f"{bi('線上呼叫失敗', 'live invocation failed')}: {self._safe_reason(str(e))}"
+                    fallback_reason = f"{bi('線上呼叫失敗', 'live invocation failed')}: {self.safe_reason(str(e))}"
                     if self.execution_mode == "live":
                         raise LLMGatewayError(f"[{agent_id}] {model_name}: {fallback_reason}") from e
                     logger.warning(bi(f"{agent_id}（{model_name}）線上呼叫失敗：{fallback_reason}。改用模擬邏輯。",
@@ -472,7 +480,7 @@ class LLMGateway:
                 # must fail loudly instead of being masked as a fallback to simulation.
                 result = parse_json_object(raw_text) if json_output else ({} if raw_text.strip() else None)
                 if json_output and result is None:
-                    shown = self._safe_reason(raw_text.strip()[:200])
+                    shown = self.safe_reason(raw_text.strip()[:200])
                     logger.error(bi(f"JSON 解析錯誤：無法擷取有效的 JSON。原始內容：{shown}",
                                     f"JSON parsing error: could not extract valid JSON. Raw content: {shown}"))
                 problem = check_output(result, schema) if json_output else None
@@ -588,7 +596,7 @@ class LLMGateway:
             raise LLMGatewayError(bi("--cache-only 模式下不允許網路呼叫", "network calls are not allowed in --cache-only mode"))
         kwargs = self.request_params(model_info, model_name, temperature)
 
-        candidates = [model_name] + ([model_info["fallback_model"]] if model_info.get("fallback_model") else [])
+        candidates = [model_name] + self.model_candidates(model_alias)[1:]
         last_error: Optional[Exception] = None
         for candidate in candidates:
             try:
@@ -599,8 +607,8 @@ class LLMGateway:
                         reply.prompt_tokens, reply.completion_tokens, reply.reasoning_tokens)
             except Exception as e:
                 last_error = e
-                logger.warning(bi(f"模型 {candidate} 失敗：{self._safe_reason(str(e))}",
-                                  f"Model {candidate} failed: {self._safe_reason(str(e))}"))
+                logger.warning(bi(f"模型 {candidate} 失敗：{self.safe_reason(str(e))}",
+                                  f"Model {candidate} failed: {self.safe_reason(str(e))}"))
         if last_error is None:
             # 實務上不會執行到：candidates 絕不會是空的，但絕不拋出 Optional
             # Unreachable in practice: candidates is never empty, but never raise an Optional
@@ -684,8 +692,7 @@ class LLMGateway:
         the caller's thread-pool batch). Recorded as an `invalid` call so the quality gate sees the
         missing result as an evidence gap instead of mistaking silence for "nothing found"."""
         model_alias = self.settings.alias_for(agent_id)
-        model_info = self.models_config.get(model_alias) or {}
-        model_name = model_info.get("model") or f"(no model configured for alias '{model_alias}')"
+        model_name = self.model_candidates(model_alias)[0]
         self._record(agent_id, model_alias, model_name, "invalid", f"{REASON_CALL_CRASHED}: {reason}", kind=kind)
 
     def _call_cost_usd(self, model_info: Mapping[str, Any], model_name: str, prompt_tokens: Optional[int],
@@ -721,7 +728,7 @@ class LLMGateway:
     ):
         record = AgentCallRecord(
             agent_id=agent_id, model_alias=model_alias, model_name=model_name, mode=mode,
-            reason=self._safe_reason(reason) if reason is not None else None,
+            reason=self.safe_reason(reason) if reason is not None else None,
             prompt_sha256=prompt_sha256, cached=cached, attempt=attempt, kind=kind,
             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
             reasoning_tokens=reasoning_tokens, cost_usd=cost_usd,

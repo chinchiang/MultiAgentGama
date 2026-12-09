@@ -515,8 +515,8 @@ def test_r3_p3_custom_env_deny_and_i18n_fifo_eviction(monkeypatch):
 
 
 def test_r3_p3_json_parse_error_log_is_sanitized(caplog, scripted):
-    """JSON 解析失敗記錄原始模型輸出時必須先經 `_safe_reason` 消毒，去除 ANSI 控制序列（#343）。
-    Raw model output logged on JSON parse failure must be sanitized via `_safe_reason`, stripping ANSI escapes (#343)."""
+    """JSON 解析失敗記錄原始模型輸出時必須先經 `safe_reason` 消毒，去除 ANSI 控制序列（#343）。
+    Raw model output logged on JSON parse failure must be sanitized via `safe_reason`, stripping ANSI escapes (#343)."""
     import logging
     from vibeharness.core.llm_gateway import DEFAULT_CONFIG_PATH, LLMGateway
     from vibeharness.core.model_output import ANY, OutputSchema

@@ -555,7 +555,7 @@ class VibeHarnessCommander:
                     self.settings.mutation.max_copy_mb,
                 )
             except Exception as e:  # 突變測試出錯不能拖垮整個稽核：揭露為證據缺口 ／ a mutation failure must not sink the audit: disclosed as an evidence gap
-                logger.error(bi(f"突變測試失敗：{type(e).__name__}", f"Mutation testing failed: {type(e).__name__}") + f": {self.gateway._safe_reason(str(e))}")
+                logger.error(bi(f"突變測試失敗：{type(e).__name__}", f"Mutation testing failed: {type(e).__name__}") + f": {self.gateway.safe_reason(str(e))}")
                 mutation_report = MutationReport(enabled=True, skipped_reason=bi(
                     f"突變測試執行失敗（{type(e).__name__}）", f"mutation testing failed ({type(e).__name__})"))
             progress.update(mutation=mutation_report)
@@ -908,7 +908,7 @@ class VibeHarnessCommander:
             "execution_mode": self.gateway.execution_mode,
             "target_path": os.path.abspath(target_dir),
             "phase_reached": progress.get("phase", 0),
-            "error": {"type": type(exc).__name__, "message": self.gateway._safe_reason(str(exc))},
+            "error": {"type": type(exc).__name__, "message": self.gateway.safe_reason(str(exc))},
             "agent_calls": [rec.model_dump() for rec in sorted_call_log(self.gateway.snapshot_call_log())],
             **{key: dump(value) for key, value in progress.items() if key != "phase"},
         }
