@@ -311,6 +311,25 @@ def test_tests_stopped_by_missing_packages_name_the_packages_and_the_image():
     assert "tests_not_run" in gaps
 
 
+def test_a_missing_submodule_of_an_imported_package_is_not_a_missing_package():
+    """#372：`No module named 'pytest.vh_missing_sub'` 表示 pytest 已經 import 成功、只缺子模組，不是映像檔缺套件：
+    缺口不列 pytest（取頂層名稱會叫使用者安裝已經有的套件），這個測試只算進 tests_not_run。
+    #372: `No module named 'pytest.vh_missing_sub'` means pytest imported and only a submodule is missing, not a package
+    missing from the image: the gap does not list pytest (taking the top-level part would tell the user to install a
+    package they have), and the test counts in tests_not_run only."""
+    results = [_missing_module("WB-T-01", "feedparser"), _missing_module("WB-T-02", "pytest.vh_missing_sub")]
+    res = evaluate(_with(clean(), "execution", wb_tests=[_test(r.test_id) for r in results], wb_results=results))
+    gaps = {g.code.value: g.message for g in res.gaps}
+    # 前提：缺口存在，所以「沒有 pytest」不是因為整個缺口沒出現 ／ premise: the gap exists, so "no pytest" is not
+    # because the whole gap is missing
+    assert "missing_target_packages" in gaps, sorted(gaps)
+    assert "feedparser (1)" in gaps["missing_target_packages"]
+    # 不寫 `"pytest" not in`：缺口的說明文字可能提到 pytest ／ not `"pytest" not in`: the gap's advice may name pytest
+    assert "pytest (" not in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert "vh_missing_sub" not in gaps["missing_target_packages"], gaps["missing_target_packages"]
+    assert "2 generated test(s) errored" in gaps["tests_not_run"], gaps["tests_not_run"]
+
+
 def test_gap_messages_quote_the_limits():
     evidence = _with(clean(), "scope", oversized_files=["/srv/app/big.py"], skipped_files=["z.py"])
     reasons = " ".join(evaluate(evidence).reasons)

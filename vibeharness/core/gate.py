@@ -511,12 +511,15 @@ def _evidence_gaps(evidence: GateEvidence) -> List[EvidenceGap]:
 
 
 def _missing_packages(results: Sequence[TestExecutionResult]) -> "Counter[str]":
-    """每個匯入不到的模組擋下幾個 ERROR 的測試（#372）。
-    How many ERROR tests each module that could not be imported stopped (#372)."""
+    """每個匯入不到的模組擋下幾個 ERROR 的測試（#372）。Python 報的是第一個找不到的那一段，名稱有點表示上層已經匯入
+    成功、只缺子模組（例如映像檔裡的版本太舊），不算缺套件，只留在 tests_not_run 的計數裡。
+    How many ERROR tests each module that could not be imported stopped (#372). Python names the first part it cannot
+    find, so a dotted name means the parent imported and only a submodule is missing (an old version in the image, say):
+    not a missing package, it stays in tests_not_run's count only."""
     counts: "Counter[str]" = Counter()
     for r in results:
         found = _MISSING_MODULE_RE.search(r.failure_reason or "") if r.status == TestStatus.ERROR else None
-        if found:
+        if found and "." not in found.group(1):
             counts[found.group(1)] += 1
     return counts
 
