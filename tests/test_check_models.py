@@ -324,3 +324,14 @@ def test_check_models_with_cache_only_is_a_usage_error(fake_live, monkeypatch, t
     assert code == 5, out
     assert calls == [], [c["model"] for c in calls]
     assert "--check-models" in out and "--cache-only" in out, out
+
+
+def test_check_models_with_estimate_is_a_usage_error(fake_live, monkeypatch, tmp_path, capsys):
+    """#370：--estimate 不呼叫模型，--check-models 卻要呼叫：兩個一起給時以 exit 5 結束、點名兩個旗標、不送請求，
+    而不是只做其中一個、悄悄略過另一個。
+    #370: --estimate calls no model and --check-models calls some: together they exit 5, naming both flags and
+    sending nothing, instead of doing one and quietly skipping the other."""
+    code, out, calls = _check_with_flags(fake_live, monkeypatch, tmp_path, capsys, "--estimate")
+    assert code == 5, out
+    assert calls == [], [c["model"] for c in calls]
+    assert "--check-models" in out and "--estimate" in out, out

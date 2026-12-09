@@ -618,6 +618,13 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         print(f"{bi('警告', 'Warning')}: {warning}", file=sys.stderr)
 
     if args.check_models:
+        # --estimate 不呼叫模型、--check-models 要呼叫：不悄悄只做其中一個 ／ --estimate calls no model and
+        # --check-models calls some: never quietly do only one of them
+        if args.estimate:
+            print(f"{bi('錯誤', 'Error')}: " + bi(
+                "--check-models 不能和 --estimate 一起使用：請分開執行",
+                "--check-models cannot be combined with --estimate: run them separately"), file=sys.stderr)
+            sys.exit(USAGE_ERROR_EXIT_CODE)
         # 實際生效的模式（-m，否則設定檔的 execution_mode）：mock 不呼叫模型、hybrid 缺金鑰時改用模擬，都看不到真實模型
         # The effective mode (-m, else the config's execution_mode): mock calls no model and hybrid simulates without
         # a key, so neither shows a real model's answer
