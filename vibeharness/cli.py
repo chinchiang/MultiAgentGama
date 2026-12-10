@@ -443,6 +443,13 @@ def _build_parser(inspection: bool = False) -> argparse.ArgumentParser:
              "is configured); with --format json the estimate is written to --output. Exit 0"
     )
     parser.add_argument(
+        "--check-models",
+        action="store_true",
+        help="正式執行前，對每個代理用到的模型送一次短請求，逐一印出結果；不跑任何階段、不寫報告。全部正常 exit 0，"
+             "任一失敗 exit 5 ／ Before a live run, send one short request per model an agent uses and print each "
+             "result; runs no phase and writes no report. Exit 0 when every check is OK, 5 when any fails"
+    )
+    parser.add_argument(
         "--cache-dir",
         metavar="DIR",
         default=None,
@@ -609,6 +616,37 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         _crash_exit("harness 無法啟動", "harness failed to start", e)
     for warning in settings.warnings:
         print(f"{bi('警告', 'Warning')}: {warning}", file=sys.stderr)
+
+    if args.check_models:
+        # --estimate 不呼叫模型、--check-models 要呼叫：不悄悄只做其中一個 ／ --estimate calls no model and
+        # --check-models calls some: never quietly do only one of them
+        if args.estimate:
+            print(f"{bi('錯誤', 'Error')}: " + bi(
+                "--check-models 不能和 --estimate 一起使用：請分開執行",
+                "--check-models cannot be combined with --estimate: run them separately"), file=sys.stderr)
+            sys.exit(USAGE_ERROR_EXIT_CODE)
+        # 實際生效的模式（-m，否則設定檔的 execution_mode）：mock 不呼叫模型、hybrid 缺金鑰時改用模擬，都看不到真實模型
+        # The effective mode (-m, else the config's execution_mode): mock calls no model and hybrid simulates without
+        # a key, so neither shows a real model's answer
+        mode = settings.gateway.execution_mode
+        if mode != "live":
+            print(f"{bi('錯誤', 'Error')}: " + bi(
+                f"--check-models 只能在 live 模式下執行（目前是 {mode}）：加上 -m live，或把設定檔的 execution_mode 設為 live",
+                f"--check-models runs in live mode only (the mode is {mode}): pass -m live, or set execution_mode: "
+                "live in the config"), file=sys.stderr)
+            sys.exit(USAGE_ERROR_EXIT_CODE)
+        # --cache-only 保證不連網，檢查卻一定要連網 ／ --cache-only promises no network call; a check must make some
+        if settings.gateway.cache_only:
+            print(f"{bi('錯誤', 'Error')}: " + bi(
+                "--check-models 不能和 --cache-only 一起使用：--cache-only 不呼叫供應商，檢查卻一定要呼叫",
+                "--check-models cannot be combined with --cache-only: --cache-only never calls a provider, and a check "
+                "must"), file=sys.stderr)
+            sys.exit(USAGE_ERROR_EXIT_CODE)
+        from vibeharness.core.llm_gateway import LLMGateway
+        from vibeharness.core.model_check import check_lines, check_models
+        checks = check_models(LLMGateway(settings=settings))
+        print("\n".join(check_lines(checks)))
+        sys.exit(0 if all(c.ok for c in checks) else USAGE_ERROR_EXIT_CODE)
 
     target_path = os.path.abspath(args.target)
     if not os.path.exists(target_path):

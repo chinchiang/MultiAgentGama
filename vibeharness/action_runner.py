@@ -32,8 +32,8 @@ USAGE_ERROR_EXIT_CODE = 5
 # CLI flags (dest) -> display name. They make the CLI exit 0 without an audit (the job would pass as READY_TO_SHIP),
 # write into the workspace, or override the runner's own --summary-json, so extra-args must not hold them
 NON_AUDIT_FLAGS = {
-    "estimate": "--estimate", "help": "--help/-h", "version": "--version", "init_config": "--init-config",
-    "force": "--force", "summary_json": "--summary-json",
+    "estimate": "--estimate", "check_models": "--check-models", "help": "--help/-h", "version": "--version",
+    "init_config": "--init-config", "force": "--force", "summary_json": "--summary-json",
 }
 # 有專屬 input 的旗標：放在 extra-args 會靜默蓋掉 action 的 input，或讓 report／sarif outputs 與 artifact 指向錯誤的檔案（#292）
 # Flags with a dedicated input: in extra-args they would silently override the Action input or point the report / sarif
@@ -297,9 +297,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         # slipped through), so it must never read as a verdict
         print("::error::" + bi(
             f"vibeharness 以 {rc} 結束卻沒有寫出對應的稽核摘要，所以沒有判定；extra-args 不得包含不執行稽核的旗標"
-            "（--estimate、--help、--version、--init-config）",
+            "（--estimate、--check-models、--help、--version、--init-config）",
             f"vibeharness exited {rc} without writing a matching audit summary, so there is no verdict; extra-args "
-            "must not contain non-audit flags (--estimate, --help, --version, --init-config)"), flush=True)
+            "must not contain non-audit flags (--estimate, --check-models, --help, --version, --init-config)"), flush=True)
         rc = USAGE_ERROR_EXIT_CODE
     verdict = str(Verdict.from_exit_code(rc) or "ERROR")
     # 報告與 SARIF 只在稽核完成時寫出：沒有判定時 outputs 為空（workspace 裡舊的同名檔案不算）

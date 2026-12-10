@@ -76,6 +76,22 @@ def test_runner_refuses_non_audit_flags_before_running(monkeypatch, tmp_path, ca
     assert "::error::" in capsys.readouterr().out
 
 
+def test_runner_refuses_check_models_before_running_and_names_it(monkeypatch, tmp_path, capsys):
+    """#370：--check-models 不稽核就以 0 結束（每次檢查都正常時），和 --estimate 一樣：runner 在執行 CLI 之前就拒絕，
+    verdict=ERROR、exit 5，錯誤訊息點名 --check-models，而不是等 CLI 結束後才靠缺少的稽核摘要判成 ERROR。
+    #370: --check-models exits 0 without an audit (when every check is OK), like --estimate: the runner refuses it
+    before running the CLI, verdict=ERROR, exit 5, with the error naming --check-models, instead of reading it as
+    ERROR afterwards through the missing audit summary."""
+    monkeypatch.setattr(action_runner, "run_cli", lambda argv: pytest.fail("the CLI must not run"))
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("VH_FAIL_ON", "needs-fixes")
+    assert action_runner.main(["--target", ".", "--check-models"]) == 5
+    assert _outputs(tmp_path) == {"verdict": "ERROR", "exit-code": "5", "report": "", "sarif": ""}
+    out = capsys.readouterr().out
+    assert "::error::" in out and "non-audit flags: --check-models" in out, out
+
+
 @pytest.mark.parametrize("summary", [None, {"tool": "vibeharness", "exit_code": 1}, {"exit_code": 0}, ["not", "a dict"]])
 def test_a_verdict_code_without_a_matching_audit_summary_is_an_error(monkeypatch, tmp_path, capsys, summary):
     """CLI 以 0 結束卻沒有寫出對應的稽核摘要（或摘要不符）：verdict=ERROR、exit 5，絕不是 READY_TO_SHIP。

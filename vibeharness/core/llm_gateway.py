@@ -298,7 +298,7 @@ class LLMGateway:
         self.cache.cache_dir = prepare_cache_dir(path)
 
     @staticmethod
-    def _safe_reason(text: str) -> str:
+    def safe_reason(text: str) -> str:
         """可供記錄或列入報告的供應商錯誤文字：憑證已遮蔽（HTTP 用戶端
         可能回聲出帶有 API 金鑰的請求 URL 或標頭），控制字元已移除。
         Provider error text as it may be logged or reported: credentials redacted (an HTTP client
@@ -335,6 +335,26 @@ class LLMGateway:
         """回答無法使用而被重新詢問的首次嘗試（會揭露，但不是證據缺口）。
         First attempts whose answer was unusable and that were re-asked (disclosed, not an evidence gap)."""
         return [rec for rec in self.snapshot_call_log() if rec.mode == "retried"]
+
+    def model_candidates(self, model_alias: str) -> List[str]:
+        """別名依序會嘗試的模型字串：主要模型，再來是設定了的 `fallback_model`。正式執行與 `--check-models`（#370）共用。
+        The model strings an alias tries in order: the primary, then the `fallback_model` when one is configured.
+        Shared by the run and `--check-models` (#370)."""
+        model_info = self.models_config.get(model_alias) or {}
+        primary = model_info.get("model") or f"(no model configured for alias '{model_alias}')"
+        return [str(primary)] + ([str(model_info["fallback_model"])] if model_info.get("fallback_model") else [])
+
+    def live_unavailable_reason(self, model_alias: str) -> Optional[str]:
+        """為什麼這個別名現在不能呼叫真實模型（轉接器不可用、或沒有憑證）；可以呼叫時是 None。正式執行與 `--check-models`
+        （#370）共用。
+        Why this alias cannot call a real model now (the transport is unavailable, or there are no credentials); None
+        when it can. Shared by the run and `--check-models` (#370)."""
+        if self.transport.unavailable_reason is not None:
+            return self.transport.unavailable_reason
+        if not self.is_live_configured(model_alias):
+            env_var = (self.models_config.get(model_alias) or {}).get("api_key_env") or "<no api_key_env configured>"
+            return bi(f"未設定 API 金鑰環境變數 {env_var}", f"API key env var {env_var} is not set")
+        return None
 
     def is_live_configured(self, model_alias: str) -> bool:
         """檢查所要求的模型是否具備憑證：其 API 金鑰，或 AWS 設定檔
@@ -375,13 +395,10 @@ class LLMGateway:
         model, a new dict on every call); when omitted it is a generic status dict. The gateway puts it in a ModelAnswer
         with mode "simulated" and books the call as simulated.
         """
-        agent_meta = self.agents_config.get(agent_id) or {}
         model_alias = self.settings.alias_for(agent_id)
-        # null 與省略相同（預設值）：None 絕不會送進 litellm 或快取鍵 ／ null means omitted (the default): None never reaches litellm or the cache key
-        raw_temperature = agent_meta.get("temperature")
-        temperature = DEFAULT_TEMPERATURE if raw_temperature is None else raw_temperature
+        temperature = self.temperature_for(agent_id)
         model_info = self.models_config.get(model_alias) or {}
-        model_name = model_info.get("model") or f"(no model configured for alias '{model_alias}')"
+        model_name = self.model_candidates(model_alias)[0]
         # 重新詢問一律從主要模型開始：model_name 之後會改成實際回答的模型（可能是 fallback），
         # 若拿它當下一次的主要模型，主要模型會被跳過、fallback 被呼叫兩次
         # A re-ask always starts from the primary: model_name later becomes the model that actually answered
@@ -398,11 +415,8 @@ class LLMGateway:
             # 只讀快取不需要 litellm 或金鑰：命中直接取用，未命中在下方登記為 CACHE_MISS_REASON
             # Reading the cache needs neither litellm nor a key: a hit is served, a miss is booked below as CACHE_MISS_REASON
             pass
-        elif self.transport.unavailable_reason is not None:
-            fallback_reason = self.transport.unavailable_reason
-        elif not self.is_live_configured(model_alias):
-            env_var = model_info.get("api_key_env") or "<no api_key_env configured>"
-            fallback_reason = bi(f"未設定 API 金鑰環境變數 {env_var}", f"API key env var {env_var} is not set")
+        else:
+            fallback_reason = self.live_unavailable_reason(model_alias)
         cached: Optional[Dict[str, Any]] = None
         cache_key = ""
         # 這次邏輯呼叫的第幾次詢問，登記在每筆紀錄上，讓 sorted_call_log 保留時間順序
@@ -453,7 +467,7 @@ class LLMGateway:
                             agent_id, model_alias, model_info, primary_model, messages, temperature, kind
                         )
                 except Exception as e:
-                    fallback_reason = f"{bi('線上呼叫失敗', 'live invocation failed')}: {self._safe_reason(str(e))}"
+                    fallback_reason = f"{bi('線上呼叫失敗', 'live invocation failed')}: {self.safe_reason(str(e))}"
                     if self.execution_mode == "live":
                         raise LLMGatewayError(f"[{agent_id}] {model_name}: {fallback_reason}") from e
                     logger.warning(bi(f"{agent_id}（{model_name}）線上呼叫失敗：{fallback_reason}。改用模擬邏輯。",
@@ -466,7 +480,7 @@ class LLMGateway:
                 # must fail loudly instead of being masked as a fallback to simulation.
                 result = parse_json_object(raw_text) if json_output else ({} if raw_text.strip() else None)
                 if json_output and result is None:
-                    shown = self._safe_reason(raw_text.strip()[:200])
+                    shown = self.safe_reason(raw_text.strip()[:200])
                     logger.error(bi(f"JSON 解析錯誤：無法擷取有效的 JSON。原始內容：{shown}",
                                     f"JSON parsing error: could not extract valid JSON. Raw content: {shown}"))
                 problem = check_output(result, schema) if json_output else None
@@ -580,6 +594,41 @@ class LLMGateway:
             # 縱深防禦：generate 在 --cache-only 下不會走到這裡；萬一走到，也絕不發出網路呼叫
             # Defense in depth: generate never gets here under --cache-only; if it ever did, no network call is made
             raise LLMGatewayError(bi("--cache-only 模式下不允許網路呼叫", "network calls are not allowed in --cache-only mode"))
+        kwargs = self.request_params(model_info, model_name, temperature)
+
+        candidates = [model_name] + self.model_candidates(model_alias)[1:]
+        last_error: Optional[Exception] = None
+        for candidate in candidates:
+            try:
+                reply = self.transport.complete(ModelRequest(
+                    agent_id=agent_id, model_alias=model_alias, model=candidate, messages=messages, params=dict(kwargs),
+                    kind=kind))
+                return (reply.text, candidate, reply.finish_reason,
+                        reply.prompt_tokens, reply.completion_tokens, reply.reasoning_tokens)
+            except Exception as e:
+                last_error = e
+                logger.warning(bi(f"模型 {candidate} 失敗：{self.safe_reason(str(e))}",
+                                  f"Model {candidate} failed: {self.safe_reason(str(e))}"))
+        if last_error is None:
+            # 實務上不會執行到：candidates 絕不會是空的，但絕不拋出 Optional
+            # Unreachable in practice: candidates is never empty, but never raise an Optional
+            raise LLMGatewayError(bi(f"模型 {model_name}：沒有任何候選模型可以嘗試",
+                                     f"Model {model_name}: no candidate model could be attempted"))
+        raise last_error
+
+    def temperature_for(self, agent_id: str) -> float:
+        """代理的 temperature；null 與省略相同（預設值），None 絕不會送進 litellm 或快取鍵。
+        The agent's temperature; null means omitted (the default), so None never reaches litellm or the cache key."""
+        raw = (self.agents_config.get(agent_id) or {}).get("temperature")
+        return DEFAULT_TEMPERATURE if raw is None else raw
+
+    def request_params(self, model_info: Dict[str, Any], model_name: str, temperature: float) -> Dict[str, Any]:
+        """一次模型嘗試的 litellm 參數（`ModelRequest.params`），正式執行與 `--check-models`（#370）共用同一份：
+        temperature、drop_params、逾時、重試、max_tokens、憑證與端點、過濾後的 extra_params。模型沒有設定憑證時拋出
+        LLMGatewayError。
+        The litellm keyword arguments of one model attempt (`ModelRequest.params`), the one copy the run and
+        `--check-models` (#370) share: temperature, drop_params, timeout, retries, max_tokens, credentials and
+        endpoint, the filtered extra_params. Raises LLMGatewayError when the model has no credentials configured."""
         env_var = model_info.get("api_key_env")
         aws_profile = model_info.get("aws_profile_name")
         if not env_var and not aws_profile:
@@ -620,26 +669,7 @@ class LLMGateway:
         # Reserved parameters (endpoint, credentials, timeout, retries, request content) are rejected at
         # start-up; they are filtered again here as defense in depth
         kwargs.update({k: v for k, v in (model_info.get("extra_params") or {}).items() if not is_reserved_extra_param(k)})
-
-        candidates = [model_name] + ([model_info["fallback_model"]] if model_info.get("fallback_model") else [])
-        last_error: Optional[Exception] = None
-        for candidate in candidates:
-            try:
-                reply = self.transport.complete(ModelRequest(
-                    agent_id=agent_id, model_alias=model_alias, model=candidate, messages=messages, params=dict(kwargs),
-                    kind=kind))
-                return (reply.text, candidate, reply.finish_reason,
-                        reply.prompt_tokens, reply.completion_tokens, reply.reasoning_tokens)
-            except Exception as e:
-                last_error = e
-                logger.warning(bi(f"模型 {candidate} 失敗：{self._safe_reason(str(e))}",
-                                  f"Model {candidate} failed: {self._safe_reason(str(e))}"))
-        if last_error is None:
-            # 實務上不會執行到：candidates 絕不會是空的，但絕不拋出 Optional
-            # Unreachable in practice: candidates is never empty, but never raise an Optional
-            raise LLMGatewayError(bi(f"模型 {model_name}：沒有任何候選模型可以嘗試",
-                                     f"Model {model_name}: no candidate model could be attempted"))
-        raise last_error
+        return kwargs
 
     def _max_output_tokens(self, model_info: Dict[str, Any]) -> int:
         """逐模型的 `max_output_tokens` 會覆寫全域設定：推理模型（GLM、DeepSeek、
@@ -662,8 +692,7 @@ class LLMGateway:
         the caller's thread-pool batch). Recorded as an `invalid` call so the quality gate sees the
         missing result as an evidence gap instead of mistaking silence for "nothing found"."""
         model_alias = self.settings.alias_for(agent_id)
-        model_info = self.models_config.get(model_alias) or {}
-        model_name = model_info.get("model") or f"(no model configured for alias '{model_alias}')"
+        model_name = self.model_candidates(model_alias)[0]
         self._record(agent_id, model_alias, model_name, "invalid", f"{REASON_CALL_CRASHED}: {reason}", kind=kind)
 
     def _call_cost_usd(self, model_info: Mapping[str, Any], model_name: str, prompt_tokens: Optional[int],
@@ -699,7 +728,7 @@ class LLMGateway:
     ):
         record = AgentCallRecord(
             agent_id=agent_id, model_alias=model_alias, model_name=model_name, mode=mode,
-            reason=self._safe_reason(reason) if reason is not None else None,
+            reason=self.safe_reason(reason) if reason is not None else None,
             prompt_sha256=prompt_sha256, cached=cached, attempt=attempt, kind=kind,
             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
             reasoning_tokens=reasoning_tokens, cost_usd=cost_usd,
