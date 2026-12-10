@@ -101,3 +101,30 @@ def test_corroboration_alone_does_not_count_as_verification(fake_live):
     assert result.model_agreement_ratio is None
     assert "no model ruled on its own finding" not in result.consensus_summary
     assert [f.finding_id for f in result.confirmed_findings] == ["A"]
+
+
+def test_dedup_merges_compatible_owasp_mappings_and_symbol_self_mentions():
+    """相同符號的兩個發現使用同編號的 OWASP 寫法（如 API1:2023 與 API1:2023 - BOLA），或其中一筆在標題提及
+    被審符號名稱本身時，應合併為同一筆並保留佐證；不同缺陷類別或不同 OWASP 編號仍維持分開（#390）。
+    Findings on one symbol with compatible OWASP spellings (API1:2023 vs API1:2023 - BOLA) or where one title names
+    the audited symbol itself must merge with corroboration; distinct defect classes or OWASP IDs stay separate (#390)."""
+    f_a = _finding(
+        "A", "claude", "SQL injection in search_users",
+        root_cause="String interpolation in SQL query",
+    ).model_copy(update={"symbol_name": "search_users", "owasp_mapping": "API1:2023"})
+    f_b = _finding(
+        "B", "deepseek", "SQL injection via query_str",
+        root_cause="String interpolation of query_str in SQL query",
+    ).model_copy(update={"symbol_name": "search_users", "owasp_mapping": "API1:2023 - BOLA"})
+    merged = deduplicate_findings([f_a, f_b])
+    assert len(merged) == 1
+    assert merged[0].corroborating_models == ["deepseek"]
+
+    # 不同 OWASP 編號與不同缺陷類別仍不可合併 ／ Distinct OWASP IDs and distinct defect classes still stay separate
+    f_diff_owasp = f_b.model_copy(update={"finding_id": "C", "owasp_mapping": "API3:2023"})
+    assert len(deduplicate_findings([f_a, f_diff_owasp])) == 2
+    f_diff_defect = _finding(
+        "D", "deepseek", "Path traversal in search_users",
+        root_cause="Unchecked file path",
+    ).model_copy(update={"symbol_name": "search_users", "owasp_mapping": "API1:2023"})
+    assert len(deduplicate_findings([f_a, f_diff_defect])) == 2
