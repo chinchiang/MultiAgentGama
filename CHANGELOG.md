@@ -15,6 +15,8 @@
 
 ### 修正
 
+- 白箱去重器（`deduplicate_findings`）現在正規化 OWASP 代碼前綴（例如 `API1:2023` 與 `API1:2023 - BOLA` 視為相容），並將標題中提及被審符號名稱本身的詞排除於區分錨點外，避免同一符號的相同缺陷被過度拆分成多筆（#390）。
+- 全體驗證者都回傳合法的 `unsure` 投票時，辯論摘要改記為 `all verifier votes unsure`（不再與 `no usable verifier output` 混淆，仍維持 fail-closed 保留所有發現）；最終 Markdown／JSON 報告與 SARIF 改以同目錄暫存檔加 `os.replace` 原子寫入；並在設計文件中明確揭露 `local_subprocess` 複本對 `node_modules` 的軟連結限制（#392）。
 - 產生的 Python 測試只靠同一批次另一個測試加上的 `sys.path` 路徑才匯入得到模組時（目標的腳本在匯入時 `sys.path.insert`），現在記成證據缺口 `order_dependent_imports`：它的結果取決於批次的順序。執行目錄裡的 harness conftest 在本機與 docker 沙盒記錄匯入；記錄不存在或讀不了是 `import_order_unchecked` 缺口，不當成「沒有汙染」。缺口對每個受影響的測試寫出那條路徑、加上它的測試，以及它是在匯入時還是測試中加上的。之前這種結果被當成一般的已執行的證據（#375）。
 
 ### 工程

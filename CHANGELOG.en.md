@@ -15,6 +15,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- White-box finding deduplication (`deduplicate_findings`) now normalizes canonical OWASP ID prefixes (so `API1:2023` and `API1:2023 - BOLA` merge) and excludes the audited symbol's own name from distinct identifier anchors, reducing over-splitting of identical defects (#390).
+- When every verifier returns valid `unsure` votes, the debate summary now reports `all verifier votes unsure` instead of `no usable verifier output` (still fail-closed, keeping all findings); final Markdown/JSON reports and SARIF are now written atomically via same-directory temp files and `os.replace`; and the `local_subprocess` `node_modules` symlink caveat is explicitly documented in `docs/design*.md` (#392).
 - A generated Python test that imports a module only through a `sys.path` entry another test of the same batch added (a target script doing `sys.path.insert` on import) is now an Evidence gap, `order_dependent_imports`: its result depended on the batch order. A harness conftest in the run directory records the imports in the local and the docker sandbox; a missing or unreadable record is the `import_order_unchecked` gap, never "no leak". The gap names, for each affected test, the entry and the test that added it, and whether it was added at import or in a test. Before, such a result counted as ordinary Executed evidence (#375).
 
 ### Engineering
