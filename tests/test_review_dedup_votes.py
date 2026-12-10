@@ -101,3 +101,17 @@ def test_corroboration_alone_does_not_count_as_verification(fake_live):
     assert result.model_agreement_ratio is None
     assert "no model ruled on its own finding" not in result.consensus_summary
     assert [f.finding_id for f in result.confirmed_findings] == ["A"]
+
+
+def test_parse_index_rejects_non_ascii_unicode_digits():
+    """`parse_index` 遇到非 ASCII 的 Unicode 數字（如上標 `²`）應回傳 None，不得拋出 ValueError（#385）。
+    `parse_index` must return None on non-ASCII Unicode digits (such as superscript `²`) instead of raising ValueError (#385)."""
+    from vibeharness.core.votes import is_usable_vote, parse_index
+
+    assert parse_index("²") is None
+    assert parse_index("١") is None
+    assert is_usable_vote({"index": "²", "verdict": "confirm"}, 3, ("confirm", "reject", "unsure")) is False
+    assert parse_index("0") == 0
+    assert parse_index(" 12 ") == 12
+    assert parse_index(True) is None
+    assert parse_index(False) is None
