@@ -15,6 +15,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- JS/TS static taint tracking (`VH-AI-006`) now scopes tainted variables per brace-delimited lexical block so a tainted `res` in one function no longer flags unrelated handlers in the same file, and now detects bare reassignments, multi-line derived assignments and direct inline sink calls (#389).
+- Black-box liveness probing (`check_server_live`) no longer follows HTTP 30x redirects from the host process, and the black-box host-rejection gate now uses a structured `has_syntax_error()` check instead of matching `"syntax"` in English error prose (#391).
 - A single reviewer alias switching from its primary model to its fallback between batches is no longer duplicated into two reviewer entries in the Quality Gate, preserving the `single_reviewer_model` evidence gap (#384).
 - Vote index parsing (`parse_index`) now accepts ASCII decimal digits only, so non-ASCII Unicode digits (such as superscript `²`) return `None` instead of raising an unhandled `ValueError` (#385).
 - `DockerSandbox._path_mapping` now also maps `os.path.realpath(base_dir)` when `base_dir` goes through a symlink, matching the local sandbox so container path rewrites do not miss resolved host paths (#386).

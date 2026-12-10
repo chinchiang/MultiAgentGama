@@ -933,6 +933,8 @@ def test_server_probe_retries_before_giving_up(monkeypatch):
                 raise OSError("connection refused")
             return self
 
+        open = __call__
+
         def __enter__(self):
             return self
 
@@ -940,7 +942,7 @@ def test_server_probe_retries_before_giving_up(monkeypatch):
             return False
 
     fake = FlakyUrlopen()
-    monkeypatch.setattr(sb_mod.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(sb_mod.urllib.request, "build_opener", lambda *a, **k: fake)
     monkeypatch.setattr(sb_mod.time, "sleep", lambda s: None)
     assert builder.check_server_live("http://localhost:59998", timeout_sec=0.1) is True
     assert fake.calls == 2  # 失敗一次，重試後成功 ／ failed once, succeeded on the retry
