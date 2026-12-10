@@ -258,10 +258,21 @@ _SEPARATOR_COMMENT_RE = re.compile(r"^#\s*[-=#*~_]{3,}\s*$")
 
 def _repo_python_files():
     import glob
-    patterns = ("vibeharness/**/*.py", "tests/*.py", "examples/*.py", "scripts/**/*.py", "main.py", ".claude/**/*.py")
+    patterns = (
+        "vibeharness/**/*.py", "tests/*.py", "examples/*.py", "docs/examples/*.py",
+        "scripts/**/*.py", "main.py", ".claude/**/*.py",
+    )
     files = sorted({p for pattern in patterns for p in glob.glob(os.path.join(REPO_ROOT, pattern), recursive=True)})
     assert files
     return files
+
+
+def test_the_bilingual_scan_covers_docs_examples():
+    """雙語文件字串與註解的檢查也涵蓋 `docs/examples/*.py` 範例檔。
+    The bilingual docstring and comment checks also cover the sample files under `docs/examples/*.py`."""
+    scanned = {os.path.relpath(path, REPO_ROOT).replace(os.sep, "/") for path in _repo_python_files()}
+    assert "docs/examples/ai_assistant_sample.py" in scanned
+    assert "docs/examples/http_api_sample.py" in scanned
 
 
 @pytest.mark.skipif(not os.path.isfile(os.path.join(REPO_ROOT, ".claude", "hooks", "guard_discard.py")),
@@ -281,8 +292,8 @@ def _skippable_comment(text: str) -> bool:
 
 
 def test_every_python_docstring_is_bilingual():
-    """每個模組、類別與函式的文件字串都必須同時含有中日韓表意文字與至少一個 ASCII 字母。
-    Every module, class and function docstring must contain both CJK ideographs and at least one ASCII letter."""
+    """每個模組、類別與函式的文件字串都必須同時含有中日韓表意文字與至少一個 ASCII 字母，且第一個非空行含中文。
+    Every module, class and function docstring must contain both CJK ideographs and at least one ASCII letter, with CJK on its first non-empty line."""
     import ast
     offenders = []
     for path in _repo_python_files():
@@ -294,7 +305,8 @@ def test_every_python_docstring_is_bilingual():
             doc = ast.get_docstring(node, clean=False)
             if doc is None:
                 continue
-            if not has_cjk(doc) or not _ASCII_LETTER_RE.search(doc):
+            first_line = next((ln for ln in doc.splitlines() if ln.strip()), "")
+            if not has_cjk(doc) or not _ASCII_LETTER_RE.search(doc) or not has_cjk(first_line):
                 offenders.append(f"{os.path.relpath(path, REPO_ROOT)}:{node.body[0].lineno}")
     assert offenders == [], "\n".join(offenders)
 

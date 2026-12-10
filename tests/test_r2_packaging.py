@@ -433,8 +433,13 @@ def test_upload_sarif_examples_and_design_16_4_match_the_codeql_workflow_pin():
         assert set(workflow_matches) == {(sha, version)}
 
 
-@pytest.mark.parametrize("pair", [("docs/design.md", "docs/design.en.md"), ("CHANGELOG.md", "CHANGELOG.en.md"),
-                                  ("CODING_STANDARDS.md", "CODING_STANDARDS.en.md")])
+@pytest.mark.parametrize("pair", [
+    ("README.md", "README.en.md"),
+    ("docs/design.md", "docs/design.en.md"),
+    ("docs/configuration.md", "docs/configuration.en.md"),
+    ("CHANGELOG.md", "CHANGELOG.en.md"),
+    ("CODING_STANDARDS.md", "CODING_STANDARDS.en.md"),
+])
 def test_bilingual_doc_pairs_have_the_same_line_count(pair):
     """中英文件成對逐行對應（行數相同）。
     The zh / en document pairs correspond line for line (same line count)."""
