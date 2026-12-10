@@ -217,3 +217,55 @@ def test_a_secret_straddling_the_truncation_limit_leaves_no_recognisable_prefix(
     kept = getattr(result, field) or ""
     assert "TAIL" not in kept, kept[-60:]  # 截斷照舊 ／ truncation still applies
     assert "sk-proj" not in kept and "Zq7" not in kept, kept[-60:]
+
+
+def test_mutant_result_redacts_secrets_from_source_lines(tmp_path):
+    """突變測試記錄的原始碼行與變異行在寫入 MutantResult 前必須先遮蔽機密（GHSA-xchq-65p5-52fc）。
+    Original and mutated source lines stored in MutantResult must have secrets redacted before reporting (GHSA-xchq-65p5-52fc)."""
+    from vibeharness.core.models import CodeSymbol, GeneratedTest, ReviewFinding, TestExecutionResult
+    from vibeharness.core.mutation import run_mutation_testing
+
+    target = tmp_path / "target"
+    target.mkdir()
+    src = target / "auth.py"
+    src.write_text(f'def check(token):\n    return token == "{API_KEY}"\n', encoding="utf-8")
+    symbol = CodeSymbol(name="check", symbol_type="function", file_path=str(src), line_start=1, line_end=2,
+                        signature="check(token)", source_code=src.read_text(encoding="utf-8"))
+    finding = ReviewFinding(
+        finding_id="F1", reviewer_name="Claude", model_alias="claude", file_path=str(src), symbol_name="check",
+        severity="HIGH", title="Auth check", description="d", root_cause="r", suspected_vibe_flaw="v",
+        suggested_test_scenario="s",
+    )
+    test = GeneratedTest(test_id="T1", test_type="whitebox_unit", target_component="check", title="t",
+                         rationale="r", expected_outcome="pass", code="def test_check():\n    assert True\n",
+                         source_ref="F1")
+    result = TestExecutionResult(test_id="T1", test_type="whitebox_unit", status="PASSED")
+
+    calls = []
+
+    def fake_run_batch(tests, work, timeout):
+        calls.append(1)
+        return "survived" if len(calls) == 1 else "killed"
+
+    report = run_mutation_testing(fake_run_batch, [test], [result], [finding], [symbol],
+                                  str(target), max_mutants=5, timeout_seconds=5)
+    assert report.mutants
+    for mutant in report.mutants:
+        assert API_KEY not in mutant.original and API_KEY not in mutant.mutated
+        assert "<REDACTED:" in mutant.original and "<REDACTED:" in mutant.mutated
+
+
+def test_cli_crash_exit_redacts_secrets_in_exception_and_traceback(capsys):
+    """CLI `_crash_exit` 輸出例外與 traceback 到 stderr 時必須遮蔽機密（GHSA-xchq-65p5-52fc）。
+    CLI `_crash_exit` must redact secrets from exception messages and tracebacks written to stderr (GHSA-xchq-65p5-52fc)."""
+    from vibeharness.cli import _crash_exit
+
+    try:
+        raise RuntimeError(f"upstream failed with key {API_KEY}")
+    except RuntimeError as exc:
+        with pytest.raises(SystemExit) as exit_info:
+            _crash_exit("執行失敗", "run failed", exc)
+    assert exit_info.value.code == 5
+    err = capsys.readouterr().err
+    assert API_KEY not in err
+    assert "<REDACTED:" in err
