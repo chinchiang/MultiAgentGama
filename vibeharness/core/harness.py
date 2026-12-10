@@ -867,15 +867,13 @@ class VibeHarnessCommander:
         else:
             md_content = self.reporter.generate_markdown_report(**report_args, **test_args)
 
-        with open(output_report_path, "w", encoding="utf-8") as f:
-            f.write(md_content)
+        self._write_text_atomic(output_report_path, md_content, prefix=".report-")
 
         self.console.print(f"[+] {bi('最終稽核報告已寫入', 'Final audit report written to')}: [bold green]{escape(output_report_path)}[/bold green]")
 
         if output_sarif_path:
             sarif_content = self.reporter.generate_sarif_report(symbols=symbols, **report_args)
-            with open(output_sarif_path, "w", encoding="utf-8") as f:
-                f.write(sarif_content)
+            self._write_text_atomic(output_sarif_path, sarif_content, prefix=".sarif-")
             self.console.print(f"[+] {bi('SARIF 報告已寫入', 'SARIF report written to')}: [bold green]{escape(output_sarif_path)}[/bold green] ({bi('供 GitHub Code Scanning 使用', 'for GitHub Code Scanning')})")
         verdict_color = {Verdict.READY_TO_SHIP: "green", Verdict.INCONCLUSIVE: "yellow"}.get(overall_status, "red")
         self.console.print(Panel.fit(
@@ -888,6 +886,26 @@ class VibeHarnessCommander:
 
         return summary
 
+
+    @staticmethod
+    def _write_text_atomic(path: str, content: str, prefix: str = ".report-") -> None:
+        """透過同目錄暫存檔加 os.replace 原子寫入文字檔，避免中斷留下殘缺報告（#392）。
+        Atomically writes a text file via a same-directory temp file and os.replace so an interruption never leaves truncated output (#392)."""
+        parent = os.path.dirname(os.path.abspath(path)) or "."
+        os.makedirs(parent, exist_ok=True)
+        tmp_path: Optional[str] = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=prefix, suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
     def _write_partial_report(self, output_report_path: str, target_dir: str, progress: Dict[str, Any], exc: BaseException) -> None:
         """將 `exc` 中止執行前已產出的所有內容寫入 `<output>.partial.json`。
