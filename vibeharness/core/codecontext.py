@@ -63,15 +63,34 @@ def target_root(root_dir: Optional[str], file_path: str) -> str:
 
 
 def symbol_for_finding(finding: ReviewFinding, symbols: Iterable[CodeSymbol]) -> Optional[CodeSymbol]:
-    """發現所指的符號：名稱相同、檔案相同（兩邊都轉成絕對路徑再比）的那一個；未知位置、沒有符號名稱或對不上時是
-    None。驗證者、測試產生器與 SARIF 都用這一條規則，所以它們對同一個發現看到同一段程式碼（#349）。
-    The symbol a finding refers to: the one with the same name in the same file (both sides made absolute before
-    comparing); None for an Unknown location, a finding without a symbol name, or no match. The verifier, the test
-    generator and SARIF all use this one rule, so they see the same code for one finding (#349)."""
+    """發現所指的符號：在同一檔案（兩邊都轉成絕對路徑再比）中依名稱唯一對應的那一個，支援去掉尾端 `()` 與點分前綴
+    正規化；未知位置、沒有符號名稱、有歧義或對不上時是 None。驗證者、測試產生器、SARIF 與突變測試都用這一條規則，
+    所以它們對同一個發現看到同一段程式碼（#349、#387）。
+    The symbol a finding refers to: the unique match in the same file (both sides made absolute before comparing),
+    normalizing a trailing `()` or dotted prefix; None for an Unknown location, a finding without a symbol name,
+    ambiguity, or no match. The verifier, the test generator, SARIF and mutation testing all use this one rule,
+    so they see the same code for one finding (#349, #387)."""
     if is_unknown_location(finding.file_path) or not finding.symbol_name:
         return None
+    wanted = finding.symbol_name.strip()
+    if wanted.endswith("()"):
+        wanted = wanted[:-2].rstrip()
+    if not wanted:
+        return None
     path = os.path.abspath(finding.file_path)
-    return next((s for s in symbols if s.name == finding.symbol_name and os.path.abspath(s.file_path) == path), None)
+    in_file = [s for s in symbols if os.path.abspath(s.file_path) == path]
+    qualified = [s for s in in_file if wanted.endswith("." + s.name)]
+    longest = max((len(s.name) for s in qualified), default=0)
+    for hits in (
+        [s for s in in_file if s.name == wanted],
+        [s for s in in_file if s.name.split(".")[-1] == wanted],
+        [s for s in qualified if len(s.name) == longest],
+    ):
+        if len({s.name for s in hits}) > 1:
+            return None
+        if hits:
+            return hits[0]
+    return None
 
 
 def import_root(root_dir: str) -> str:
