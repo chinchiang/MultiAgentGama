@@ -220,8 +220,7 @@ class DockerSandbox(_sandbox.LocalSubprocessSandbox):
             "PYTHONIOENCODING": "utf-8",
             "HOME": "/tmp",
         }
-        if custom_env:
-            env.update(_sandbox.filter_custom_env(custom_env))
+        _sandbox.apply_custom_env(env, custom_env)
         cmd = self._docker_run_prefix(run_dir, base_dir, env)
         cmd += [self.image, "timeout", "--kill-after=5", str(self._effective_timeout(timeout_seconds)),
                 "python", "-m", "pytest", *[f"{CONTAINER_RUN_DIR}/{f}" for f in filenames]]
