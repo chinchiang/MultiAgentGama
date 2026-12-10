@@ -22,8 +22,12 @@ def parse_index(value: object) -> Optional[int]:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
+    if isinstance(value, str):
+        text = value.strip()
+        # 只收 ASCII 十進位數字：Unicode 上標（如 "²"）會讓 isdigit() 為真卻令 int() 拋出 ValueError（#385）
+        # Accept ASCII decimal digits only: Unicode superscripts like "²" pass isdigit() yet make int() raise ValueError (#385)
+        if text.isascii() and text.isdigit():
+            return int(text)
     return None
 
 

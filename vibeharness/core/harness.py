@@ -724,7 +724,9 @@ class VibeHarnessCommander:
             call_log=calls,
             review=ReviewEvidence(
                 reviewers_configured=bool(self.multi_reviewer.reviewer_agents),
-                reviewer_models=sorted("/".join(sorted(group)) for group in reviewer_groups.values()),
+                # 單一審查者別名在批次間切換備援模型時，同一別名只計一次，不因兩筆 model_name 而誤判成兩個審查者（#384）
+                # A single reviewer alias switching to its fallback between batches counts once, never as two reviewers (#384)
+                reviewer_models=sorted({"/".join(sorted(group)) for group in reviewer_groups.values()}),
                 verifier_models=sorted(verifier_groups),
                 arbitration_applied=debate_result.arbitration_applied,
                 confirmed_findings=debate_result.confirmed_findings,
