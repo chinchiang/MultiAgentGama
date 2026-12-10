@@ -484,6 +484,10 @@ class LLMGateway:
                     logger.error(bi(f"JSON 解析錯誤：無法擷取有效的 JSON。原始內容：{shown}",
                                     f"JSON parsing error: could not extract valid JSON. Raw content: {shown}"))
                 problem = check_output(result, schema) if json_output else None
+                if not json_output and result is not None and finish_reason == "length":
+                    # 純文字回應（例如修復呼叫）若因達 max_output_tokens 而截斷，不可快取或視為有效 live 回答（#388）
+                    # A plain-text reply (e.g. a heal call) cut off at max_output_tokens must not be cached or booked as live (#388)
+                    problem = bi("純文字回應未完成", "plain-text response was incomplete")
                 call_cost = self._call_cost_usd(model_info, model_name, prompt_tokens, completion_tokens)
                 if problem is None and result is not None:
                     from_cache = cached is not None and attempt == 0
