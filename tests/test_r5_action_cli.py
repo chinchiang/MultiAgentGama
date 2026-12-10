@@ -569,3 +569,46 @@ def test_interrupted_action_registers_its_new_partial_report(tmp_path, monkeypat
         action_runner.main(["--target", ".", "--output", "report"])
     assert _outputs(tmp_path)["partial"] == partial.name
     assert partial.read_bytes() == b"new"
+
+
+def test_action_runner_written_rejects_symlinks(tmp_path):
+    """`action_runner._written` 必須拒絕符號連結，避免將工作區裡的 symlink 當成稽核報告輸出（GHSA-xchq-65p5-52fc）。
+    `action_runner._written` must reject symlinks so a workspace symlink is never reported as an audit artifact (GHSA-xchq-65p5-52fc)."""
+    real_file = tmp_path / "real.md"
+    real_file.write_text("report\n", encoding="utf-8")
+    link = tmp_path / "link.md"
+    _symlink(str(real_file), str(link))
+    assert action_runner._written(str(real_file)) == str(real_file)
+    assert action_runner._written(str(link)) == ""
+
+
+def test_action_runner_uses_private_mkdtemp_for_summary_json(tmp_path, monkeypatch):
+    """`action_runner.main` 應在專屬私密暫存目錄建立 summary JSON（而非固定 `vibeharness-summary.json`），並於結束後清理（GHSA-xchq-65p5-52fc）。
+    `action_runner.main` must place the summary JSON inside a private mkdtemp directory rather than a fixed `vibeharness-summary.json` path, and clean it up afterward (GHSA-xchq-65p5-52fc)."""
+    import json
+    import stat
+
+    monkeypatch.chdir(tmp_path)
+    env = _env(tmp_path, VH_OUTPUT="report.md", VH_SARIF="")
+    for name in ("VH_OUTPUT", "VH_SARIF", "RUNNER_TEMP", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "VH_FAIL_ON"):
+        monkeypatch.setenv(name, env[name])
+    seen = {}
+
+    def fake_cli(argv):
+        idx = argv.index("--summary-json")
+        summary_path = argv[idx + 1]
+        seen["path"] = summary_path
+        seen["dir"] = os.path.dirname(summary_path)
+        seen["mode"] = stat.S_IMODE(os.stat(seen["dir"]).st_mode)
+        with open(summary_path, "w", encoding="utf-8") as f:
+            json.dump({"tool": "vibeharness", "exit_code": 0}, f)
+        (tmp_path / "report.md").write_text("ok\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(action_runner, "run_cli", fake_cli)
+    assert action_runner.main(["--target", ".", "--output", "report.md"]) == 0
+    assert seen["path"] != os.path.join(env["RUNNER_TEMP"], "vibeharness-summary.json")
+    assert os.path.dirname(seen["dir"]) == env["RUNNER_TEMP"]
+    if os.name == "posix":
+        assert seen["mode"] == 0o700
+    assert not os.path.exists(seen["dir"])
