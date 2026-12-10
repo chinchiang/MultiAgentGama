@@ -15,6 +15,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- JS/TS static taint tracking (`VH-AI-006`) now scopes tainted variables per brace-delimited lexical block so a tainted `res` in one function no longer flags unrelated handlers in the same file, and now detects bare reassignments, multi-line derived assignments and direct inline sink calls (#389).
+- Black-box liveness probing (`check_server_live`) no longer follows HTTP 30x redirects from the host process, and the black-box host-rejection gate now uses a structured `has_syntax_error()` check instead of matching `"syntax"` in English error prose (#391).
 - A generated Python test that imports a module only through a `sys.path` entry another test of the same batch added (a target script doing `sys.path.insert` on import) is now an Evidence gap, `order_dependent_imports`: its result depended on the batch order. A harness conftest in the run directory records the imports in the local and the docker sandbox; a missing or unreadable record is the `import_order_unchecked` gap, never "no leak". The gap names, for each affected test, the entry and the test that added it, and whether it was added at import or in a test. Before, such a result counted as ordinary Executed evidence (#375).
 
 ### Engineering
