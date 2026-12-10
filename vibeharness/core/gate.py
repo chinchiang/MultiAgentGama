@@ -16,7 +16,9 @@ from enum import Enum
 from typing import Dict, List, Optional, Sequence
 
 from vibeharness.core.i18n import bi
-from vibeharness.core.llm_gateway import budget_exhausted_calls, cache_miss_calls, invalid_calls, simulated_calls
+from vibeharness.core.llm_gateway import (
+    BUDGET_EXHAUSTED_REASON, budget_exhausted_calls, cache_miss_calls, invalid_calls, simulated_calls,
+)
 from vibeharness.core.settings import UNCONFIGURED_ALIAS
 from vibeharness.core.models import (
     AgentCallRecord, CappedHits, ImportOrderEvidence, MutationReport, OrderDependentImport, ReviewFinding,
@@ -230,11 +232,30 @@ def _evidence_gaps(evidence: GateEvidence, missing: Dict[str, int]) -> List[Evid
 
     budget_hits = budget_exhausted_calls(call_log)
     if budget_hits:
-        gap(GapCode.BUDGET_EXHAUSTED, bi(
-            f"max_model_calls 預算（{limits.max_model_calls}）已用盡；之後的 {len(budget_hits)} 次代理呼叫改用模擬引擎而非真實模型",
-            f"The max_model_calls budget ({limits.max_model_calls}) was exhausted; "
-            f"{len(budget_hits)} later agent call(s) used the simulation engine instead of a real model"
-        ))
+        sim_budget_hits = [rec for rec in budget_hits if rec.mode == "simulated"]
+        invalid_budget_hits = [rec for rec in budget_hits if rec.mode != "simulated"]
+        if sim_budget_hits and not invalid_budget_hits:
+            gap(GapCode.BUDGET_EXHAUSTED, bi(
+                f"max_model_calls 預算（{limits.max_model_calls}）已用盡；之後的 {len(sim_budget_hits)} 次代理呼叫改用模擬引擎而非真實模型",
+                f"The max_model_calls budget ({limits.max_model_calls}) was exhausted; "
+                f"{len(sim_budget_hits)} later agent call(s) used the simulation engine instead of a real model"
+            ))
+        elif invalid_budget_hits and not sim_budget_hits:
+            # 重問前預算用盡並未改用模擬引擎，而是記為無效；文案如實說明（#388）
+            # Exhausting budget before a re-ask records the call as invalid rather than using simulation; state that accurately (#388)
+            gap(GapCode.BUDGET_EXHAUSTED, bi(
+                f"max_model_calls 預算（{limits.max_model_calls}）已用盡；{len(invalid_budget_hits)} 次代理呼叫無法重新詢問而記為無效",
+                f"The max_model_calls budget ({limits.max_model_calls}) was exhausted; "
+                f"{len(invalid_budget_hits)} agent call(s) could not be re-asked and were recorded as invalid"
+            ))
+        else:
+            gap(GapCode.BUDGET_EXHAUSTED, bi(
+                f"max_model_calls 預算（{limits.max_model_calls}）已用盡；{len(sim_budget_hits)} 次代理呼叫改用模擬引擎，"
+                f"另有 {len(invalid_budget_hits)} 次無法重新詢問而記為無效",
+                f"The max_model_calls budget ({limits.max_model_calls}) was exhausted; "
+                f"{len(sim_budget_hits)} later agent call(s) used the simulation engine and "
+                f"{len(invalid_budget_hits)} could not be re-asked and were recorded as invalid"
+            ))
     cache_misses = cache_miss_calls(call_log)
     if cache_misses:
         gap(GapCode.CACHE_MISS, bi(
@@ -248,7 +269,9 @@ def _evidence_gaps(evidence: GateEvidence, missing: Dict[str, int]) -> List[Evid
         gap(GapCode.SIMULATED,
             bi("以下代理使用了模擬引擎（非真實模型）", "Simulation engine (not real models) was used for")
             + f": {', '.join(simulated_agents)}")
-    invalid = invalid_calls(call_log)
+    # 因預算用盡而中止重問的紀錄已計入 BUDGET_EXHAUSTED，不重複計入 INVALID_OUTPUT（#388）
+    # Calls stopped before re-ask by budget exhaustion are already counted under BUDGET_EXHAUSTED, not duplicated in INVALID_OUTPUT (#388)
+    invalid = [rec for rec in invalid_calls(call_log) if rec.reason != BUDGET_EXHAUSTED_REASON]
     if invalid:
         # 每個代理與原因各一筆：當機的批次與格式錯誤的回答讀起來不同
         # One entry per agent and reason: a crashed batch reads differently from a malformed answer

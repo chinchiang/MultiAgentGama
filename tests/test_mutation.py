@@ -735,3 +735,35 @@ def test_is_unsafe_file_refuses_special_files_and_links_out_of_the_root(tmp_path
                 for name in ("real.py", "inside_link.py", "outside_link.py", "zero.py", "dangling.py", "pipe.py")}
     assert verdicts == {"real.py": False, "inside_link.py": False, "outside_link.py": True,
                         "zero.py": True, "dangling.py": True, "pipe.py": True}
+
+
+@pytest.mark.parametrize("reported_name", ["add()", "calc.add"])
+def test_mutation_matches_findings_via_normalized_symbol_for_finding(tmp_path, reported_name):
+    """突變測試透過 symbol_for_finding 解析發現的符號，含尾端 () 或模組前綴的名稱也能正確變異（#387）。
+    Mutation testing resolves findings via symbol_for_finding so trailing () or module-prefixed names are mutated (#387)."""
+    from vibeharness.core.models import CodeSymbol, ReviewFinding, TestExecutionResult
+    from vibeharness.core.mutation import run_mutation_testing
+
+    target = tmp_path / "t"
+    target.mkdir()
+    src = target / "calc.py"
+    src.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    symbol = CodeSymbol(name="add", symbol_type="function", file_path=str(src), line_start=1, line_end=2,
+                        signature="add(a, b)", source_code=src.read_text(encoding="utf-8"))
+    finding = ReviewFinding(finding_id="F1", reviewer_name="whitebox_reviewer_claude", model_alias="claude",
+                            file_path=str(src), symbol_name=reported_name,
+                            severity="MEDIUM", title="Wrong operator", description="desc", root_cause="rc",
+                            suspected_vibe_flaw="flaw", suggested_test_scenario="test")
+    test = _test("T1", "def test_add():\n    assert 1 + 1 == 2\n", "F1")
+    result = TestExecutionResult(test_id="T1", test_type="whitebox", status="PASSED")
+
+    calls = []
+
+    def fake_run_batch(tests, work, timeout):
+        calls.append((work, timeout))
+        return "survived" if len(calls) == 1 else "killed"
+
+    report = run_mutation_testing(fake_run_batch, [test], [result], [finding], [symbol],
+                                  str(target), max_mutants=5, timeout_seconds=5)
+    assert report.skipped_reason is None
+    assert report.killed >= 1 and report.score == 100.0

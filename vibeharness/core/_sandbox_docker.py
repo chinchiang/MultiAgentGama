@@ -158,7 +158,15 @@ class DockerSandbox(_sandbox.LocalSubprocessSandbox):
         # container. The parent directory is deliberately NOT mapped: rewriting a sibling path
         # to /work/<sibling> would point at a file that does not exist in the container, while
         # leaving the host path intact makes the failure (and its cause) obvious.
-        return [(base_dir, container_target_dir(base_dir))]
+        dest = container_target_dir(base_dir)
+        mapping = [(base_dir, dest)]
+        # 若目標路徑經過符號連結，同步對應解析後的 realpath，讓內嵌實路徑的測試與探針在容器內也能改寫（#386）
+        # When base_dir goes through a symlink, map its realpath too so tests and probes embedding the resolved path rewrite inside the container (#386)
+        if os.path.exists(base_dir):
+            real = os.path.realpath(base_dir)
+            if real != base_dir:
+                mapping.append((real, dest))
+        return mapping
 
     def _prepare_code(self, code: str, base_dir: str) -> str:
         return rewrite_host_paths(code, self._path_mapping(base_dir))

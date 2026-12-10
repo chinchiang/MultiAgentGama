@@ -17,6 +17,11 @@
 
 - JS／TS 靜態汙點分析（`VH-AI-006`）改以詞法大括號作用域樹追蹤汙點變數，避免某函式的 `res` 誤汙染同檔其他無關函式，同時補齊裸重新指派、跨行衍生賦值與直接內聯至匯點的模型呼叫偵測（#389）。
 - 黑箱伺服器存活探測（`check_server_live`）停用自動跟隨 HTTP 30x 重新導向，避免主機進程探測重導向目標；黑箱主機檢查閘門改以結構化 `has_syntax_error()` 判斷語法毀損，不再依賴英文錯誤訊息中的 `syntax` 子字串（#391）。
+- 單一審查者別名在批次間由主模型切換至備援模型時，品質閘門不再把同一個別名重複列成兩個審查者而清除 `single_reviewer_model` 證據缺口（#384）。
+- 投票索引解析（`parse_index`）現在只接受 ASCII 十進位數字，避免模型回傳非 ASCII Unicode 數字（如上標 `²`）時拋出未處理的 `ValueError`（#385）。
+- `DockerSandbox._path_mapping` 現在在 `base_dir` 經過符號連結時一併對應 `os.path.realpath(base_dir)`，與本機沙盒一致，避免容器內路徑改寫遺漏（#386）。
+- 突變測試改用共用的 `symbol_for_finding`（支援去掉尾端 `()` 與點分模組前綴的唯一對應），不再靜默略過需要正規化符號名稱的已通過白箱測試（#387）。
+- 純文字模型呼叫（`json_output=False`）於 `finish_reason == "length"` 遭截斷時不再視為有效 `live` 回答或寫入回應快取；`hybrid` 模式在重問前用盡 `max_model_calls` 時，品質閘門不再重複登記 `invalid_output` 或誤稱改用模擬引擎（#388）。
 - 產生的 Python 測試只靠同一批次另一個測試加上的 `sys.path` 路徑才匯入得到模組時（目標的腳本在匯入時 `sys.path.insert`），現在記成證據缺口 `order_dependent_imports`：它的結果取決於批次的順序。執行目錄裡的 harness conftest 在本機與 docker 沙盒記錄匯入；記錄不存在或讀不了是 `import_order_unchecked` 缺口，不當成「沒有汙染」。缺口對每個受影響的測試寫出那條路徑、加上它的測試，以及它是在匯入時還是測試中加上的。之前這種結果被當成一般的已執行的證據（#375）。
 
 ### 工程

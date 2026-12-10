@@ -18,6 +18,7 @@ import tokenize
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from vibeharness.core.codecontext import symbol_for_finding
 from vibeharness.core.i18n import bi
 from vibeharness.core.models import (
     CodeSymbol, GeneratedTest, MutantResult, MutationReport, ReviewFinding, TestExecutionResult, TestStatus,
@@ -278,11 +279,15 @@ def run_mutation_testing(
         if finding is None or not finding.file_path.endswith(".py") or not finding.symbol_name:
             continue
         file_path = os.path.abspath(finding.file_path)
-        key = (file_path, finding.symbol_name)
-        if key in groups or not (file_path == root or file_path.startswith(root + os.sep)) or not os.path.isfile(file_path):
+        if not (file_path == root or file_path.startswith(root + os.sep)) or not os.path.isfile(file_path):
             continue
-        symbol = next((s for s in symbols if s.name == finding.symbol_name and os.path.abspath(s.file_path) == file_path), None)
+        # 與驗證者、測試產生器與 SARIF 共用同一條符號解析規則（#387）
+        # Share the same symbol-resolution rule as the verifier, test generator and SARIF (#387)
+        symbol = symbol_for_finding(finding, symbols)
         if symbol is None:
+            continue
+        key = (file_path, symbol.name)
+        if key in groups:
             continue
         sources.setdefault(file_path, _read(file_path))
         groups[key] = find_mutation_sites(sources[file_path], symbol.line_start, symbol.line_end, symbol.name)

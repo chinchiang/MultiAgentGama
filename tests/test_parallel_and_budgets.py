@@ -806,3 +806,53 @@ def test_reask_budget_exhaustion_records_budget_reason_and_aborts_in_live(tmp_pa
     with pytest.raises(LLMGatewayError, match="max_model_calls budget exhausted"):
         live_gw.generate("whitebox_reviewer_claude", "sys", "usr", schema=schema)
     assert len(budget_exhausted_calls(live_gw.call_log)) == 1
+
+
+def test_truncated_plain_text_reply_is_invalid_and_not_cached(tmp_path, monkeypatch):
+    """純文字呼叫（json_output=False）在 finish_reason=='length' 被截斷時，不得視為 live 或寫入回應快取（#388）。
+    A plain-text call (json_output=False) truncated with finish_reason=='length' must be invalid and not cached (#388)."""
+    from vibeharness.core.transport import ModelReply, ModelRequest
+
+    class _TruncatedTransport:
+        @property
+        def unavailable_reason(self):
+            return None
+
+        def complete(self, request: ModelRequest) -> ModelReply:
+            return ModelReply(text="def test_partial():\n    ass", finish_reason="length")
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    cache_dir = tmp_path / "cache"
+    cfg = _config(tmp_path, max_model_calls=5, retry_invalid_output=0, cache_dir=str(cache_dir))
+    gw = LLMGateway(cfg, execution_mode="live", transport=_TruncatedTransport())
+    ans = gw.generate("whitebox_test_generator", "sys", "usr", json_output=False)
+    assert ans.mode == "invalid"
+    assert "max_output_tokens" in ans.reason
+    assert list(cache_dir.glob("*.json")) == []
+
+
+def test_reask_budget_exhaustion_gap_does_not_double_book_or_claim_simulation(tmp_path, scripted):
+    """hybrid 模式重問前預算用盡時，品質閘門不得重複登記 INVALID_OUTPUT，也不得誤稱改用模擬引擎（#388）。
+    When hybrid mode exhausts max_model_calls before a re-ask, the gate must not double-book INVALID_OUTPUT or claim simulation was used (#388)."""
+    from vibeharness.core.gate import GapCode, GateEvidence, ReviewEvidence, evaluate
+    from vibeharness.core.model_output import ANY, OutputSchema
+    from vibeharness.core.models import ThreatModelReport
+    from vibeharness.core.tally import tally_evidence
+
+    cfg = _config(tmp_path, max_model_calls=1, retry_invalid_output=1)
+    schema = OutputSchema(required={"findings": ANY})
+    hybrid_gw = LLMGateway(cfg, execution_mode="hybrid", transport=scripted({"*": "not valid json"}))
+    ans = hybrid_gw.generate("whitebox_reviewer_claude", "sys", "usr", schema=schema)
+    assert ans.mode == "invalid" and ans.reason == BUDGET_EXHAUSTED_REASON
+
+    gate_res = evaluate(GateEvidence(
+        threat_report=ThreatModelReport(system_description="s"),
+        tally=tally_evidence(target_dir=str(tmp_path)),
+        review=ReviewEvidence(reviewers_configured=True, reviewer_models=("claude", "deepseek"),
+                              verifier_models=("claude", "deepseek"), arbitration_applied=True),
+        call_log=list(hybrid_gw.call_log),
+    ))
+    by_code = {g.code: g.message for g in gate_res.gaps}
+    assert GapCode.BUDGET_EXHAUSTED in by_code
+    assert "simulation engine" not in by_code[GapCode.BUDGET_EXHAUSTED]
+    assert GapCode.INVALID_OUTPUT not in by_code
