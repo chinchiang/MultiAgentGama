@@ -2,7 +2,7 @@
 
 [English](design.en.md) ｜ 正體中文（臺灣）
 
-本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.17.0`（`CHANGELOG.md` 的 `[0.17.0]`，2026-12-07，測試輸出遮蔽與目標副本輪：測試輸出在進入報告、SARIF 與模型提示前先遮蔽機密，本機沙盒改在目標的暫存副本裡執行測試（`global.sandbox_max_copy_mb`），報告路徑衝突時在稽核前以 exit 5 結束；`[0.16.0]`，2026-12-04，強化建議、JSON schema v3、JS/TS 靜態掃描與三輪安全強化輪：新增強化建議分類與確定性底線、JSON `schema_version: "3"` 與統一證據計數、JS/TS `VH-AI-005`/`006` 與 Docker ESM `node_modules` 掛載、CLI `--sandbox`/`--lang`、模組化拆分與三輪安全／設定／預檢強化；`[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `ef89d43` 的檔案為準（發布時改為 release tag）。
+本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.17.0`（`CHANGELOG.md` 的 `[0.17.0]`，2026-12-07，測試輸出遮蔽與目標副本輪：測試輸出在進入報告、SARIF 與模型提示前先遮蔽機密，本機沙盒改在目標的暫存副本裡執行測試（`global.sandbox_max_copy_mb`），報告路徑衝突時在稽核前以 exit 5 結束；`[0.16.0]`，2026-12-04，強化建議、JSON schema v3、JS/TS 靜態掃描與三輪安全強化輪：新增強化建議分類與確定性底線、JSON `schema_version: "3"` 與統一證據計數、JS/TS `VH-AI-005`/`006` 與 Docker ESM `node_modules` 掛載、CLI `--sandbox`/`--lang`、模組化拆分與三輪安全／設定／預檢強化；`[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `0a1366c` 的檔案為準（發布時改為 release tag）。
 
 與其他文件的分工：
 
@@ -323,7 +323,7 @@ flowchart TD
 - reviewer：`_simulated_review`（`vibeharness/agents/whitebox/multi_reviewer.py:341-356`）依 `model_alias` 取 `_SIMULATED_REVIEWS`（`:288-338`）的一筆固定 finding，找不到再用 agent id 的字尾（`whitebox_reviewer_claude` → `claude`）；兩者都不認得時沒有 finding（`:355-356`）。
 - verifier：`{"verdicts": []}`，debater 不會把模擬票算成票。強化建議分類也是 `{"verdicts": []}`，模擬票一律不算，所以維持資安突破。
 - threat_modeler：`_simulated_threat_model`（`vibeharness/agents/blackbox/threat_modeler.py:463-525`），固定的 THREAT-01～03。
-- test_generator：`{"tests": []}`，白箱改用離線探針；synthesizer：`_simulated_attack_test`（`vibeharness/agents/blackbox/scenario_builder.py:489-493`）回傳空的 `code`，黑箱威脅記為 untested。每個模擬輸出都符合各自代理的 schema（`tests/test_model_output.py` 檢查）。
+- test_generator：`{"tests": []}`，白箱改用離線探針；synthesizer：`_simulated_attack_test`（`vibeharness/agents/blackbox/scenario_builder.py:498-502`）回傳空的 `code`，黑箱威脅記為 untested。每個模擬輸出都符合各自代理的 schema（`tests/test_model_output.py` 檢查）。
 
 ### 5.8 代理呼叫（`vibeharness/core/agent_call.py`）
 
@@ -479,10 +479,10 @@ flowchart TD
 
 ### 8.2 攻擊測試合成（`vibeharness/agents/blackbox/scenario_builder.py`）
 
-- **兩種模式**（`:288-303`）：`--base-url` 先經 `validate_base_url`（`:55-83`；CLI 在 `vibeharness/cli.py:656-660` 也呼叫）確認是帶主機名的 http(s) URL，否則用法錯誤（exit 5）：`urllib` 也能開 `file:`／`ftp:`／`data:`，過去 `file:///etc/hostname` 會被當成「伺服器存活」。只有使用者明確給 `--base-url` 才會 `check_server_live`（`vibeharness/agents/blackbox/scenario_builder.py:105-118`）探測（3 次、間隔 0.5 秒；任何 HTTP 狀態碼都算活著）。探測成功走 **Live HTTP**（只能對 base URL 發請求），否則走 **In-Process Contract**（import 目標直接呼叫，不開伺服器、不用網路）。預設不探測任何位址，避免攻擊腳本打到本機無關的服務。
-- 每個威脅經 `fan_out` 平行合成一個測試（live 失敗或 Ctrl-C 時尚未開始的合成不會開始；合成崩潰時記成一筆 `invalid` 的 `blackbox_test_synthesizer` 呼叫，該威脅維持 untested，`:312-320`），形狀是 `CODE_SCHEMA`（`code` 必須是字串，空字串合格；`ATTACK_CALL`，`:499-503`，整個回答就是那一個 item）。威脅模型的欄位（標題、OWASP／ATLAS 對應、攻擊向量、情境、驗證目標）是模型寫的，可能轉述目標裡的注入文字，所以以 `THREAT_ITEM` 片段（`:403`）走 `<untrusted_model_output>` 通道交給合成器；`ATTACK_CALL` 宣告兩種通道，所以 system prompt 依序附 `UNTRUSTED_CODE_POLICY` 與 `UNTRUSTED_MODEL_POLICY`。目標是 JS/TS 時 in-process 模式改要 `node:test` 模組（`:345-357`），Live HTTP 攻擊不論目標語言一律 Python（`:338-339`）。以下情況該威脅變 untested，且絕不發出修復呼叫（都在 `ask` 之後檢查）：code 為空或剝除圍欄後為空（`_attack_test`，`:465-486`；`:411-421`）；Live 模式下 `_reject_offending_hosts`（`:450-461`，經 `_hosts_outside_base_url`，`:198-245`）找到指向非目標主機的 URL 字面值（用 `urlsplit().hostname`，IPv6 與帶帳密的 URL 都正確解析；解析失敗一律視為違規，fail closed；loopback 主機彼此視為同一台），或同一台機器但不同連接埠的 URL（`_effective_port`，`:247-254`：有寫連接埠就用它，否則 http 是 80、https 是 443；不同連接埠就是另一個服務，例如 6379 的 redis）。
-- 非空且未違規但沒通過 `prepare_test_code` 的測試，以 `HEAL_SPEC`（`:39-51`，`HEAL_ATTEMPTS = 1`，`:38`）交給 `heal_invalid_test`（第 5.8 節，`:429-439`）附上防禦極性規則（斷言失敗即攻擊成功）做單次純文字修復；Live 模式下修復後的程式碼會再跑一次 `_reject_offending_hosts`（`:440-441`），避免修復回答混入非目標主機。修復後仍未通過檢查的程式碼原樣保留（`:442-448`），讓執行器報 ERROR 而不是默默丟掉。
-- `_code_context`（`:121-138`）以完整識別字或完整路由比對 attack_vector 與 attack_scenario 中出現的符號名稱（`named_symbols`，`vibeharness/core/threat_symbols.py:16-32`，與 SARIF 的突破位置共用同一套規則；每個鍵的正規表達式來自 `_key_pattern`，`:85-116`：`_` 與 `$` 都算識別字字元，`GET /api/x` 這種路由也能用路徑本身比對，每一種路由（含路徑本身）後面都不能接 `/` 或 `-`，只寫路徑時前面也不能（完整 URL 的 `scheme://主機:連接埠` 不算路徑），所以只有 `GET /users` 時「GET /users/admin」與「/v2/users」都不會指名它，最長的比對勝出，所以 `/api/users/:id` 不會連帶拉進 `/api/users`；只由符號組成的路徑，也就是根路由 `/` 或萬用路由 `*`，只有被引號或反引號包住（`'/'`），或是後面沒有緊接路徑字元的完整 `GET /` 形式才算，所以文字裡的「and/or」「1 * 10」或「GET /admin」絕不會指名根路由）；沒有命中時給全部符號（route 優先）；同時回傳第一個相關符號所在檔案的語言，決定測試語言。
+- **兩種模式**（`:297-312`）：`--base-url` 先經 `validate_base_url`（`:55-83`；CLI 在 `vibeharness/cli.py:656-660` 也呼叫）確認是帶主機名的 http(s) URL，否則用法錯誤（exit 5）：`urllib` 也能開 `file:`／`ftp:`／`data:`，過去 `file:///etc/hostname` 會被當成「伺服器存活」。只有使用者明確給 `--base-url` 才會 `check_server_live`（`vibeharness/agents/blackbox/scenario_builder.py:113-127`）探測（3 次、間隔 0.5 秒；任何 HTTP 狀態碼都算活著）。探測成功走 **Live HTTP**（只能對 base URL 發請求），否則走 **In-Process Contract**（import 目標直接呼叫，不開伺服器、不用網路）。預設不探測任何位址，避免攻擊腳本打到本機無關的服務。
+- 每個威脅經 `fan_out` 平行合成一個測試（live 失敗或 Ctrl-C 時尚未開始的合成不會開始；合成崩潰時記成一筆 `invalid` 的 `blackbox_test_synthesizer` 呼叫，該威脅維持 untested，`:321-329`），形狀是 `CODE_SCHEMA`（`code` 必須是字串，空字串合格；`ATTACK_CALL`，`:508-512`，整個回答就是那一個 item）。威脅模型的欄位（標題、OWASP／ATLAS 對應、攻擊向量、情境、驗證目標）是模型寫的，可能轉述目標裡的注入文字，所以以 `THREAT_ITEM` 片段（`:412`）走 `<untrusted_model_output>` 通道交給合成器；`ATTACK_CALL` 宣告兩種通道，所以 system prompt 依序附 `UNTRUSTED_CODE_POLICY` 與 `UNTRUSTED_MODEL_POLICY`。目標是 JS/TS 時 in-process 模式改要 `node:test` 模組（`:354-366`），Live HTTP 攻擊不論目標語言一律 Python（`:347-348`）。以下情況該威脅變 untested，且絕不發出修復呼叫（都在 `ask` 之後檢查）：code 為空或剝除圍欄後為空（`_attack_test`，`:474-495`；`:420-430`）；Live 模式下 `_reject_offending_hosts`（`:459-470`，經 `_hosts_outside_base_url`，`:207-254`）找到指向非目標主機的 URL 字面值（用 `urlsplit().hostname`，IPv6 與帶帳密的 URL 都正確解析；解析失敗一律視為違規，fail closed；loopback 主機彼此視為同一台），或同一台機器但不同連接埠的 URL（`_effective_port`，`:256-263`：有寫連接埠就用它，否則 http 是 80、https 是 443；不同連接埠就是另一個服務，例如 6379 的 redis）。
+- 非空且未違規但沒通過 `prepare_test_code` 的測試，以 `HEAL_SPEC`（`:39-51`，`HEAL_ATTEMPTS = 1`，`:38`）交給 `heal_invalid_test`（第 5.8 節，`:438-448`）附上防禦極性規則（斷言失敗即攻擊成功）做單次純文字修復；Live 模式下修復後的程式碼會再跑一次 `_reject_offending_hosts`（`:449-450`），避免修復回答混入非目標主機。修復後仍未通過檢查的程式碼原樣保留（`:451-457`），讓執行器報 ERROR 而不是默默丟掉。
+- `_code_context`（`:130-147`）以完整識別字或完整路由比對 attack_vector 與 attack_scenario 中出現的符號名稱（`named_symbols`，`vibeharness/core/threat_symbols.py:16-32`，與 SARIF 的突破位置共用同一套規則；每個鍵的正規表達式來自 `_key_pattern`，`:85-116`：`_` 與 `$` 都算識別字字元，`GET /api/x` 這種路由也能用路徑本身比對，每一種路由（含路徑本身）後面都不能接 `/` 或 `-`，只寫路徑時前面也不能（完整 URL 的 `scheme://主機:連接埠` 不算路徑），所以只有 `GET /users` 時「GET /users/admin」與「/v2/users」都不會指名它，最長的比對勝出，所以 `/api/users/:id` 不會連帶拉進 `/api/users`；只由符號組成的路徑，也就是根路由 `/` 或萬用路由 `*`，只有被引號或反引號包住（`'/'`），或是後面沒有緊接路徑字元的完整 `GET /` 形式才算，所以文字裡的「and/or」「1 * 10」或「GET /admin」絕不會指名根路由）；沒有命中時給全部符號（route 優先）；同時回傳第一個相關符號所在檔案的語言，決定測試語言。
 - test id：`BB-TEST-{threat_id}`，`source_ref = threat_id`，harness 用它判斷哪些威脅有測試。
 
 ---
@@ -498,7 +498,7 @@ flowchart TD
 3. 至少一個頂層 `test_*` 函式，或含 `test_*` 方法的 `Test*` 類別。
 4. 每個測試都有斷言。認可的斷言：`assert`、`raise AssertionError`、`pytest.raises`／`fail`／`warns`／`deprecated_call`／`approx`（`:17`）。`mock.assert_called_once()` 這類 `assert` 開頭的方法不算。巢狀函式裡的 `assert` 只在該函式真的被呼叫時才算（`:43-80`），否則一個從未呼叫的 helper 就能騙過閘門。每個測試函式，以及 `Test*` 類別裡的**每個** `test_*` 方法，都必須有斷言：可以直接寫，或（可遞移地）呼叫到同一模組裡含斷言的程式：以名稱呼叫的模組層級輔助函式（`check(resp)`），或以 `self.<helper>()` 呼叫的類別方法，包括繼承自同一模組中定義的基底類別的方法（`_vacuous_tests`，`:298-316`；`_class_methods`，`:319-329`；`_asserts`，`:332-355`）。有斷言的方法不能再替同類別裡空洞的方法背書，否則空洞的方法會被算成已防禦的邊界；呼叫模組外（看不到原始碼）的程式仍不算斷言證據。`_asserts` 以明確的堆疊走訪呼叫圖（不遞迴），數千層的輔助函式鏈也不會 `RecursionError`；`_parse_and_check_python` 另有保險（`:105-111`）：真的遇到 `RecursionError` 時保守地當成沒有斷言證據，絕不讓整次執行崩潰。
 
-JS/TS 測試走 `check_js_test_code`（`:440-476`，第 9.5 節）；`prepare_test_code`（`:508-522`）一次完成圍欄剝除、依語言靜態檢查與 Python 前導 `__future__` 匯入切分，生成器、合成器與執行器都用它（`check_test_code_for`，`:479-484`，保留單純的依語言檢查入口）。
+JS/TS 測試走 `check_js_test_code`（`:440-476`，第 9.5 節）；`prepare_test_code`（`:522-536`）一次完成圍欄剝除、依語言靜態檢查與 Python 前導 `__future__` 匯入切分，生成器、合成器與執行器都用它（`check_test_code_for`，`:479-484`，保留單純的依語言檢查入口）。
 - 安裝檢查是粗規則（CODING_STANDARDS 第 8 條，`_unreadable_call`／`_js_unreadable_call`）：啟動行程、動態執行，以及把能力模組當值傳遞，不論參數為何都以「無法檢查」拒絕：匯入 `_REFUSED_MODULES`、`from X import *`、os／asyncio 的 `_PROCESS_ATTRS`、任何參考 `_DYNAMIC_BUILTINS` 的寫法、名稱不是字面值或是能力模組的 getattr 一類、從其他物件取得 `.os`／`.sys`（`_REACHABLE_MODULE_ATTRS`）、以字面值呼叫 `import_module`／`spec_from_file_location` 以外的 importlib 用法、把能力模組當值使用、透過查表的呼叫；JS 端是 child_process／worker_threads／`node:` 的 vm 一類模組、eval、Function、getBuiltinModule、createRequire、process.binding，以及名稱不是字面值的 require／import()。這是品質閘門（擋下模型幻想出來的套件），不是隔離：隔離是沙盒的事。
 
 ### 9.2 執行器（`vibeharness/runners/test_executor.py`）
@@ -798,7 +798,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:10`�
 | 交叉驗證 | verifier × 每 15 筆 | `vibeharness/agents/whitebox/debater.py:165-170` | `NO_REPLY`：該批零票 |
 | 白箱測試生成 | 每筆 finding | `vibeharness/agents/whitebox/test_generator.py:132-145` | `([], False)`：該發現進回傳的 `GeneratedTests.findings_without_model_tests` |
 | 威脅建模 | 每批符號 | `vibeharness/agents/blackbox/threat_modeler.py:317-326` | `NO_REPLY`：略過該批，報告層級欄位取自下一個可用的批次 |
-| 攻擊合成 | 每個威脅 | `vibeharness/agents/blackbox/scenario_builder.py:312-320` | `None`：該威脅 untested |
+| 攻擊合成 | 每個威脅 | `vibeharness/agents/blackbox/scenario_builder.py:321-329` | `None`：該威脅 untested |
 
 其他確定性措施：偵測語言排序、`ai_components` 排序、靜態 finding 排序、去重結果排序、跨批威脅合併，以及摘要與部分報告中經 `sorted_call_log` 排序的 `agent_calls`（`call_log` 本身仍是完成順序）。
 
@@ -1025,7 +1025,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 
 ## 18. 附錄
 
-行號對應 commit `ef89d43` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
+行號對應 commit `0a1366c` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
 
 ### 18.1 關鍵常數
 
@@ -1058,7 +1058,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 | `MAX_PROBES` | 10 | `vibeharness/agents/whitebox/test_generator.py:94` |
 | `HEAL_ATTEMPTS`（修復次數上限） | 2（白箱）／1（黑箱） | `vibeharness/agents/whitebox/test_generator.py:70`、`vibeharness/agents/blackbox/scenario_builder.py:38` |
 | `HEAL_CODE_TOKENS`（修復提示帶的測試估計大小，不是上限） | 1200 | `vibeharness/core/agent_call.py:206` |
-| `PROBE_ATTEMPTS`／`PROBE_RETRY_DELAY_SEC` | 3／0.5 | `vibeharness/agents/blackbox/scenario_builder.py:102-103` |
+| `PROBE_ATTEMPTS`／`PROBE_RETRY_DELAY_SEC` | 3／0.5 | `vibeharness/agents/blackbox/scenario_builder.py:110-111` |
 | `TIMEOUT_EXIT_CODE`／`EXECUTION_FAILURE_EXIT_CODE` | 124／125 | `vibeharness/core/sandbox.py:25-28` |
 | `_POST_KILL_DRAIN_SECONDS` | 5.0 | `vibeharness/core/sandbox.py:35` |
 | `MIN_NODE_VERSION`／`MIN_NODE_VERSION_TS` | 20.0.0／22.6.0 | `vibeharness/core/_sandbox_node.py:33-34` |
@@ -1110,7 +1110,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - `vibeharness/core/stdio.py`：`force_utf8_stdio` 13
 - `vibeharness/core/mutation.py`：`find_mutation_sites` 101、`apply_mutation` 150、`select_sites` 171、`eligible_tests` 188、`_copy_ignore` 205、`_copy_size` 228、`run_mutation_testing` 252
 - `vibeharness/core/codecontext.py`：`estimate_tokens` 32、`truncate_to_tokens` 37、`target_root` 57、`import_root` 96、`module_import_name` 118、`language_for_file` 141、`target_file_url` 152、`js_module_kind` 179、`js_exported_names` 211、`import_instructions` 238、`js_import_instructions` 268、`class_skeleton` 298、`symbol_source` 330、`render_symbol` 338、`render_symbols` 357、`batch_symbols` 393、`file_source` 417
-- `vibeharness/core/codecheck.py`：`strip_code_fences` 20、`_has_assertion` 43、`_parse_and_check_python` 83、`check_test_code` 117、`_package_install_call` 273、`_vacuous_tests` 298、`_class_methods` 319、`_asserts` 332、`check_js_test_code` 440、`check_test_code_for` 479、`split_future_imports` 487、`prepare_test_code` 508
+- `vibeharness/core/codecheck.py`：`strip_code_fences` 20、`_has_assertion` 43、`_parse_and_check_python` 83、`check_test_code` 117、`_package_install_call` 273、`_vacuous_tests` 298、`_class_methods` 319、`_asserts` 332、`check_js_test_code` 440、`check_test_code_for` 479、`split_future_imports` 487、`prepare_test_code` 522
 - `vibeharness/core/sanitize.py`：`strip_invisible` 132、`find_invisible` 140、`_query_host` 281、`_url_credentials` 294、`_is_loopback_host` 358、`_is_example_host` 373、`is_placeholder_credential` 385、`find_secrets` 417、`redact_secrets` 438、`_zh_descriptive` 735、`_zh_app_logic` 754、`_hot_lines` 1099、`find_injection_markers` 1124、`prepare_untrusted_code` 1171、`untrusted_block` 1220、`untrusted_model_block` 1241、`clean_model_text` 1255、`sanitize_prompt_field` 1274、`markdown_safe` 1291
 - `vibeharness/core/sandbox.py`：`SandboxRun` 61、`Sandbox` 82、`filter_custom_env` 120、`build_safe_env` 137、`sandbox_home_env` 146、`sandbox_temp_env` 184、`harden_harness_process` 217、`_read_capture` 291、`execute_pytest_files` 604、`_effective_timeout` 754、`_after_timeout` 833、`_after_output_cap` 837、`_limits` 866、`_apply_limits` 883、`_run` 922、`_wait_for_exit` 982、`_wait_kqueue` 1040、`_kill_tree` 1067
 - `vibeharness/core/_sandbox_docker.py`：`rewrite_host_paths` 35、`DockerSandbox._verify_available` 125、`_user` 200、`DockerSandbox._build_command` 213、`_docker_run_prefix` 244
@@ -1130,7 +1130,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - `vibeharness/agents/whitebox/debater.py`：`plan` 75、`_assigned_findings` 90、`_rules_on` 98、`_chunks` 107、`_call_count` 113、`arbitrate` 121、`_verify` 258、`_build_listing` 290、`_code_context` 313、`verdicts_schema` 340、`_verify_call` 346
 - `vibeharness/agents/whitebox/test_generator.py`：`plan` 99、`generate_tests_for_findings` 116、`_tests_for_finding` 202、`_validate_and_heal` 288、`_has_required_params` 333、`build_offline_probes` 357、`is_usable_test` 45、`_test_drafts` 475、`TESTS_CALL` 501
 - `vibeharness/agents/blackbox/threat_modeler.py`：`_batches` 44、`_listing` 52、`_stride_category` 91、`_rules_guidance` 152、`_llm_rules_guidance` 186、`plan` 243、`model_system` 255、`_merge_duplicate_threats` 356、`_threat_drafts` 390、`_assign_threat_ids` 439、`THREAT_MODEL_CALL` 532、`_simulated_threat_model` 464
-- `vibeharness/agents/blackbox/scenario_builder.py`：`validate_base_url` 54、`check_server_live` 104、`_code_context` 120、`_hosts_outside_base_url` 197、`_effective_port` 247、`plan` 255、`build_test_cases_from_threats` 271、`_test_for_threat` 321、`_reject_offending_hosts` 450、`_attack_test` 464、`_simulated_attack_test` 488、`ATTACK_CALL` 499
+- `vibeharness/agents/blackbox/scenario_builder.py`：`validate_base_url` 54、`check_server_live` 112、`_code_context` 129、`_hosts_outside_base_url` 206、`_effective_port` 256、`plan` 264、`build_test_cases_from_threats` 280、`_test_for_threat` 330、`_reject_offending_hosts` 459、`_attack_test` 473、`_simulated_attack_test` 497、`ATTACK_CALL` 508
 - `vibeharness/core/votes.py`：`parse_index` 16、`is_usable_vote` 34、`votes_schema` 44、`map_votes` 56、`voting_call` 79
 - `vibeharness/agents/blackbox/hardening.py`：`_classification_call` 82、`HardeningClassifier` 92、`classify` 132、`_prepare` 183
 - `vibeharness/runners/test_executor.py`：`SuiteResult` 59、`_js_sandbox_or_none` 195、`execute_test_suite` 216、`run_mutant_batch` 259、`_run_group` 331、`_run_individually` 455、`_js_coverage_or_none` 488、`_per_test_budget` 498、`_run_js_modules` 509
