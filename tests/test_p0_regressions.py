@@ -730,6 +730,10 @@ def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body)
     ("import unittest\n\nclass BankCase(unittest.TestCase):\n    def test_v(self):\n        pass\n", "BankCase.test_v"),
     ("test_l = lambda: None\n", "test_l"),
     ("class _Hidden:\n    def test_v(self):\n        pass\n\nTestAlias = _Hidden\n", "TestAlias.test_v"),
+    ("class Base:\n    class TestB:\n        def test_n(self):\n            pass\n\n"
+     "class TestA(Base):\n    def test_r(self):\n        assert True\n", "TestA.TestB.test_n"),
+    ("class TestA:\n    test_l = lambda self: None\n", "TestA.test_l"),
+    ("def _h():\n    pass\n\ntest_a = _h\n\ndef _h():\n    assert True\n", "test_a"),
 ])
 def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is_refused(source, name):
     # pytest 預設的收集比 `test_*` 寬：`test` 前綴、綁到函式的模組屬性、巢狀的 `Test*` 類別、任何 unittest.TestCase
@@ -749,6 +753,8 @@ def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is
     "class helper(object):\n    def test_x(self):\n        pass\n",
     "test_cases = [(1, 2), (3, 4)]\ntest_url = f\"http://{1}\"\n",
     "import os\n\nTEST_URL = os.environ.get('U')\n",
+    "test_amount = -5\ntest_total = 2 * 50\ntest_name = 'a' + 'b'\n",
+    "from unittest import TestCase\nimport testing_utils\n",
 ])
 def test_helpers_pytest_does_not_collect_are_not_checked(source):
     # 守護：pytest 不收集的輔助函式、小寫類別（基底是 object 也一樣）、有 __init__ 的 Test* 類別、綁到字面值的 test*
@@ -765,6 +771,8 @@ def test_helpers_pytest_does_not_collect_are_not_checked(source):
     ("import config\n\ntest_url = config.URL\n", "test_url"),
     ("from helpers import make\n\ntest_made = make\n", "test_made"),
     ("def _f():\n    pass\n\ntest_a, test_b = _f, _f\n", "test_a, test_b"),
+    ("from helpers import test_x\n", "test_x"),
+    ("from helpers import make as test_made\n", "test_made"),
 ])
 def test_a_test_attribute_bound_to_a_value_the_gate_cannot_read_is_refused(source, names):
     # pytest 會收集綁到函式的 test* 屬性；值是呼叫、屬性、匯入的名稱或拆解指派時，閘門讀不出它是不是測試，
@@ -773,7 +781,7 @@ def test_a_test_attribute_bound_to_a_value_the_gate_cannot_read_is_refused(sourc
     # or an unpacking assignment the gate cannot tell whether it is a test, so it refuses (CODING_STANDARDS rule 8, #404)
     is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\n" + source)
     assert not is_valid
-    assert f"could not check whether module attribute(s) {names} are tests" in problem
+    assert f"could not check whether attribute(s) {names} are tests" in problem
 
 
 def test_a_test_class_with_an_init_keeps_its_test_underscore_methods_checked():
@@ -789,7 +797,7 @@ def test_a_test_class_with_an_init_keeps_its_test_underscore_methods_checked():
     assert "without any assertion: TestHelper.test_v" in problem
 
 
-# --- 閘道來源紀錄---------------------------------------------------------------
+# --- 閘道來源紀錄 ---------------------------------------------------------------
 # --- Gateway provenance -----------------------------------------------------
 
 def test_live_mode_without_key_raises(monkeypatch):
