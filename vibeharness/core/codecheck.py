@@ -129,11 +129,14 @@ def _collected_class_tests(cls: ast.ClassDef, name: str, classes: Dict[str, ast.
     stack = [(cls, name)]
     while stack:
         current, prefix = stack.pop()
+        # pytest 看的是類別綁定的名稱（`TestAlias = _Hidden` 的 `TestAlias`），不是 class 敘述裡的名稱
+        # pytest goes by the name the class is bound to (`TestAlias` of `TestAlias = _Hidden`), not the class statement's
+        bound = prefix.rsplit(".", 1)[-1]
         methods = _class_methods(current, classes, {current.name})
-        pytest_class = current.name.startswith("Test") and not {"__init__", "__new__"} & methods.keys()
+        pytest_class = bound.startswith("Test") and not {"__init__", "__new__"} & methods.keys()
         if pytest_class or _may_be_testcase(current, classes):
             method_prefix = "test"
-        elif current.name.startswith("Test"):
+        elif bound.startswith("Test"):
             method_prefix = "test_"
         else:
             continue

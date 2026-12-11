@@ -728,6 +728,8 @@ def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body)
     ("class TestA:\n    def test_real(self):\n        assert True\n\n"
      "    class TestB:\n        def test_nested(self):\n            pass\n", "TestA.TestB.test_nested"),
     ("import unittest\n\nclass BankCase(unittest.TestCase):\n    def test_v(self):\n        pass\n", "BankCase.test_v"),
+    ("test_l = lambda: None\n", "test_l"),
+    ("class _Hidden:\n    def test_v(self):\n        pass\n\nTestAlias = _Hidden\n", "TestAlias.test_v"),
 ])
 def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is_refused(source, name):
     # pytest 預設的收集比 `test_*` 寬：`test` 前綴、綁到函式的模組屬性、巢狀的 `Test*` 類別、任何 unittest.TestCase
@@ -744,13 +746,47 @@ def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is
     "def helper():\n    pass\n",
     "class lowercase:\n    def test_x(self):\n        pass\n",
     "class TestHelper:\n    def __init__(self):\n        self.n = 1\n\n    def testv(self):\n        pass\n",
+    "class helper(object):\n    def test_x(self):\n        pass\n",
+    "test_cases = [(1, 2), (3, 4)]\ntest_url = f\"http://{1}\"\n",
+    "import os\n\nTEST_URL = os.environ.get('U')\n",
 ])
 def test_helpers_pytest_does_not_collect_are_not_checked(source):
-    # 守護：pytest 不收集的輔助函式、小寫類別、有 __init__ 的 Test* 類別不會讓模組被拒（在 master 上也是綠的，#404）
-    # Guard: a helper, a lower-case class and a Test* class with an __init__, which pytest does not collect, do not
-    # make the module fail (green on master too, #404)
+    # 守護：pytest 不收集的輔助函式、小寫類別（基底是 object 也一樣）、有 __init__ 的 Test* 類別、綁到字面值的 test*
+    # 屬性與大寫的 TEST_ 常數不會讓模組被拒（在 master 上也是綠的，#404）
+    # Guard: a helper, a lower-case class (with `object` as its base too), a Test* class with an __init__, test*
+    # attributes bound to a literal and an upper-case TEST_ constant, which pytest does not collect, do not make the
+    # module fail (green on master too, #404)
     is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\n" + source)
     assert is_valid, problem
+
+
+@pytest.mark.parametrize("source, names", [
+    ("from pathlib import Path\n\ntest_dir = Path('.')\n", "test_dir"),
+    ("import config\n\ntest_url = config.URL\n", "test_url"),
+    ("from helpers import make\n\ntest_made = make\n", "test_made"),
+    ("def _f():\n    pass\n\ntest_a, test_b = _f, _f\n", "test_a, test_b"),
+])
+def test_a_test_attribute_bound_to_a_value_the_gate_cannot_read_is_refused(source, names):
+    # pytest 會收集綁到函式的 test* 屬性；值是呼叫、屬性、匯入的名稱或拆解指派時，閘門讀不出它是不是測試，
+    # 所以拒絕（CODING_STANDARDS 第 8 條，#404）
+    # pytest collects a test* attribute bound to a function; when the value is a call, an attribute, an imported name
+    # or an unpacking assignment the gate cannot tell whether it is a test, so it refuses (CODING_STANDARDS rule 8, #404)
+    is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\n" + source)
+    assert not is_valid
+    assert f"could not check whether module attribute(s) {names} are tests" in problem
+
+
+def test_a_test_class_with_an_init_keeps_its_test_underscore_methods_checked():
+    # 守護：pytest 不收集有 __init__ 的 Test* 類別，但閘門照舊檢查它的 test_ 方法，不比 master 寬鬆
+    # （CODING_STANDARDS 第 5 條；在 master 上也是綠的，#404）
+    # Guard: pytest does not collect a Test* class with an __init__, but the gate still checks its test_ methods, so
+    # it is no looser than master (CODING_STANDARDS rule 5; green on master too, #404)
+    is_valid, problem = check_test_code(
+        "def test_ok():\n    assert 1 + 1 == 2\n\n"
+        "class TestHelper:\n    def __init__(self):\n        self.n = 1\n\n    def test_v(self):\n        pass\n"
+    )
+    assert not is_valid
+    assert "without any assertion: TestHelper.test_v" in problem
 
 
 # --- 閘道來源紀錄---------------------------------------------------------------
