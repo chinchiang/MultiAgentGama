@@ -711,6 +711,7 @@ def test_pytest_helpers_imported_under_another_name_still_count(imports, body):
 @pytest.mark.parametrize("imports, body", [
     ("from pytest import raises as r", "    with r(ValueError):\n        bank.withdraw(10, -5)\n"),
     ("from pytest import warns as w", "    with w(UserWarning):\n        bank.withdraw(10, -5)\n"),
+    ("from pytest import fail as f", "    if bank.withdraw(10, -5) < 10:\n        f('withdraw accepted a negative amount')\n"),
     ("import pytest.mark", "    with pytest.raises(ValueError):\n        bank.withdraw(10, -5)\n"),
 ])
 def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body):
