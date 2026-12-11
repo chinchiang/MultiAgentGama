@@ -774,6 +774,7 @@ def test_helpers_pytest_does_not_collect_are_not_checked(source):
     ("def _f():\n    pass\n\ntest_a, test_b = _f, _f\n", "test_a, test_b"),
     ("from helpers import test_x\n", "test_x"),
     ("from helpers import make as test_made\n", "test_made"),
+    ("class TestA:\n    test_data = dict(a=1)\n", "TestA.test_data"),
 ])
 def test_a_test_attribute_bound_to_a_value_the_gate_cannot_read_is_refused(source, names):
     # pytest 會收集綁到函式的 test* 屬性；值是呼叫、屬性、匯入的名稱或拆解指派時，閘門讀不出它是不是測試，
