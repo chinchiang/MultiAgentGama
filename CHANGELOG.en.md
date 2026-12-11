@@ -19,6 +19,9 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- The local subprocess sandbox (`LocalSubprocessSandbox`) now resolves relative and empty entries in the caller's `PYTHONPATH` against VibeHarness's working directory before appending them after the target copy and its parent, preventing them from resolving against the temporary target copy (#379).
+- Without `-v`/`--verbose`, `litellm` loggers (`LiteLLM`, `LiteLLM Router`, `LiteLLM Proxy`) now log at `WARNING` and above through VibeHarness's safe formatter with `litellm.suppress_debug_info = True` (suppressing the raw feedback banner); passing `-v` enables `DEBUG`/`INFO` logging for both VibeHarness and `litellm` (#382).
+- Failed `--check-models` exception lines now include the settings-derived attempt budget (`最多 N 次嘗試 ／ up to N attempts`, computed from `num_retries + 1`) so retry budgets are visible without raw provider logs (#383).
 - White-box finding deduplication (`deduplicate_findings`) now normalizes canonical OWASP ID prefixes (so `API1:2023` and `API1:2023 - BOLA` merge) and excludes the audited symbol's own name from distinct identifier anchors, reducing over-splitting of identical defects (#390).
 - When every verifier returns valid `unsure` votes, the debate summary now reports `all verifier votes unsure` instead of `no usable verifier output` (still fail-closed, keeping all findings); final Markdown/JSON reports and SARIF are now written atomically via same-directory temp files and `os.replace`; and the `local_subprocess` `node_modules` symlink caveat is explicitly documented in `docs/design*.md` (#392).
 - JS/TS static taint tracking (`VH-AI-006`) now scopes tainted variables per brace-delimited lexical block so a tainted `res` in one function no longer flags unrelated handlers in the same file, and now detects bare reassignments, multi-line derived assignments and direct inline sink calls (#389).

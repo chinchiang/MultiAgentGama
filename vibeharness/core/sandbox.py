@@ -798,7 +798,11 @@ class LocalSubprocessSandbox:
         paths_to_inject = [base_dir, os.path.dirname(base_dir)]
         existing_pythonpath = os.environ.get("PYTHONPATH", "")
         if existing_pythonpath:
-            paths_to_inject.append(existing_pythonpath)
+            # 呼叫端的相對路徑與空白項目一律相對於 VibeHarness 啟動時的工作目錄解析，避免落進目標複本（#379）
+            # Resolve the caller's relative and empty entries against VibeHarness's cwd, never the target copy (#379)
+            caller_cwd = os.getcwd()
+            for entry in existing_pythonpath.split(os.pathsep):
+                paths_to_inject.append(entry if os.path.isabs(entry) else os.path.abspath(os.path.join(caller_cwd, entry)))
         env = build_safe_env({
             "PYTHONPATH": os.pathsep.join(paths_to_inject),
             # 讓涵蓋率資料不落在目標目錄裡

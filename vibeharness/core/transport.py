@@ -9,6 +9,7 @@ The gateway (core/llm_gateway.py) keeps all of the policy: the mode, the budget,
 primary / fallback model attempts, re-asks and provenance; it calls `ModelTransport.complete` once per candidate model.
 An adapter that fails raises, and the gateway tries the next candidate. This module is the only one that knows
 litellm exists."""
+import logging
 import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Protocol
@@ -27,6 +28,18 @@ try:
     import litellm
 except ImportError:  # pragma: no cover - litellm 是選用的執行期相依套件 ／ litellm is an optional runtime dependency
     litellm = None  # type: ignore[assignment]
+else:
+    # litellm 匯入時會替自家 logger 掛上獨立 handler 並保留 propagate，造成重複輸出與繞過 SafeLogFormatter；
+    # 這裡依目前 root logger 等級一併收斂並於非 DEBUG 時停用 feedback banner（#382）
+    # litellm attaches its own handlers on import while leaving propagation on, duplicating records outside SafeLogFormatter;
+    # align them with the active root level and suppress the feedback banner unless DEBUG is enabled (#382)
+    _verbose = logging.getLogger().level <= logging.DEBUG
+    litellm.suppress_debug_info = not _verbose
+    for _ll_name in ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy"):
+        _ll_logger = logging.getLogger(_ll_name)
+        _ll_logger.handlers.clear()
+        _ll_logger.propagate = True
+        _ll_logger.setLevel(logging.DEBUG if _verbose else logging.WARNING)
 
 
 @dataclass(frozen=True)
