@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-11
+
 ### 資安
 
 - 突變測試記錄的原始碼行與變異行（`MutantResult.original`／`mutated`）以及 CLI 意外例外出口（`_crash_exit`）現在在寫入報告或 stderr 前均先經過 `redact_secrets` 遮蔽機密；`action_runner` 改以專屬 0700 暫存目錄存放 `--summary-json` 並於 `_written` 拒絕符號連結；沙盒 `custom_env` 黑名單擴充攔截 pytest／python／node／proxy 變數，且改以不覆蓋沙盒自設鍵（如 `HOME`、`TMPDIR`、`PATH`）的方式併入環境（GHSA-xchq-65p5-52fc）。
@@ -835,7 +837,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.14.0...v0.15.0

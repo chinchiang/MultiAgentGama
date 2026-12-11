@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-11
+
 ### Security
 
 - Mutation testing source lines (`MutantResult.original` / `mutated`) and CLI unexpected-exception output (`_crash_exit`) now pass through `redact_secrets` before reaching reports or stderr; `action_runner` now places `--summary-json` inside a private 0700 `mkdtemp` directory and rejects symlinks in `_written`; and sandbox `custom_env` now blocks pytest/python/node/proxy variables and never overrides sandbox-owned keys such as `HOME`, `TMPDIR` and `PATH` (GHSA-xchq-65p5-52fc).
@@ -835,7 +837,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.14.0...v0.15.0
