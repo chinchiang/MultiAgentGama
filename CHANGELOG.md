@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修正
+
+- 產生的 Python 測試的執行前檢查，不再把從未被使用的 `pytest.raises`、`warns`、`deprecated_call` 呼叫，以及任何 `pytest.approx`，算成斷言。單獨的 `pytest.raises(ValueError)` 只建出一個從未進入的 context manager，所以什麼都沒檢查的測試也能通過檢查、以 PASSED 執行，被當成已防禦的邊界。這三個現在只有指向 pytest（任何 `import pytest [as x]` 底下的 `pytest.<名稱>`，或從 pytest 匯入的名稱），而且當成 `with` 的 context 或交給它一個 callable（`pytest.raises(ValueError, f, 1)`）時才算；`pytest.approx` 只透過比較它的那個 `assert` 算數；`pytest.fail` 照舊。這樣的測試現在會以沒有斷言被拒，並回報為無法執行（#403）。
+
 ## [0.18.0] - 2026-12-11
 
 ### 資安
