@@ -345,3 +345,90 @@ def test_threat_modeler_and_generators_keep_target_routes_and_names_inside_sanit
     assert "\u3164" not in header_part and "<U+3164>" in header_part
     assert fake_secret not in header_part and "</untrusted_target_code>" not in header_part
     assert "\nNextLine" not in header_part
+
+
+def test_check_server_live_does_not_follow_redirects():
+    """`check_server_live` 探測目標伺服器時不應跟隨 30x 重新導向去連線第二台主機（#391）。
+    `check_server_live` must not follow 30x redirects to probe a second host (#391)."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+    from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
+
+    target_hits = []
+
+    class _TargetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            target_hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    target_server = HTTPServer(("127.0.0.1", 0), _TargetHandler)
+    target_url = f"http://127.0.0.1:{target_server.server_port}/internal"
+
+    class _RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", target_url)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    redirect_server = HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    redirect_url = f"http://127.0.0.1:{redirect_server.server_port}/"
+
+    t1 = threading.Thread(target=target_server.serve_forever, daemon=True)
+    t2 = threading.Thread(target=redirect_server.serve_forever, daemon=True)
+    t1.start()
+    t2.start()
+    try:
+        builder = ThreatScenarioBuilder(LLMGateway(CONFIG, execution_mode="mock"))
+        assert builder.check_server_live(redirect_url, timeout_sec=2.0) is True
+        assert target_hits == []
+    finally:
+        redirect_server.shutdown()
+        target_server.shutdown()
+        redirect_server.server_close()
+        target_server.server_close()
+
+
+def test_syntax_broken_ssrf_draft_heals_without_relying_on_english_substring(scripted, tmp_path, monkeypatch):
+    """語法毀損的黑箱初稿應依結構化語法檢查延後主機驗證並進入自癒，不依賴錯誤文字含 'syntax' 子字串（#391）。
+    A syntax-broken black-box draft must defer host rejection and enter healing via structured syntax checking rather than matching 'syntax' in error prose (#391)."""
+    from vibeharness.agents.blackbox import scenario_builder as sb_mod
+    from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
+    from vibeharness.core.models import CallKind
+
+    broken_ssrf = 'def test_ssrf(:\n    payload = "http://169.254.169.254/latest"\n'
+    healed_ssrf = (
+        'import requests\n'
+        'def test_ssrf():\n'
+        '    r = requests.post("http://127.0.0.1:8080/fetch", json={"url": "http://169.254.169.254/latest"})\n'
+        '    assert r.status_code == 400\n'
+    )
+
+    real_prepare = sb_mod.prepare_test_code
+
+    def localized_prepare(code, language="python"):
+        cleaned, problem, pre, body = real_prepare(code, language)
+        if problem is not None:
+            return cleaned, "無法解析", pre, body
+        return cleaned, None, pre, body
+
+    monkeypatch.setattr(sb_mod, "prepare_test_code", localized_prepare)
+    monkeypatch.setattr(ThreatScenarioBuilder, "check_server_live", lambda self, url, timeout_sec=1.0: True)
+
+    def reply(req):
+        if req.kind is CallKind.HEAL:
+            return healed_ssrf
+        return {"code": broken_ssrf}
+
+    gw = LLMGateway(CONFIG, execution_mode="live", transport=scripted({"blackbox_test_synthesizer": reply}))
+    tests = ThreatScenarioBuilder(gw).build_test_cases_from_threats(
+        [_threat("T-SSRF")], base_url="http://127.0.0.1:8080", root_dir=str(tmp_path),
+    )
+    assert len(tests) == 1
+    assert [r.kind for r in gw.call_log] == ["synthesizer", "heal"]

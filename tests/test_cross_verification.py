@@ -407,3 +407,31 @@ def test_all_unsure_verifier_votes_do_not_report_no_usable_output(tmp_path, scri
     assert [f.finding_id for f in result.confirmed_findings] == ["F1"]
     assert "no usable verifier output" not in result.consensus_summary
     assert "all verifier votes unsure" in result.consensus_summary
+
+
+def test_single_reviewer_alias_switching_to_fallback_still_reports_single_reviewer_gap(clean_live_run, monkeypatch):
+    """單一審查者別名在批次間切換備援模型時，不應把同一別名計成兩個審查者而清除 SINGLE_REVIEWER_MODEL（#384）。
+    A single reviewer alias switching to its fallback between batches must not duplicate the alias or clear SINGLE_REVIEWER_MODEL (#384)."""
+    from threading import Event
+    from clean_live import respond
+    from vibeharness.agents.whitebox.multi_reviewer import HeterogeneousReviewerEnsemble
+
+    switched = Event()
+    monkeypatch.setattr(HeterogeneousReviewerEnsemble, "BATCH_MAX_SYMBOLS", 1)
+
+    def configure(cfg):
+        for agent in list(cfg["agents"]):
+            if agent.startswith("whitebox_reviewer_") and agent != "whitebox_reviewer_deepseek":
+                del cfg["agents"][agent]
+
+    def answer(system, user):
+        if "white-box AI code auditor" in system and "def subtract(" in user and not switched.is_set():
+            switched.set()
+            raise RuntimeError("primary unavailable for this batch")
+        return respond(system, user)
+
+    summary = clean_live_run(config=configure, responder=answer, files={"other.py": "def subtract(a, b):\n    return a - b\n"})
+    assert switched.is_set()
+    assert summary.reviewer_models == ["deepseek"]
+    assert summary.overall_status == "INCONCLUSIVE"
+    assert any("Only one distinct reviewer model (deepseek)" in r for r in summary.inconclusive_reasons), summary.inconclusive_reasons

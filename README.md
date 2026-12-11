@@ -170,7 +170,7 @@ VibeHarness 本身就是一個 LLM 應用：待審程式碼是每個審查、驗
 | 動態 DAST／Fuzzing 代理 | 未實作；黑箱測試由威脅模型逐項生成 pytest 攻擊腳本 |
 | Hypothesis 性質測試 | 未內建成測試策略；模型可自行生成：Docker 沙盒映像已附 `hypothesis`（以雜湊鎖定在 `docker/sandbox-requirements.txt`），本機沙盒則需目標環境自行安裝 |
 | `e2b` 沙盒 | 未實作；`sandbox_provider` 支援 `local_subprocess` 與 `docker`，其他值會直接報錯 |
-| JS/TS 的 TypeScript 與第三方套件 | JS/TS 測試已可生成並以 Node 執行，也收集行涵蓋率（見核心特性第 7 點「JS/TS 動態測試執行」）；TypeScript 只做型別剝除（enum、namespace、參數屬性、裝飾器、tsconfig 路徑別名不支援）；Docker 沙盒內 ESM 的裸 specifier 無法解析（只有 CommonJS 吃 `NODE_PATH`） |
+| JS/TS 的 TypeScript 與第三方套件 | JS/TS 測試已可生成並以 Node 執行，也收集行涵蓋率（見核心特性第 7 點「JS/TS 動態測試執行」）；TypeScript 只做型別剝除（enum、namespace、參數屬性、裝飾器、tsconfig 路徑別名不支援）；Docker 沙盒在目標 `node_modules` 為實體目錄時唯讀掛載至 `/sandbox/node_modules` 以解析 ESM 裸 specifier，若為符號連結或不存在則無法解析（CommonJS 另吃 `NODE_PATH`） |
 | JSX 詞法分析的範圍 | lexer 只在 `.js`／`.jsx`／`.mjs`／`.cjs`／`.tsx` 的運算式位置把 `<` 當成 JSX（`.ts` 的 `<T>x` 是型別斷言）；不是合法 JSX 的 `<` 改回一般詞法分析，已知的 TS 泛型開頭（`<T,>`、`<T extends U>`）不會嘗試，巢狀超過 120 層的元素也照一般程式碼處理；失敗的嘗試共用一份檔案大小 4 倍（至少 256 000 字元）的掃描預算，用完後其餘的 `<` 都照一般程式碼處理。超出上限、lexer 無法完成的檔案會略過並列為解析失敗（證據缺口） |
 | VH-AI-006 的範圍 | 污染只在同一個函式或模組範疇內追蹤；只綁定到字串常數的名稱以整個檔案解析，而不是依各範疇；包裝程式、執行器與直譯器的選項表是人工整理的，表外的工具或選項可能判斷錯誤；把模型輸出當成引數注入到本身安全的程式（git 的子命令與引數、`tar`、`make` 等的選項）不在範圍內 |
 | 啟用 userns-remap 的 Docker 沙盒 | harness 以 root 執行時，執行目錄交給容器的 `nobody`（uid 65534、權限 0700）；啟用 `userns-remap` 的 Docker daemon 會把這個 `nobody` 對應到另一個主機 uid，結果寫不進報告：請對它停用 userns-remap，或以非 root 使用者執行 harness（容器就以同一個 uid 執行） |

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from vibeharness.core.models import ThreatItem, GeneratedTest, CodeSymbol, text_or
 from vibeharness.core.model_output import STRING, OutputSchema
 from vibeharness.core.llm_gateway import LLMGateway
-from vibeharness.core.codecheck import prepare_test_code
+from vibeharness.core.codecheck import has_syntax_error, prepare_test_code
 from vibeharness.core.i18n import bi, prompt_text
 from vibeharness.core.codecontext import render_symbols, import_instructions, language_for_file, target_root
 from vibeharness.core.threat_symbols import named_symbols
@@ -82,6 +82,14 @@ def validate_base_url(base_url: str) -> str:
     return base_url.strip()
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """探測目標伺服器是否存活時不跟隨 30x 重新導向，避免主機端被導向探測內網主機（#391）。
+    Do not follow 30x redirects while probing whether the target server is live so the host never probes redirect targets (#391)."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
 class ThreatScenarioBuilder:
     """
     直接從威脅建模矩陣（STRIDE 與 OWASP 的發現）合成可執行的黑箱安全測試套件。
@@ -102,15 +110,16 @@ class ThreatScenarioBuilder:
     PROBE_RETRY_DELAY_SEC = 0.5
 
     def check_server_live(self, base_url: str, timeout_sec: float = 1.0) -> bool:
-        """探測目標 HTTP 伺服器是否可連線（對啟動緩慢的情況做短暫重試）。
-        Probes whether the target HTTP server is reachable (with short retries for slow starts)."""
+        """探測目標 HTTP 伺服器是否可連線（對啟動緩慢的情況做短暫重試，且不跟隨 30x 重新導向；#391）。
+        Probes whether the target HTTP server is reachable (with short retries for slow starts, never following 30x redirects; #391)."""
+        opener = urllib.request.build_opener(_NoRedirectHandler())
         for attempt in range(self.PROBE_ATTEMPTS):
             try:
                 req = urllib.request.Request(base_url, headers={"User-Agent": "VibeHarness-HealthCheck"})
-                with urllib.request.urlopen(req, timeout=timeout_sec):
+                with opener.open(req, timeout=timeout_sec):
                     return True
             except urllib.error.HTTPError:
-                return True  # 任何 HTTP 狀態（'/' 的 404、500 等）都代表伺服器有回應 ／ Any HTTP status (404 on '/', 500, ...) means the server answered
+                return True  # 任何 HTTP 狀態（含 30x、'/' 的 404、500 等）都代表伺服器有回應 ／ Any HTTP status (30x, 404 on '/', 500, ...) means the server answered
             except Exception:
                 if attempt < self.PROBE_ATTEMPTS - 1:
                     time.sleep(self.PROBE_RETRY_DELAY_SEC)
@@ -423,7 +432,7 @@ class ThreatScenarioBuilder:
         # 語法合法但指向非目標主機的初稿仍在修復前拒絕，不浪費修復呼叫（#340）
         # Defer host check until post-heal only on syntax errors (where AST parse fails and falls back to raw code);
         # syntactically valid drafts hitting offending hosts are still rejected pre-heal with 0 heal calls (#340)
-        syntax_broken = problem is not None and "syntax" in problem.lower()
+        syntax_broken = problem is not None and has_syntax_error(cleaned_code, language)
         if not syntax_broken and server_is_live and self._reject_offending_hosts(threat.threat_id, cleaned_code, base_url or ""):
             return None
         if problem is not None:

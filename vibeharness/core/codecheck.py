@@ -505,6 +505,20 @@ def split_future_imports(code: str, tree: Optional[ast.Module] = None) -> Tuple[
     return (preamble if preamble.endswith("\n") else preamble + "\n"), "".join(lines[last_line:])
 
 
+def has_syntax_error(code: str, language: str = "python") -> bool:
+    """以結構化方式判斷程式碼是否有語法錯誤，不依賴錯誤訊息文字的子字串比對（#391）。
+    Structurally checks whether code has a syntax error without matching substrings in error prose (#391)."""
+    if "\x00" in code:
+        return True
+    if language in ("javascript", "typescript"):
+        return not _js_balanced(mask_js_source(code))
+    try:
+        ast.parse(code)
+    except (SyntaxError, ValueError):
+        return True
+    return False
+
+
 def prepare_test_code(code: str, language: str = "python") -> Tuple[str, Optional[str], str, str]:
     """剝除程式碼圍欄，以單次解析依語言做靜態檢查，並拆出 Python 的前導 docstring 與 `from __future__` 匯入。
     回傳 `(cleaned_code, problem, preamble, body)`；`problem` 為 `None` 代表有效。
