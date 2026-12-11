@@ -15,6 +15,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- White-box finding deduplication (`deduplicate_findings`) now normalizes canonical OWASP ID prefixes (so `API1:2023` and `API1:2023 - BOLA` merge) and excludes the audited symbol's own name from distinct identifier anchors, reducing over-splitting of identical defects (#390).
+- When every verifier returns valid `unsure` votes, the debate summary now reports `all verifier votes unsure` instead of `no usable verifier output` (still fail-closed, keeping all findings); final Markdown/JSON reports and SARIF are now written atomically via same-directory temp files and `os.replace`; and the `local_subprocess` `node_modules` symlink caveat is explicitly documented in `docs/design*.md` (#392).
 - JS/TS static taint tracking (`VH-AI-006`) now scopes tainted variables per brace-delimited lexical block so a tainted `res` in one function no longer flags unrelated handlers in the same file, and now detects bare reassignments, multi-line derived assignments and direct inline sink calls (#389).
 - Black-box liveness probing (`check_server_live`) no longer follows HTTP 30x redirects from the host process, and the black-box host-rejection gate now uses a structured `has_syntax_error()` check instead of matching `"syntax"` in English error prose (#391).
 - A single reviewer alias switching from its primary model to its fallback between batches is no longer duplicated into two reviewer entries in the Quality Gate, preserving the `single_reviewer_model` evidence gap (#384).

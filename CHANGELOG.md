@@ -15,6 +15,8 @@
 
 ### 修正
 
+- 白箱去重器（`deduplicate_findings`）現在正規化 OWASP 代碼前綴（例如 `API1:2023` 與 `API1:2023 - BOLA` 視為相容），並將標題中提及被審符號名稱本身的詞排除於區分錨點外，避免同一符號的相同缺陷被過度拆分成多筆（#390）。
+- 全體驗證者都回傳合法的 `unsure` 投票時，辯論摘要改記為 `all verifier votes unsure`（不再與 `no usable verifier output` 混淆，仍維持 fail-closed 保留所有發現）；最終 Markdown／JSON 報告與 SARIF 改以同目錄暫存檔加 `os.replace` 原子寫入；並在設計文件中明確揭露 `local_subprocess` 複本對 `node_modules` 的軟連結限制（#392）。
 - JS／TS 靜態汙點分析（`VH-AI-006`）改以詞法大括號作用域樹追蹤汙點變數，避免某函式的 `res` 誤汙染同檔其他無關函式，同時補齊裸重新指派、跨行衍生賦值與直接內聯至匯點的模型呼叫偵測（#389）。
 - 黑箱伺服器存活探測（`check_server_live`）停用自動跟隨 HTTP 30x 重新導向，避免主機進程探測重導向目標；黑箱主機檢查閘門改以結構化 `has_syntax_error()` 判斷語法毀損，不再依賴英文錯誤訊息中的 `syntax` 子字串（#391）。
 - 單一審查者別名在批次間由主模型切換至備援模型時，品質閘門不再把同一個別名重複列成兩個審查者而清除 `single_reviewer_model` 證據缺口（#384）。

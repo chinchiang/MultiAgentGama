@@ -385,6 +385,30 @@ def test_gate_counts_both_models_when_one_verifier_alias_switches_between_batche
     assert summary.overall_status == "READY_TO_SHIP", summary.inconclusive_reasons
 
 
+def test_all_unsure_verifier_votes_do_not_report_no_usable_output(tmp_path, scripted):
+    """全體驗證者都回傳合法的 unsure 投票時，原因應區分於「no usable verifier output」，且仍維持 fail-closed 保留發現（#392）。
+    When every verifier returns valid `unsure` votes, the debate summary must distinguish that from `no usable verifier output` while keeping findings fail-closed (#392)."""
+    from config_files import load_config, write_config
+
+    cfg = load_config()
+
+    def answer(request):
+        indices = re.findall(r"^\[(\d+)\]", request.messages[1]["content"], re.MULTILINE)
+        return {"verdicts": [{"index": int(i), "verdict": "unsure", "reason": "uncertain"} for i in indices]}
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=scripted({"*": answer}))
+    finding = ReviewFinding(
+        finding_id="F1", reviewer_name="Claude", model_alias="claude", file_path="app.py",
+        symbol_name="run", severity=FindingSeverity.HIGH, title="Possible issue", description="d",
+        root_cause="r", suspected_vibe_flaw="v", suggested_test_scenario="s",
+    )
+    result = MultiModelDebater(gateway).arbitrate([finding])
+    assert result.arbitration_applied is False
+    assert [f.finding_id for f in result.confirmed_findings] == ["F1"]
+    assert "no usable verifier output" not in result.consensus_summary
+    assert "all verifier votes unsure" in result.consensus_summary
+
+
 def test_single_reviewer_alias_switching_to_fallback_still_reports_single_reviewer_gap(clean_live_run, monkeypatch):
     """單一審查者別名在批次間切換備援模型時，不應把同一別名計成兩個審查者而清除 SINGLE_REVIEWER_MODEL（#384）。
     A single reviewer alias switching to its fallback between batches must not duplicate the alias or clear SINGLE_REVIEWER_MODEL (#384)."""
