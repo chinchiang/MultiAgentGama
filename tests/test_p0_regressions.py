@@ -721,7 +721,39 @@ def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body)
     assert is_valid, problem
 
 
-# --- 閘道來源紀錄 ---------------------------------------------------------------
+@pytest.mark.parametrize("source, name", [
+    ("def testvacuous():\n    pass\n", "testvacuous"),
+    ("def _h():\n    pass\n\ntest_alias = _h\n", "test_alias"),
+    ("class TestA:\n    def test_real(self):\n        assert True\n\n    def testv(self):\n        pass\n", "TestA.testv"),
+    ("class TestA:\n    def test_real(self):\n        assert True\n\n"
+     "    class TestB:\n        def test_nested(self):\n            pass\n", "TestA.TestB.test_nested"),
+    ("import unittest\n\nclass BankCase(unittest.TestCase):\n    def test_v(self):\n        pass\n", "BankCase.test_v"),
+])
+def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is_refused(source, name):
+    # pytest 預設的收集比 `test_*` 寬：`test` 前綴、綁到函式的模組屬性、巢狀的 `Test*` 類別、任何 unittest.TestCase
+    # 子類別。旁邊一支有斷言的 test_ok 不能替這些空洞的測試背書（#404）
+    # pytest's default collection is wider than `test_*`: the `test` prefix, module attributes bound to a function,
+    # nested `Test*` classes and any unittest.TestCase subclass. An asserting test_ok next to them must not vouch for
+    # these vacuous tests (#404)
+    is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\n" + source)
+    assert not is_valid
+    assert f"without any assertion: {name}" in problem
+
+
+@pytest.mark.parametrize("source", [
+    "def helper():\n    pass\n",
+    "class lowercase:\n    def test_x(self):\n        pass\n",
+    "class TestHelper:\n    def __init__(self):\n        self.n = 1\n\n    def testv(self):\n        pass\n",
+])
+def test_helpers_pytest_does_not_collect_are_not_checked(source):
+    # 守護：pytest 不收集的輔助函式、小寫類別、有 __init__ 的 Test* 類別不會讓模組被拒（在 master 上也是綠的，#404）
+    # Guard: a helper, a lower-case class and a Test* class with an __init__, which pytest does not collect, do not
+    # make the module fail (green on master too, #404)
+    is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\n" + source)
+    assert is_valid, problem
+
+
+# --- 閘道來源紀錄---------------------------------------------------------------
 # --- Gateway provenance -----------------------------------------------------
 
 def test_live_mode_without_key_raises(monkeypatch):

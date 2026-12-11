@@ -1,10 +1,8 @@
 import ast
 import re
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple
 
 from vibeharness.core.js_lex import mask_js_source, match_delim
-
-_TestNode = Union[ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef]
 
 # 任何 ```<lang> 標籤（python、python3、Python、js、...）接著換行即開啟區塊；
 # 語言標籤本身絕不能滲入擷取出的程式碼
@@ -26,7 +24,6 @@ _CONTEXT_CALLS = frozenset({"raises", "warns", "deprecated_call"})
 # 指向 pytest 的名稱：模組別名（`import pytest as pt` 的 `pt`），以及從 pytest 匯入的名稱 -> 原名
 # Names that refer to pytest: module aliases (`pt` of `import pytest as pt`) and names imported from pytest -> original
 _PytestRefs = Tuple[frozenset, Dict[str, str]]
-_DEFAULT_PYTEST_REFS: _PytestRefs = (frozenset({"pytest"}), {})
 
 
 def _pytest_refs(tree: ast.Module) -> _PytestRefs:
@@ -66,18 +63,121 @@ def strip_code_fences(text: str) -> str:
     return (match.group(1) if match else text).strip()
 
 
-def _top_level_test_nodes(tree: ast.Module) -> List[_TestNode]:
-    """模組層級的 pytest 測試：`test_*` 函式，以及含有測試方法的 `Test*` 類別。
-    Module-level pytest tests: `test_*` functions and `Test*` classes that contain test methods."""
-    nodes: List[_TestNode] = []
+# 綁到這些值的模組屬性不是函式，pytest 不會收集（`test_cases = [...]`、`test_url = "..."`）
+# A module attribute bound to one of these is not a function, so pytest does not collect it
+# (`test_cases = [...]`, `test_url = "..."`)
+_NOT_A_FUNCTION = (ast.Constant, ast.JoinedStr, ast.List, ast.Tuple, ast.Set, ast.Dict,
+                   ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+# 一支被收集的測試：回報用的名稱、要檢查的函式（或 lambda），以及它的 `self.<名稱>()` 能呼叫到的方法
+# One collected test: the name to report, the function (or lambda) to check, and the methods its `self.<name>()`
+# calls can reach
+_CollectedTest = Tuple[str, ast.AST, dict]
+
+
+def _module_bindings(tree: ast.Module) -> Dict[str, ast.AST]:
+    """模組層級的名稱 -> 最後綁定它的 def、class 或簡單指派的值。
+    Module-level names -> the def, class or simple assignment value that binds them last."""
+    bindings: Dict[str, ast.AST] = {}
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
-            nodes.append(node)
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-            if any(isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test_")
-                   for m in node.body):
-                nodes.append(node)
-    return nodes
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bindings[node.name] = node
+        elif isinstance(node, ast.Assign):
+            bindings.update({t.id: node.value for t in node.targets if isinstance(t, ast.Name)})
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            bindings[node.target.id] = node.value
+    return bindings
+
+
+def _resolve(value: ast.AST, bindings: Dict[str, ast.AST]) -> ast.AST:
+    """把 `a = b = f` 這種同模組名稱鏈解到最後的值；解不到的名稱（匯入、內建）原樣回傳。
+    Follows a same-module name chain such as `a = b = f` to its final value; a name it cannot resolve (an import, a
+    builtin) is returned as it is."""
+    seen: set = set()
+    while isinstance(value, ast.Name) and value.id in bindings and value.id not in seen:
+        seen.add(value.id)
+        value = bindings[value.id]
+    return value
+
+
+def _may_be_testcase(cls: ast.ClassDef, classes: Dict[str, ast.ClassDef]) -> bool:
+    """類別可能是 unittest.TestCase 子類別時為 True（pytest 不論名稱都收集它）。只有在每個基底都是 `object`，或是同模組裡
+    （遞移地）不是 TestCase 的類別時才是 False；看不到原始碼的基底一律當成可能是，讓閘門照樣檢查（失敗時拒絕）。
+    True when the class may be a unittest.TestCase subclass (pytest collects one whatever its name). False only when
+    every base is `object` or a same-module class that (transitively) is not one; a base whose source is not visible
+    counts as possibly one, so the gate checks it anyway (fails closed)."""
+    stack, seen = [cls], {cls.name}
+    while stack:
+        for base in stack.pop().bases:
+            if isinstance(base, ast.Name) and base.id == "object":
+                continue
+            if not (isinstance(base, ast.Name) and base.id in classes):
+                return True
+            if base.id not in seen:
+                seen.add(base.id)
+                stack.append(classes[base.id])
+    return False
+
+
+def _collected_class_tests(cls: ast.ClassDef, name: str, classes: Dict[str, ast.ClassDef]) -> List[_CollectedTest]:
+    """一個類別裡要檢查的測試方法，巢狀類別也算。pytest 收集沒有 `__init__`／`__new__` 的 `Test*` 類別（以及其中的巢狀
+    類別）與任何 unittest.TestCase 子類別，裡面以 `test` 開頭的方法都是測試；其他 `Test*` 類別照舊檢查 `test_` 方法。
+    The test methods to check in one class, nested classes included. pytest collects `Test*` classes without
+    `__init__` / `__new__` (and the classes nested in them) and any unittest.TestCase subclass, and every method in them
+    that starts with `test` is a test; other `Test*` classes keep having their `test_` methods checked."""
+    tests: List[_CollectedTest] = []
+    stack = [(cls, name)]
+    while stack:
+        current, prefix = stack.pop()
+        methods = _class_methods(current, classes, {current.name})
+        pytest_class = current.name.startswith("Test") and not {"__init__", "__new__"} & methods.keys()
+        if pytest_class or _may_be_testcase(current, classes):
+            method_prefix = "test"
+        elif current.name.startswith("Test"):
+            method_prefix = "test_"
+        else:
+            continue
+        tests.extend((f"{prefix}.{m}", fn, methods) for m, fn in methods.items() if m.startswith(method_prefix))
+        if pytest_class:
+            stack.extend((n, f"{prefix}.{n.name}") for n in current.body if isinstance(n, ast.ClassDef))
+    return tests
+
+
+def _collected_tests(tree: ast.Module) -> Tuple[List[_CollectedTest], List[str]]:
+    """pytest 預設收集會從模組拿到的測試（`-c /dev/null`：函式與方法前綴 `test`、類別前綴 `Test`、任何
+    unittest.TestCase 子類別、綁到函式的 `test*` 模組屬性），以及閘門讀不出是不是測試的 `test*` 模組屬性名稱（#404）。
+    The tests pytest's default collection takes from the module (`-c /dev/null`: function and method prefix `test`,
+    class prefix `Test`, any unittest.TestCase subclass, `test*` module attributes bound to a function), and the names of
+    `test*` module attributes the gate cannot tell are tests or not (#404)."""
+    bindings = _module_bindings(tree)
+    classes = {n: c for n, c in bindings.items() if isinstance(c, ast.ClassDef)}
+    tests: List[_CollectedTest] = []
+    unreadable: List[str] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            tests.append((node.name, node, {}))
+        elif isinstance(node, ast.ClassDef):
+            tests.extend(_collected_class_tests(node, node.name, classes))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if not isinstance(target, ast.Name):
+                    # `test_a, test_b = f, g` 之類：閘門不拆解 ／ `test_a, test_b = f, g` and the like: not unpacked
+                    unreadable.extend(n.id for n in ast.walk(target)
+                                      if isinstance(n, ast.Name) and n.id.startswith(("test", "Test")))
+                    continue
+                if not target.id.startswith(("test", "Test")):
+                    continue
+                value = _resolve(node.value, bindings)
+                if isinstance(value, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    if target.id.startswith("test"):
+                        tests.append((target.id, value, {}))
+                elif isinstance(value, ast.ClassDef):
+                    if target.id.startswith("Test") or _may_be_testcase(value, classes):
+                        tests.extend(_collected_class_tests(value, target.id, classes))
+                elif not isinstance(value, _NOT_A_FUNCTION):
+                    unreadable.append(target.id)
+    return tests, unreadable
 
 
 def _has_assertion(fn: ast.AST, pytest_refs: _PytestRefs) -> bool:
@@ -154,11 +254,11 @@ def _parse_and_check_python(code: str) -> Tuple[Optional[ast.Module], Optional[s
     if unreadable:
         return None, (f"could not check whether the test installs packages: {unreadable}; refused "
                       "(slopsquatting / OWASP LLM04:2026)")
-    tests = _top_level_test_nodes(tree)
-    if not tests:
-        return None, "no top-level test_ function defined"
     try:
-        vacuous = [name for t in tests for name in _vacuous_tests(t, tree)]
+        tests, unreadable_names = _collected_tests(tree)
+        if not tests and not unreadable_names:
+            return None, "no top-level test_ function defined"
+        vacuous = _vacuous_tests(tests, tree)
     except RecursionError:
         # 走訪本身是迭代的；這只是保險：保守地視為找不到斷言證據，絕不讓整次執行崩潰
         # The walk itself is iterative; this is only a safety net: conservatively treated as no assertion evidence
@@ -166,6 +266,9 @@ def _parse_and_check_python(code: str) -> Tuple[Optional[ast.Module], Optional[s
         return None, "test function(s) without any assertion: analysis too deep"
     if vacuous:
         return None, f"test function(s) without any assertion: {', '.join(vacuous)}"
+    if unreadable_names:
+        return None, (f"could not check whether module attribute(s) {', '.join(unreadable_names)} are tests "
+                      "(bound to a value other than a function, a class or a literal)")
     return tree, None
 
 
@@ -350,26 +453,19 @@ def _package_install_call(tree: ast.Module) -> Optional[str]:
     return None
 
 
-def _vacuous_tests(test_node: _TestNode, tree: Optional[ast.Module] = None) -> List[str]:
-    """單一最上層測試節點中沒有任何斷言的測試名稱。每個測試函式與類別的每個 `test_` 方法都必須各自含斷言，
+def _vacuous_tests(tests: List[_CollectedTest], tree: ast.Module) -> List[str]:
+    """被收集的測試中沒有任何斷言的名稱。每支測試函式與每個測試方法都必須各自含斷言，
     或（遞移地）呼叫到同一模組裡含斷言的程式：模組層級的輔助函式（`check(resp)`），以及 `self.<名稱>()`
     呼叫到的類別方法——包括定義在同一模組中的基底類別的方法。一個有斷言的方法不能替同類別裡空洞的方法背書，
     否則空洞的方法會被算成已防禦的邊界；呼叫模組外（看不到原始碼）的函式仍不算斷言證據。
-    Names of the tests in one top-level test node that contain no assertion. Every test function and every `test_`
-    method of a class must assert on its own or (transitively) call same-module code that does: a module-level
-    helper (`check(resp)`), or a class method called as `self.<name>()` — including methods of base classes defined
-    in the same module. One asserting method must not vouch for a vacuous sibling, which would otherwise count as a
-    defended boundary; a call to a function outside the module (source not visible) is still no assertion evidence."""
-    functions = {n.name: n for n in (tree.body if tree else []) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-    refs = _pytest_refs(tree) if tree else _DEFAULT_PYTEST_REFS
-    if not isinstance(test_node, ast.ClassDef):
-        return [] if _asserts(test_node, functions, {}, set(), refs) else [test_node.name]
-    classes = {n.name: n for n in (tree.body if tree else []) if isinstance(n, ast.ClassDef)}
-    methods = _class_methods(test_node, classes, {test_node.name})
-    return [
-        f"{test_node.name}.{name}" for name, method in methods.items()
-        if name.startswith("test_") and not _asserts(method, functions, methods, set(), refs)
-    ]
+    Names of the collected tests that contain no assertion. Every test function and every test method must assert
+    on its own or (transitively) call same-module code that does: a module-level helper (`check(resp)`), or a class
+    method called as `self.<name>()` — including methods of base classes defined in the same module. One asserting
+    method must not vouch for a vacuous sibling, which would otherwise count as a defended boundary; a call to a
+    function outside the module (source not visible) is still no assertion evidence."""
+    functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    refs = _pytest_refs(tree)
+    return [name for name, fn, methods in tests if not _asserts(fn, functions, methods, set(), refs)]
 
 
 def _class_methods(cls: ast.ClassDef, classes: dict, seen: set) -> dict:
