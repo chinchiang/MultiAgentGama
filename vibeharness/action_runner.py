@@ -159,9 +159,9 @@ def extra_args_main(args_file: str, config_file: str) -> int:
 
 
 def _written(path: str) -> str:
-    """outputs 用的路徑：檔案存在、而且路徑放得進 GITHUB_OUTPUT 的一行時為 `path`，否則為空字串。
-    The path for the outputs: `path` when the file exists and the path fits on one GITHUB_OUTPUT line, else empty."""
-    if not path or "\n" in path or "\r" in path:
+    """outputs 用的路徑：檔案存在、不是符號連結，而且路徑放得進 GITHUB_OUTPUT 的一行時為 `path`，否則為空字串（GHSA-xchq-65p5-52fc）。
+    The path for the outputs: `path` when the file exists, is not a symlink, and fits on one GITHUB_OUTPUT line, else empty (GHSA-xchq-65p5-52fc)."""
+    if not path or "\n" in path or "\r" in path or os.path.islink(path):
         return ""
     return path if os.path.isfile(path) else ""
 
@@ -255,42 +255,52 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"::error::unknown fail-on value '{fail_on}' (use {', '.join(FAIL_ON_VALUES)})", flush=True)
         _record_outcome("ERROR", USAGE_ERROR_EXIT_CODE)
         return USAGE_ERROR_EXIT_CODE
-    summary_path = os.path.join(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir(), "vibeharness-summary.json")
+    # 使用專屬 0700 暫存目錄存放 summary JSON，避免固定檔名碰撞與同機程序預測路徑（GHSA-xchq-65p5-52fc）
+    # Place the summary JSON in a private 0700 mkdtemp directory to avoid fixed-filename collisions and path prediction (GHSA-xchq-65p5-52fc)
+    temp_root = os.environ.get("RUNNER_TEMP") or None
+    summary_dir = tempfile.mkdtemp(prefix="vibeharness-summary-", dir=temp_root)
+    summary_path = os.path.join(summary_dir, "summary.json")
     output, sarif = os.environ.get("VH_OUTPUT", ""), os.environ.get("VH_SARIF", "")
+    remove_summary_file = False
     try:
-        check_output_paths(output, sarif, summary_path)
-    except ValueError as e:
-        print(f"::error::{e}", flush=True)
-        _record_outcome("ERROR", USAGE_ERROR_EXIT_CODE)
-        return USAGE_ERROR_EXIT_CODE
-    try:
-        os.remove(summary_path)
-    except OSError:
-        pass
-    if output:
-        _remove_if_regular(f"{output}.partial.json")
-    # 不稽核就結束的旗標（--estimate、--help……）在執行前就拒絕：CLI 會以 0 結束，被讀成 READY_TO_SHIP
-    # Flags that end without an audit (--estimate, --help, ...) are refused before running: the CLI would exit 0,
-    # which reads as READY_TO_SHIP
-    non_audit = given_flags(argv, NON_AUDIT_FLAGS)
-    if non_audit:
-        print(f"::error::{_non_audit_error(non_audit)}", flush=True)
-        _record_outcome("ERROR", USAGE_ERROR_EXIT_CODE)
-        return USAGE_ERROR_EXIT_CODE
-    # 放在最後：argparse 取最後一個，extra-args 裡的 --summary-json 不會蓋掉它
-    # Last: argparse keeps the last one, so a --summary-json in extra-args cannot override it
-    partial = f"{output}.partial.json"
-    partial_was_absent = bool(output) and not os.path.lexists(partial)
-    try:
-        rc = run_cli(argv + ["--summary-json", summary_path])
+        try:
+            check_output_paths(output, sarif, summary_path)
+        except ValueError as e:
+            print(f"::error::{e}", flush=True)
+            _record_outcome("ERROR", USAGE_ERROR_EXIT_CODE)
+            return USAGE_ERROR_EXIT_CODE
+        remove_summary_file = True
+        if output:
+            _remove_if_regular(f"{output}.partial.json")
+        # 不稽核就結束的旗標（--estimate、--help……）在執行前就拒絕：CLI 會以 0 結束，被讀成 READY_TO_SHIP
+        # Flags that end without an audit (--estimate, --help, ...) are refused before running: the CLI would exit 0,
+        # which reads as READY_TO_SHIP
+        non_audit = given_flags(argv, NON_AUDIT_FLAGS)
+        if non_audit:
+            print(f"::error::{_non_audit_error(non_audit)}", flush=True)
+            _record_outcome("ERROR", USAGE_ERROR_EXIT_CODE)
+            return USAGE_ERROR_EXIT_CODE
+        # 放在最後：argparse 取最後一個，extra-args 裡的 --summary-json 不會蓋掉它
+        # Last: argparse keeps the last one, so a --summary-json in extra-args cannot override it
+        partial = f"{output}.partial.json"
+        partial_was_absent = bool(output) and not os.path.lexists(partial)
+        try:
+            rc = run_cli(argv + ["--summary-json", summary_path])
+        finally:
+            # 登記稽核期間出現的一般檔案，中斷時同樣檢查；這裡不追蹤寫入者。
+            # Register a regular file that appeared during the audit, including on interruption. The writer is unknown.
+            if partial_was_absent and not os.path.islink(partial) and _written(partial):
+                _append(os.environ.get("GITHUB_OUTPUT"), f"partial={partial}\n")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        summary = _read_summary(summary_path)
     finally:
-        # 登記稽核期間出現的一般檔案，中斷時同樣檢查；這裡不追蹤寫入者。
-        # Register a regular file that appeared during the audit, including on interruption. The writer is unknown.
-        if partial_was_absent and not os.path.islink(partial) and _written(partial):
-            _append(os.environ.get("GITHUB_OUTPUT"), f"partial={partial}\n")
-    sys.stdout.flush()
-    sys.stderr.flush()
-    summary = _read_summary(summary_path)
+        if remove_summary_file:
+            _remove_if_regular(summary_path)
+        try:
+            os.rmdir(summary_dir)
+        except OSError:
+            pass
     if Verdict.from_exit_code(rc) is not None and not (summary and summary.get("tool") == "vibeharness" and summary.get("exit_code") == rc):
         # 判定碼卻沒有對應的稽核摘要：CLI 沒有執行稽核（例如漏網的非稽核旗標），絕不能讀成判定
         # A verdict code without a matching audit summary: the CLI did not run an audit (e.g. a non-audit flag that

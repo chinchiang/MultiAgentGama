@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 資安
+
+- 突變測試記錄的原始碼行與變異行（`MutantResult.original`／`mutated`）以及 CLI 意外例外出口（`_crash_exit`）現在在寫入報告或 stderr 前均先經過 `redact_secrets` 遮蔽機密；`action_runner` 改以專屬 0700 暫存目錄存放 `--summary-json` 並於 `_written` 拒絕符號連結；沙盒 `custom_env` 黑名單擴充攔截 pytest／python／node／proxy 變數，且改以不覆蓋沙盒自設鍵（如 `HOME`、`TMPDIR`、`PATH`）的方式併入環境（GHSA-xchq-65p5-52fc）。
+
 ### 新增
 
 - `--check-models` 對每個代理用到的模型（主要模型與 `fallback_model` 各一次）送一個短請求，參數和正式執行對那個代理送的一樣（`LLMGateway.request_params` 與正式執行共用，所以 `extra_params` 與 temperature 都是真的那一份），每次檢查印一行：正常（附 `finish_reason` 與 token），或失敗（例外類別與它的第一行，憑證已遮蔽；空白回答；或 `finish_reason: length`）；正式執行不能呼叫的別名（沒裝 litellm、金鑰變數是空的）印成一行失敗、寫出正式執行的原因，不送請求。它不跑任何階段、不寫報告、不用回應快取，也不計入 `--max-model-calls`；全部正常 exit 0，任一失敗 exit 5，不在 live 模式下、或搭配 `--cache-only` 或 `--estimate` 時也是 exit 5。Action 和 `--estimate` 一樣，在執行前就拒絕 `extra-args` 裡的它；判定碼沒有對應稽核摘要時的錯誤訊息也把它列進不執行稽核的旗標，英文半段由 `vibeharness exited {} without writing a matching audit summary, so there is no verdict; extra-args must not contain non-audit flags (--estimate, --help, --version, --init-config)` 改為 `vibeharness exited {} without writing a matching audit summary, so there is no verdict; extra-args must not contain non-audit flags (--estimate, --check-models, --help, --version, --init-config)`（#370）。

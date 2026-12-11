@@ -230,8 +230,7 @@ class NodeSubprocessSandbox(_NodeCoverageMixin, _sandbox.LocalSubprocessSandbox)
         extra.update(_sandbox.sandbox_home_env(run_dir))  # 假家目錄，見 sandbox_home_env ／ fake home, see sandbox_home_env
         extra.update(_sandbox.sandbox_temp_env(run_dir))  # 暫存目錄，見 sandbox_temp_env ／ temp directory, see sandbox_temp_env
         env = _sandbox._without_real_home(_sandbox.build_safe_env(extra))
-        if custom_env:
-            env.update(_sandbox.filter_custom_env(custom_env))
+        _sandbox.apply_custom_env(env, custom_env)
         coverage = collect_coverage and self.js_coverage_problem() is None
         if coverage:
             # V8 的原始涵蓋率資料也固定在執行目錄裡（即使呼叫端的 custom_env 指到別處），逾時被砍掉也會一起刪除
@@ -351,8 +350,7 @@ class NodeDockerSandbox(_NodeCoverageMixin, DockerSandbox):
     ) -> Tuple[List[str], str, Dict[str, str]]:
         target = container_target_dir(base_dir)
         env = {"HOME": "/tmp", "NODE_ENV": "test", "NODE_PATH": f"{target}/node_modules"}
-        if custom_env:
-            env.update(_sandbox.filter_custom_env(custom_env))
+        _sandbox.apply_custom_env(env, custom_env)
         cmd = self._docker_run_prefix(run_dir, base_dir, env)
         # 若目標含有 node_modules，以唯讀 bind 掛載至 /sandbox/node_modules，讓容器內 ESM 測試可解析裸 specifier（#300）
         # When the target has node_modules, mount it read-only at /sandbox/node_modules so ESM tests in /sandbox

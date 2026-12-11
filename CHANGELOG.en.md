@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Security
+
+- Mutation testing source lines (`MutantResult.original` / `mutated`) and CLI unexpected-exception output (`_crash_exit`) now pass through `redact_secrets` before reaching reports or stderr; `action_runner` now places `--summary-json` inside a private 0700 `mkdtemp` directory and rejects symlinks in `_written`; and sandbox `custom_env` now blocks pytest/python/node/proxy variables and never overrides sandbox-owned keys such as `HOME`, `TMPDIR` and `PATH` (GHSA-xchq-65p5-52fc).
+
 ### Added
 
 - `--check-models` sends one short request to every model an agent uses, primary and `fallback_model` each, with the params the run sends for that agent (`LLMGateway.request_params`, shared with the run, so `extra_params` and temperature are the real ones), and prints one line per check: OK with `finish_reason` and tokens, or FAILED with the exception class and its first line (credentials redacted), an empty answer, or `finish_reason: length`; an alias the run could not call (litellm missing, an empty key variable) is one FAILED line with the run's reason and sends nothing. It runs no phase, writes no report, does not use the response cache and does not count against `--max-model-calls`; exit 0 when every check is OK, 5 when any fails, and 5 outside live mode or with `--cache-only` or `--estimate`. The Action refuses it in `extra-args` before running, like `--estimate`, and its error for a verdict code without an audit summary now lists it among the non-audit flags: `vibeharness exited {} without writing a matching audit summary, so there is no verdict; extra-args must not contain non-audit flags (--estimate, --check-models, --help, --version, --init-config)`, before `vibeharness exited {} without writing a matching audit summary, so there is no verdict; extra-args must not contain non-audit flags (--estimate, --help, --version, --init-config)` (#370).

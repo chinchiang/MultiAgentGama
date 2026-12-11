@@ -172,11 +172,14 @@ def _writable_location(path: str) -> bool:
 
 
 def _crash_exit(stage_zh: str, stage_en: str, exc: BaseException) -> NoReturn:
-    """意外例外的共同出口：印出 traceback 後以 USAGE_ERROR_EXIT_CODE 結束，絕不落到結束碼 1（CI 會讀成 NEEDS_FIXES）。
-    The common exit for an unexpected exception: print the traceback and exit with USAGE_ERROR_EXIT_CODE,
+    """意外例外的共同出口：遮蔽機密並印出 traceback 後以 USAGE_ERROR_EXIT_CODE 結束，絕不落到結束碼 1（CI 會讀成 NEEDS_FIXES）。
+    The common exit for an unexpected exception: redact secrets, print the traceback and exit with USAGE_ERROR_EXIT_CODE,
     never falling through to exit code 1, which CI reads as NEEDS_FIXES."""
-    traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
-    print(f"{bi('錯誤', 'Error')}: {bi(stage_zh, stage_en)}: {type(exc).__name__}: {exc}", file=sys.stderr)
+    from vibeharness.core.sanitize import redact_secrets
+
+    tb_text = redact_secrets("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+    _print_error(tb_text.rstrip("\n"))
+    _print_error(redact_secrets(f"{bi('錯誤', 'Error')}: {bi(stage_zh, stage_en)}: {type(exc).__name__}: {exc}"))
     sys.exit(USAGE_ERROR_EXIT_CODE)
 
 

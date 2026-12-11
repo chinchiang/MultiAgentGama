@@ -655,7 +655,9 @@ def test_new_output_names_follow_the_volume_case_rules(tmp_path):
 
 
 def test_action_output_collision_preserves_existing_summary_before_cleanup(tmp_path, monkeypatch, capsys):
-    summary = tmp_path / "vibeharness-summary.json"
+    summary_dir = tmp_path / "run-summary"
+    summary_dir.mkdir()
+    summary = summary_dir / "summary.json"
     previous = b'{"verdict":"NEEDS_FIXES"}\r\n'
     summary.write_bytes(previous)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
@@ -664,6 +666,7 @@ def test_action_output_collision_preserves_existing_summary_before_cleanup(tmp_p
     monkeypatch.setenv("VH_FAIL_ON", "needs-fixes")
     monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "action-output"))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "step-summary"))
+    monkeypatch.setattr(action_runner.tempfile, "mkdtemp", lambda *a, **k: str(summary_dir))
     monkeypatch.setattr(action_runner, "run_cli", lambda argv: pytest.fail("audit started after collision"))
 
     assert action_runner.main(["--target", str(tmp_path), "--output", str(summary)]) == 5

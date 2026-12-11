@@ -112,7 +112,9 @@ class Sandbox(Protocol):
 # and injection vectors a generated test could abuse to escape into a shell on import.
 _CUSTOM_ENV_DENY_RE = re.compile(
     r"(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|^BASH_ENV$|^ENV$|^LD_PRELOAD$|^LD_LIBRARY_PATH$|^LD_AUDIT$|"
-    r"^DYLD_|^PYTHONPATH$|^PYTHONINSPECT$|^PYTHONSTARTUP$|^NODE_OPTIONS$|^NODE_REPL_EXTERNAL_MODULE$)",
+    r"^DYLD_|^PYTHONPATH$|^PYTHONINSPECT$|^PYTHONSTARTUP$|^PYTHONUSERBASE$|^PYTHONHOME$|"
+    r"^PYTEST_ADDOPTS$|^PYTEST_PLUGINS$|^NODE_OPTIONS$|^NODE_REPL_EXTERNAL_MODULE$|^NODE_PATH$|^NODE_EXTRA_CA_CERTS$|"
+    r"^HTTP_PROXY$|^HTTPS_PROXY$|^ALL_PROXY$|^NO_PROXY$)",
     re.IGNORECASE,
 )
 
@@ -132,6 +134,19 @@ def filter_custom_env(custom_env: Optional[Dict[str, str]]) -> Dict[str, str]:
         logger.warning(bi(f"拒絕把憑證／注入類環境變數轉送進沙盒：{', '.join(sorted(dropped))}",
                           f"Refused to forward credential/injection env vars into the sandbox: {', '.join(sorted(dropped))}"))
     return kept
+
+
+def apply_custom_env(env: Dict[str, str], custom_env: Optional[Dict[str, str]]) -> None:
+    """把過濾後的 custom_env 併入沙盒環境，絕不覆蓋沙盒已設定的鍵（如 HOME、TMPDIR、PATH；不分大小寫，GHSA-xchq-65p5-52fc）。
+    Merges filtered custom_env into the sandbox env without overriding keys already set by the sandbox (such as HOME,
+    TMPDIR, PATH; case-insensitive, GHSA-xchq-65p5-52fc)."""
+    if not custom_env:
+        return
+    existing = {k.upper() for k in env}
+    for key, value in filter_custom_env(custom_env).items():
+        if key.upper() not in existing:
+            env[key] = value
+            existing.add(key.upper())
 
 
 def build_safe_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -803,8 +818,7 @@ class LocalSubprocessSandbox:
             **sandbox_temp_env(run_dir),
         })
         env = _without_real_home(env)
-        if custom_env:
-            env.update(filter_custom_env(custom_env))
+        apply_custom_env(env, custom_env)
         if sys.platform == "win32":
             cfg_path = os.path.join(run_dir, "pytest.ini")
             with open(cfg_path, "w", encoding="utf-8") as f:

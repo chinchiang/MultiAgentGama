@@ -24,6 +24,7 @@ from vibeharness.core.models import (
     CodeSymbol, GeneratedTest, MutantResult, MutationReport, ReviewFinding, TestExecutionResult, TestStatus,
 )
 from vibeharness.core.sandbox import rewrite_host_paths
+from vibeharness.core.sanitize import redact_secrets
 from vibeharness.core.settings import DEFAULT_MAX_COPY_MB as DEFAULT_MAX_COPY_MB, SKIPPED_DIRS, is_unsafe_file
 
 logger = logging.getLogger("VibeHarness.Mutation")
@@ -330,10 +331,12 @@ def run_mutation_testing(
             finally:
                 _write(target, original)
             lines = original.split("\n")
+            # 寫入報告前先遮蔽原始碼與變異行中的機密（GHSA-xchq-65p5-52fc）
+            # Redact secrets from original and mutated source lines before storing in MutantResult (GHSA-xchq-65p5-52fc)
             report.mutants.append(MutantResult(
                 file=relative.replace(os.sep, "/"), line=site.line, operator=site.operator, symbol=site.symbol,
-                original=lines[site.line - 1].strip(),
-                mutated=mutated.split("\n")[site.line - 1].strip(),
+                original=redact_secrets(lines[site.line - 1].strip()),
+                mutated=redact_secrets(mutated.split("\n")[site.line - 1].strip()),
                 status=outcome if outcome in ("killed", "survived") else "invalid"))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

@@ -568,3 +568,35 @@ def test_r3_p3_mutation_rewrites_realpath_work_dir(tmp_path):
     run_mutation_testing(fake_batch, [test], [res], [finding], [sym], str(link_dir), max_mutants=1, timeout_seconds=10)
     assert seen_codes and os.path.realpath(str(link_dir)) not in seen_codes[0]
 
+
+def test_custom_env_blocks_runner_proxy_vars_and_never_overrides_sandbox_home(tmp_path):
+    """`custom_env` 必須攔截 pytest/python/node/proxy 注入變數，且絕不能覆蓋沙盒自設的 HOME／TMPDIR（GHSA-xchq-65p5-52fc）。
+    `custom_env` must drop pytest/python/node/proxy injection variables and never override sandbox-set HOME/TMPDIR (GHSA-xchq-65p5-52fc)."""
+    kept = sandbox_mod.filter_custom_env({
+        "APP_MODE": "test",
+        "PYTEST_ADDOPTS": "-p evil",
+        "PYTEST_PLUGINS": "evil",
+        "PYTHONUSERBASE": "/evil",
+        "PYTHONHOME": "/evil",
+        "NODE_PATH": "/evil",
+        "NODE_EXTRA_CA_CERTS": "/evil.pem",
+        "HTTP_PROXY": "http://127.0.0.1:9",
+        "HTTPS_PROXY": "http://127.0.0.1:9",
+        "ALL_PROXY": "socks5://127.0.0.1:9",
+        "NO_PROXY": "*",
+    })
+    assert kept == {"APP_MODE": "test"}
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
+    sb = sandbox_mod.LocalSubprocessSandbox()
+    _, _, env = sb._build_command(
+        str(run_dir), ["test_vh_000.py"], str(target), False, None,
+        {"HOME": "/evil/home", "TMPDIR": "/evil/tmp", "APP_MODE": "test"},
+    )
+    assert env["APP_MODE"] == "test"
+    assert env["HOME"] != "/evil/home"
+    assert env["TMPDIR"] != "/evil/tmp"
+
