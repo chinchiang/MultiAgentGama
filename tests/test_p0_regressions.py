@@ -734,6 +734,7 @@ def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body)
      "class TestA(Base):\n    def test_r(self):\n        assert True\n", "TestA.TestB.test_n"),
     ("class TestA:\n    test_l = lambda self: None\n", "TestA.test_l"),
     ("def _h():\n    pass\n\ntest_a = _h\n\ndef _h():\n    assert True\n", "test_a"),
+    ("def _h(self):\n    pass\n\nclass TestA:\n    test_v = _h\n", "TestA.test_v"),
 ])
 def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is_refused(source, name):
     # pytest 預設的收集比 `test_*` 寬：`test` 前綴、綁到函式的模組屬性、巢狀的 `Test*` 類別、任何 unittest.TestCase
@@ -795,6 +796,18 @@ def test_a_test_class_with_an_init_keeps_its_test_underscore_methods_checked():
     )
     assert not is_valid
     assert "without any assertion: TestHelper.test_v" in problem
+
+
+def test_a_test_function_replaced_by_a_later_binding_is_still_checked():
+    # 守護：之後被重新綁定蓋掉的 test 函式 pytest 不收集，但 master 檢查過，閘門照舊檢查
+    # （CODING_STANDARDS 第 5 條；在 master 上也是綠的，#404）
+    # Guard: pytest does not collect a test function a later binding replaces, but master checked it, so the gate
+    # still does (CODING_STANDARDS rule 5; green on master too, #404)
+    is_valid, problem = check_test_code(
+        "def test_ok():\n    assert 1 + 1 == 2\n\ndef test_x():\n    pass\n\ntest_x = 5\n"
+    )
+    assert not is_valid
+    assert "without any assertion: test_x" in problem
 
 
 # --- 閘道來源紀錄 ---------------------------------------------------------------
