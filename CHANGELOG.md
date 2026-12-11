@@ -15,6 +15,9 @@
 
 ### 修正
 
+- 本機沙盒（`LocalSubprocessSandbox`）現在會把呼叫端 `PYTHONPATH` 裡的相對路徑與空項目先對 VibeHarness 的工作目錄解析為絕對路徑，再接在目標副本與其父目錄之後，避免子程序以暫存目標副本為 cwd 時載入錯誤目錄（#379）。
+- 未指定 `-v`／`--verbose` 時，`litellm` 的 logger（`LiteLLM`、`LiteLLM Router`、`LiteLLM Proxy`）改為只保留 `WARNING` 以上訊息並透過 VibeHarness 的安全格式器輸出，同時設定 `litellm.suppress_debug_info = True` 以抑制回報橫幅；加上 `-v` 則一併開啟 VibeHarness 與 `litellm` 的 `DEBUG`／`INFO` 日誌（#382）。
+- `--check-models` 在例外失敗的那一行現在會附上依設定 `num_retries + 1` 計算的嘗試上限（`最多 N 次嘗試 ／ up to N attempts`），不依賴原始供應商日誌就能看出重試預算（#383）。
 - 白箱去重器（`deduplicate_findings`）現在正規化 OWASP 代碼前綴（例如 `API1:2023` 與 `API1:2023 - BOLA` 視為相容），並將標題中提及被審符號名稱本身的詞排除於區分錨點外，避免同一符號的相同缺陷被過度拆分成多筆（#390）。
 - 全體驗證者都回傳合法的 `unsure` 投票時，辯論摘要改記為 `all verifier votes unsure`（不再與 `no usable verifier output` 混淆，仍維持 fail-closed 保留所有發現）；最終 Markdown／JSON 報告與 SARIF 改以同目錄暫存檔加 `os.replace` 原子寫入；並在設計文件中明確揭露 `local_subprocess` 複本對 `node_modules` 的軟連結限制（#392）。
 - JS／TS 靜態汙點分析（`VH-AI-006`）改以詞法大括號作用域樹追蹤汙點變數，避免某函式的 `res` 誤汙染同檔其他無關函式，同時補齊裸重新指派、跨行衍生賦值與直接內聯至匯點的模型呼叫偵測（#389）。

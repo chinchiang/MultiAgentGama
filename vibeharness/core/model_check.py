@@ -69,6 +69,16 @@ def check_models(gateway: LLMGateway) -> List[ModelCheck]:
     return checks
 
 
+def _attempts_note(params: Dict[str, Any]) -> str:
+    """該次檢查依設定允許的嘗試上限（`num_retries + 1`），標示於送出請求後失敗的檢查行（#383）。
+    The attempt budget allowed by the run's settings (`num_retries + 1`), shown on failed check lines (#383)."""
+    raw = params.get("num_retries", 0)
+    retries = raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
+    attempts = retries + 1
+    unit_en = "attempt" if attempts == 1 else "attempts"
+    return bi(f"最多 {attempts} 次嘗試", f"up to {attempts} {unit_en}")
+
+
 def _check_one(gateway: LLMGateway, alias: str, model: str, agents: Tuple[str, ...],
                params: Dict[str, Any]) -> ModelCheck:
     """對一個候選模型送一次短請求 ／ One short request to one candidate model."""
@@ -79,7 +89,7 @@ def _check_one(gateway: LLMGateway, alias: str, model: str, agents: Tuple[str, .
         # 先遮罩整段再取第一行：金鑰不會因為被截斷而漏掉遮罩 ／ redact the whole text before taking its first line, so
         # cutting it cannot leave a key unredacted
         first_line = (LLMGateway.safe_reason(str(e)).splitlines() or [""])[0]
-        return ModelCheck(alias, model, agents, False, f"{type(e).__name__}: {first_line}")
+        return ModelCheck(alias, model, agents, False, f"{type(e).__name__}: {first_line} ({_attempts_note(params)})")
     usage = (f"finish_reason={reply.finish_reason}, prompt={reply.prompt_tokens}, "
              f"completion={reply.completion_tokens}, reasoning={reply.reasoning_tokens}")
     if not reply.text.strip():
