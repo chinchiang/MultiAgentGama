@@ -634,6 +634,93 @@ def test_mock_assertion_calls_do_not_satisfy_the_assertion_gate():
     assert "without any assertion" in problem
 
 
+@pytest.mark.parametrize("statement", [
+    "pytest.raises(ValueError)",
+    "pytest.warns(UserWarning)",
+    "pytest.deprecated_call()",
+    "R().raises(ValueError)",
+])
+def test_a_pytest_raises_call_not_used_as_a_context_or_with_a_callable_is_not_an_assertion(statement):
+    # 單獨的 pytest.raises(X) 只建出一個從未進入的 context manager，什麼都沒檢查（#403）；別的物件上同名的方法也不算
+    # A bare pytest.raises(X) only builds a context manager that is never entered, so it checks nothing (#403);
+    # a same-named method on another object does not count either
+    is_valid, problem = check_test_code(
+        "import pytest\nimport bank\n\n"
+        "def test_neg():\n"
+        f"    {statement}\n"
+        "    bank.withdraw(10, -5)\n"
+    )
+    assert not is_valid
+    assert "without any assertion: test_neg" in problem
+
+
+def test_a_bare_pytest_approx_call_outside_a_comparison_is_not_an_assertion():
+    # pytest.approx(x) 只建出一個比較用的物件，沒有拿去比較就什麼都沒檢查（#403）
+    # pytest.approx(x) only builds an object to compare against; without a comparison it checks nothing (#403)
+    is_valid, problem = check_test_code(
+        "import pytest\nimport bank\n\n"
+        "def test_rate():\n"
+        "    pytest.approx(bank.rate())\n"
+    )
+    assert not is_valid
+    assert "without any assertion: test_rate" in problem
+
+
+def test_a_with_block_on_a_raises_that_is_not_pytests_is_not_an_assertion():
+    # 只有指向 pytest 的 raises 才檢查例外；同名的其他 context manager 什麼都不檢查（#403）
+    # Only a raises that refers to pytest checks for the exception; another context manager of the same name checks
+    # nothing (#403)
+    is_valid, problem = check_test_code(
+        "from contextlib import nullcontext as raises\nimport bank\n\n"
+        "def test_neg():\n"
+        "    with raises(ValueError):\n"
+        "        bank.withdraw(10, -5)\n"
+    )
+    assert not is_valid
+    assert "without any assertion: test_neg" in problem
+
+
+@pytest.mark.parametrize("body", [
+    "    with pytest.raises(ValueError):\n        bank.withdraw(10, -5)\n",
+    "    with pytest.raises(ValueError) as info:\n        bank.withdraw(10, -5)\n",
+    "    pytest.raises(ValueError, bank.withdraw, 10, -5)\n",
+    "    with pytest.warns(UserWarning):\n        bank.withdraw(10, -5)\n",
+    "    with pytest.deprecated_call():\n        bank.withdraw(10, -5)\n",
+    "    assert bank.rate() == pytest.approx(0.05)\n",
+    "    pytest.fail('withdraw accepted a negative amount')\n",
+])
+def test_pytest_raises_as_a_context_or_with_a_callable_and_approx_in_a_comparison_still_count(body):
+    # 守護：#403 收緊之後，正當的寫法仍然算斷言（在 master 上也是綠的）
+    # Guard: after #403 tightens the rule, the legitimate forms still count as assertions (green on master too)
+    is_valid, problem = check_test_code("import pytest\nimport bank\n\ndef test_neg():\n" + body)
+    assert is_valid, problem
+
+
+@pytest.mark.parametrize("imports, body", [
+    ("from pytest import raises", "    with raises(ValueError):\n        bank.withdraw(10, -5)\n"),
+    ("import pytest as pt", "    with pt.warns(UserWarning):\n        bank.withdraw(10, -5)\n"),
+])
+def test_pytest_helpers_imported_under_another_name_still_count(imports, body):
+    # 守護：以原名從 pytest 匯入的輔助函式，以及改名後的 pytest 模組，仍然指向 pytest（在 master 上也是綠的）
+    # Guard: a helper imported from pytest under its own name, and the pytest module under another name, still refer
+    # to pytest (green on master too)
+    is_valid, problem = check_test_code(f"{imports}\nimport bank\n\ndef test_neg():\n" + body)
+    assert is_valid, problem
+
+
+@pytest.mark.parametrize("imports, body", [
+    ("from pytest import raises as r", "    with r(ValueError):\n        bank.withdraw(10, -5)\n"),
+    ("from pytest import warns as w", "    with w(UserWarning):\n        bank.withdraw(10, -5)\n"),
+    ("from pytest import fail as f", "    if bank.withdraw(10, -5) < 10:\n        f('withdraw accepted a negative amount')\n"),
+    ("import pytest.mark", "    with pytest.raises(ValueError):\n        bank.withdraw(10, -5)\n"),
+])
+def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body):
+    # 改名匯入（`as r`）仍是 pytest 的輔助函式；`import pytest.mark` 也綁定了 `pytest` 這個名稱（#403 審查）
+    # A renamed import (`as r`) is still pytest's helper; `import pytest.mark` binds the name `pytest` too (#403 review)
+    is_valid, problem = check_test_code(f"{imports}\nimport bank\n\ndef test_neg():\n" + body)
+    assert is_valid, problem
+
+
 # --- 閘道來源紀錄 ---------------------------------------------------------------
 # --- Gateway provenance -----------------------------------------------------
 
