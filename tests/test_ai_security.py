@@ -1080,3 +1080,42 @@ def test_js_scanner_respects_time_cap_and_handles_unclosed_parens(tmp_path, monk
     monkeypatch.setattr(ai_static_scanner, "_MAX_SCAN_SECONDS_PER_FILE", -1.0)
     res_timeout = AISecurityStaticScanner().scan([str(js)], [])
     assert str(js) in res_timeout.incomplete_files
+
+
+def test_js_vh_ai_006_taint_is_scoped_per_function_not_file_global(tmp_path):
+    """JS/TS VH-AI-006 的汙點追蹤必須限於所屬函式／區塊作用域，不應因同名的 res 而誤報其他無關函式（#389）。
+    JS/TS VH-AI-006 taint tracking must be scoped to the enclosing function/block so an unrelated handler sharing `res` is not flagged (#389)."""
+    js = tmp_path / "handlers.js"
+    js.write_text(
+        'import OpenAI from "openai";\n'
+        "async function ask(client) {\n"
+        '  const res = await client.chat.completions.create({ model: "gpt-4o", messages: [], max_tokens: 50 });\n'
+        "  return res.choices[0].message.content;\n"
+        "}\n"
+        "function handler(req, res, db) {\n"
+        "  db.query(`SELECT 1 FROM logs WHERE id = ${res.locals.id}`);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    res = AISecurityStaticScanner().scan([str(js)], [])
+    assert [f.line_number for f in res.findings if f.rule_id == "VH-AI-006"] == []
+
+
+def test_js_vh_ai_006_catches_bare_reassignment_multiline_derived_and_inline_sink(tmp_path):
+    """JS/TS VH-AI-006 必須偵測裸重新指派、跨行衍生賦值與直接內聯至匯點的模型呼叫（#389）。
+    JS/TS VH-AI-006 must detect bare reassignments, multi-line derived assignments, and direct inline sink calls (#389)."""
+    js = tmp_path / "inline.js"
+    js.write_text(
+        'import OpenAI from "openai";\n'
+        "async function run(client) {\n"
+        "  let out;\n"
+        '  out = await client.chat.completions.create({ model: "gpt-4o", messages: [], max_tokens: 50 });\n'
+        "  const snippet =\n"
+        "    out.choices[0].message.content;\n"
+        "  eval(snippet);\n"
+        '  eval((await client.responses.create({ model: "gpt-4o", input: "hi", max_output_tokens: 50 })).output_text);\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    res = AISecurityStaticScanner().scan([str(js)], [])
+    assert [f.line_number for f in res.findings if f.rule_id == "VH-AI-006"] == [7, 8]

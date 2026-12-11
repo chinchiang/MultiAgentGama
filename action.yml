@@ -80,9 +80,9 @@ inputs:
   extra-args:
     description: >-
       額外的 CLI 參數，例如 --exclude 'tests/*' --cache-dir ${{ runner.temp }}/vibeharness-cache；以 CLI 自己的解析器檢查，不執行稽核的旗標
-      （--estimate、--help、--version、--init-config、--force、--summary-json）與有專屬 input 的旗標（--target、--mode、--max-model-calls、--max-files、--changed-since、--baseline、--output、--format、--sarif、--sandbox、--mutation／--no-mutation）
+      （--estimate、--check-models、--help、--version、--init-config、--force、--summary-json）與有專屬 input 的旗標（--target、--mode、--max-model-calls、--max-files、--changed-since、--baseline、--output、--format、--sarif、--sandbox、--mutation／--no-mutation）
       以 exit 5 拒絕 ／ Additional CLI arguments, e.g. --exclude 'tests/*' --cache-dir ${{ runner.temp }}/vibeharness-cache; checked with the
-      CLI's own parser, and non-audit flags (--estimate, --help, --version, --init-config, --force, --summary-json) and flags
+      CLI's own parser, and non-audit flags (--estimate, --check-models, --help, --version, --init-config, --force, --summary-json) and flags
       with a dedicated input (--target, --mode, --max-model-calls, --max-files, --changed-since, --baseline, --output, --format, --sarif, --sandbox, --mutation / --no-mutation) are refused with exit 5
     default: ""
   python-version:
@@ -308,11 +308,13 @@ runs:
         # The audited repo is untrusted: without --config in extra-args, pass the bundled config explicitly so the
         # CLI never auto-discovers a vibeharness.yaml / .vibeharness.yaml in the workspace (a PR could add one)
         # extra-args 以 CLI 自己的 argparse 解析器檢查（合併的短旗標 -vc x、-vcx 也認得）：不執行稽核的旗標（--estimate、
-        # --help、--version、--init-config、--force、--summary-json）與有專屬 input 的旗標（--output、--format、--sarif）
+        # --check-models、--help、--version、--init-config、--force、--summary-json）與有專屬 input 的旗標（--target、--mode、--max-model-calls、
+        # --max-files、--changed-since、--baseline、--output、--format、--sarif、--sandbox、--mutation／--no-mutation）
         # 以 exit 5 拒絕；有 --config 時寫到 vh_config_arg
         # extra-args are checked with the CLI's own argparse parser (combined short flags -vc x, -vcx are recognized too):
-        # non-audit flags (--estimate, --help, --version, --init-config, --force, --summary-json) and flags with a
-        # dedicated input (--output, --format, --sarif) are refused with exit 5; a --config is written to vh_config_arg
+        # non-audit flags (--estimate, --check-models, --help, --version, --init-config, --force, --summary-json) and flags with a
+        # dedicated input (--target, --mode, --max-model-calls, --max-files, --changed-since, --baseline, --output, --format, --sarif, --sandbox, --mutation / --no-mutation)
+        # are refused with exit 5; a --config is written to vh_config_arg
         python -I -c 'import sys; from vibeharness.action_runner import extra_args_main; sys.exit(extra_args_main(sys.argv[1], sys.argv[2]))' \
           "$RUNNER_TEMP/vh_extra_args" "$RUNNER_TEMP/vh_config_arg" || vh_error_outputs
         has_config=0

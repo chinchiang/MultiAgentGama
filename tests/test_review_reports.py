@@ -418,3 +418,39 @@ def test_sarif_v2_whitebox_and_max_security_severity_per_rule(tmp_path):
     assert rule["defaultConfiguration"]["level"] == "error"
     wb_res = next(r for r in run["results"] if r["ruleId"] == "vibeharness/whitebox-finding")
     assert "vibeharness/v2" in wb_res["partialFingerprints"]
+
+
+def test_final_report_and_sarif_writes_are_atomic(tmp_path, monkeypatch):
+    """最終報告與 SARIF 必須透過同目錄暫存檔加 os.replace 原子寫入，避免寫入中斷留下殘缺檔案（#392）。
+    Final report and SARIF writes must use a same-directory temp file and os.replace atomically so an interruption never leaves truncated output (#392)."""
+    import os
+    from vibeharness.core import harness as harness_mod
+    from vibeharness.core.harness import VibeHarnessCommander
+
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    report_path = out_dir / "report.md"
+    sarif_path = out_dir / "report.sarif"
+
+    replaced = []
+    real_replace = os.replace
+
+    def spy_replace(src, dst):
+        replaced.append((os.path.dirname(os.path.abspath(src)), os.path.abspath(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(harness_mod.os, "replace", spy_replace)
+    commander = VibeHarnessCommander(execution_mode="mock")
+    commander.run_full_pipeline(
+        target_dir=str(target),
+        base_url="http://localhost:59999",
+        output_report_path=str(report_path),
+        output_sarif_path=str(sarif_path),
+    )
+    assert report_path.is_file() and sarif_path.is_file()
+    expected_dir = os.path.abspath(str(tmp_path / "out"))
+    assert (expected_dir, os.path.abspath(str(report_path))) in replaced
+    assert (expected_dir, os.path.abspath(str(sarif_path))) in replaced

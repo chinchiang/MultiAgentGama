@@ -2,6 +2,7 @@
 Deterministic AI-security static scanning for JS/TS files (VH-AI-005 and VH-AI-006; called by `ai_static_scanner`).
 """
 
+import bisect
 import re
 import time
 from typing import Callable, Dict, List, Optional, Pattern, Set, Tuple
@@ -19,14 +20,16 @@ _JS_CAP_RE = re.compile(
     r"\s*:\s*(?=\S)(?!(?:null|undefined|false|true)\b|-\s*\d|0+(?:\.0+)?\b|['\"`]\s*['\"`])"
 )
 _JS_TAINT_ASSIGN_RE = re.compile(
-    r"\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]{1,200})\})\s*=\s*(?:await\s+)?[^;]{0,400}"
+    r"(?:\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]{1,200})\})|(?<![.\w$])([A-Za-z_$][\w$]*))"
+    r"\s*=(?!=)\s*(?:await\s+)?[^;]{0,400}"
     r"\b(?:completions\.create|messages\.create|generateContent|generateText|streamText|responses\.create)\b"
 )
-# 衍生賦值（供有限不動點污染傳遞，最多 4 輪）：支援 const/let/var 宣告、物件解構與一般重新指派（#338）
-# Derived assignments (for bounded fixpoint taint propagation, up to 4 rounds): const/let/var, destructuring, reassignment (#338)
+# 衍生賦值（供有限不動點污染傳遞，最多 4 輪）：支援 const/let/var 宣告、物件解構、一般重新指派與跨行賦值（#338、#389）
+# Derived assignments (for bounded fixpoint taint propagation, up to 4 rounds): const/let/var, destructuring, reassignment, multi-line (#338, #389)
 _JS_DERIVED_ASSIGN_RE = re.compile(
-    r"(?:\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]{1,200})\})|(?<![.\w$])([A-Za-z_$][\w$]*))\s*=(?!=)\s*([^\n;]{1,400})"
+    r"(?:\b(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]{1,200})\})|(?<![.\w$])([A-Za-z_$][\w$]*))\s*=(?!=)\s*([^;{}]{1,400})"
 )
+_JS_DECL_RE = re.compile(r"\b(?:let|var)\s+([A-Za-z_$][\w$]*)")
 # 獨立執行匯點、成員執行匯點（child_process/cp/vm，仍不誤配 RegExp.exec）與 SQL .query/.execute 第一引數（#315、#338）
 # Standalone exec sinks, member exec/vm sinks (still avoiding RegExp.exec), and SQL .query/.execute first arg (#315, #338)
 _JS_SINK_HEAD_RE = re.compile(
@@ -38,6 +41,30 @@ _JS_SINK_HEAD_RE = re.compile(
     r")\s*\("
 )
 _MAX_TAINT_ROUNDS = 4
+
+
+def _build_scope_index(masked: str) -> Tuple[List[int], List[int], List[int]]:
+    """一次線性掃描以大括號建立詞法作用域樹，讓汙點追蹤限於所屬函式／區塊而不會跨函式汙染（#389）。
+    Single linear pass building a brace-delimited lexical scope tree so taint stays within its enclosing
+    function/block instead of leaking file-globally (#389)."""
+    parents: List[int] = [-1]
+    event_pos: List[int] = [0]
+    event_scope: List[int] = [0]
+    stack: List[int] = []
+    cur = 0
+    for i, ch in enumerate(masked):
+        if ch == "{":
+            new_id = len(parents)
+            parents.append(cur)
+            stack.append(cur)
+            cur = new_id
+            event_pos.append(i)
+            event_scope.append(cur)
+        elif ch == "}" and stack:
+            cur = stack.pop()
+            event_pos.append(i + 1)
+            event_scope.append(cur)
+    return parents, event_pos, event_scope
 
 
 def _paren_pairs(masked: str) -> Dict[int, int]:
@@ -235,45 +262,92 @@ def scan_js_file(
         findings.append(make_finding("VH-AI-005", path, line_no, evidence))
 
     code_with_interp = _mask_js_keeping_interpolations(text, masked)
-    tainted: Set[str] = set()
-    for m in _JS_TAINT_ASSIGN_RE.finditer(code_with_interp):
-        tainted.update(_extract_binding_names(m.group(1), m.group(2)))
+    parents, event_pos, event_scope = _build_scope_index(masked)
 
-    # 衍生變數有限不動點傳遞（例如 `const code = completion.choices[0].message.content`；#338）
-    # Bounded fixpoint propagation for derived variables (e.g. `const code = completion.choices[0].message.content`; #338)
-    if tainted:
+    def _scope_of(pos: int) -> int:
+        idx = bisect.bisect_right(event_pos, pos) - 1
+        return event_scope[idx] if idx >= 0 else 0
+
+    declared_in: Dict[int, Set[str]] = {}
+    for m in _JS_DECL_RE.finditer(masked):
+        declared_in.setdefault(_scope_of(m.start()), set()).add(m.group(1))
+
+    def _target_scope(scope_id: int, var: str, is_bare: bool) -> int:
+        if not is_bare:
+            return scope_id
+        cur = scope_id
+        while cur >= 0:
+            if var in declared_in.get(cur, ()):
+                return cur
+            cur = parents[cur]
+        return scope_id
+
+    tainted_by_scope: Dict[int, Set[str]] = {}
+    for m in _JS_TAINT_ASSIGN_RE.finditer(code_with_interp):
+        sc = _scope_of(m.start())
+        is_bare = m.group(3) is not None
+        for var in _extract_binding_names(m.group(1), m.group(2), m.group(3)):
+            tainted_by_scope.setdefault(_target_scope(sc, var, is_bare), set()).add(var)
+
+    def _visible_tainted(scope_id: int) -> Set[str]:
+        visible: Set[str] = set()
+        cur = scope_id
+        while cur >= 0:
+            if cur in tainted_by_scope:
+                visible.update(tainted_by_scope[cur])
+            cur = parents[cur]
+        return visible
+
+    # 衍生變數有限不動點傳遞（例如 `const code = completion.choices[0].message.content`；#338、#389）
+    # Bounded fixpoint propagation for derived variables (e.g. `const code = completion.choices[0].message.content`; #338, #389)
+    if tainted_by_scope:
         derived_matches = [
-            (_extract_binding_names(m.group(1), m.group(2), m.group(3)), m.group(4))
+            (_extract_binding_names(m.group(1), m.group(2), m.group(3)), m.group(3) is not None, _scope_of(m.start()), m.group(4))
             for m in _JS_DERIVED_ASSIGN_RE.finditer(code_with_interp)
         ]
         for _ in range(_MAX_TAINT_ROUNDS):
             if _timed_out():
                 return findings, components
-            name_re = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in sorted(tainted)) + r")\b")
+            scope_res: Dict[int, Optional[Pattern[str]]] = {}
             added = False
-            for lhs_names, rhs in derived_matches:
-                if lhs_names and name_re.search(rhs):
+            for lhs_names, is_bare, sc, rhs in derived_matches:
+                if not lhs_names:
+                    continue
+                if sc not in scope_res:
+                    vis = _visible_tainted(sc)
+                    scope_res[sc] = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in sorted(vis)) + r")\b") if vis else None
+                pat = scope_res[sc]
+                if pat is not None and pat.search(rhs):
                     for var in lhs_names:
-                        if var not in tainted:
-                            tainted.add(var)
+                        dst = _target_scope(sc, var, is_bare)
+                        bucket = tainted_by_scope.setdefault(dst, set())
+                        if var not in bucket:
+                            bucket.add(var)
                             added = True
             if not added:
                 break
 
-    if tainted:
-        name_re = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in sorted(tainted)) + r")\b")
-        for idx, m in enumerate(_JS_SINK_HEAD_RE.finditer(masked)):
-            if (idx & 255) == 0 and _timed_out():
-                return findings, components
-            open_idx = m.end() - 1
-            close_idx = pairs.get(open_idx)
-            if close_idx is None:
-                continue
-            inner = code_with_interp[open_idx + 1:close_idx]
-            is_sql = m.group(0).lstrip().startswith(".")
-            check_region = _first_top_level_arg(inner) if is_sql else inner
-            if name_re.search(check_region):
-                line_no = text.count("\n", 0, m.start()) + 1
-                evidence = clean[m.start():min(close_idx + 1, m.start() + 120)].replace("\n", " ")
-                findings.append(make_finding("VH-AI-006", path, line_no, evidence))
+    sink_scope_res: Dict[int, Optional[Pattern[str]]] = {}
+    for idx, m in enumerate(_JS_SINK_HEAD_RE.finditer(masked)):
+        if (idx & 255) == 0 and _timed_out():
+            return findings, components
+        open_idx = m.end() - 1
+        close_idx = pairs.get(open_idx)
+        if close_idx is None:
+            continue
+        inner = code_with_interp[open_idx + 1:close_idx]
+        is_sql = m.group(0).lstrip().startswith(".")
+        check_region = _first_top_level_arg(inner) if is_sql else inner
+        hit = bool(_JS_CALL_RE.search(check_region))
+        if not hit and tainted_by_scope:
+            sc = _scope_of(m.start())
+            if sc not in sink_scope_res:
+                vis = _visible_tainted(sc)
+                sink_scope_res[sc] = re.compile(r"\b(?:" + "|".join(re.escape(t) for t in sorted(vis)) + r")\b") if vis else None
+            pat = sink_scope_res[sc]
+            hit = pat is not None and bool(pat.search(check_region))
+        if hit:
+            line_no = text.count("\n", 0, m.start()) + 1
+            evidence = clean[m.start():min(close_idx + 1, m.start() + 120)].replace("\n", " ")
+            findings.append(make_finding("VH-AI-006", path, line_no, evidence))
     return findings, components

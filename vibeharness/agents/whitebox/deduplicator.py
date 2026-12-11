@@ -1,6 +1,6 @@
 import logging
 import re
-from typing import List, Set
+from typing import List, Optional, Set, Tuple
 
 from vibeharness.core.models import ReviewFinding
 from vibeharness.core.i18n import bi
@@ -71,12 +71,43 @@ _DEFECT_CLASS_CANONICAL = {
 # 程式識別碼：含底線或數字，或是駝峰式（`order_by`、`user_id`、`userId`）
 # Code identifiers: with an underscore or a digit, or camelCase (`order_by`, `user_id`, `userId`)
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+# 規範 OWASP 代碼（如 API1:2023、A03:2021、LLM01:2025、API1）；用於正規化比對（#390）
+# Canonical OWASP ID (e.g. API1:2023, A03:2021, LLM01:2025, API1); used for normalized comparison (#390)
+_OWASP_ID_RE = re.compile(r"\b((?:API|LLM|A)\d{1,2})(?::(\d{4}))?\b", re.IGNORECASE)
 
 
-def _anchors(title: str) -> Set[str]:
-    """標題中指名具體缺陷的詞：缺陷類別詞（還原詞幹並正規化同義詞後）與程式識別碼（小寫）。
+def _owasp_key(mapping: str) -> Tuple[str, str]:
+    """抽取 OWASP 編號前綴（代碼與選填年份），沒有編號時回傳正規化小寫文字（#390）。
+    Extracts the canonical OWASP ID (code and optional year), or lowercased text when no ID is present (#390)."""
+    m = _OWASP_ID_RE.search(mapping)
+    if m:
+        return m.group(1).upper(), m.group(2) or ""
+    return mapping.strip().lower(), ""
+
+
+def _owasp_compatible(a: Optional[str], b: Optional[str]) -> bool:
+    """兩筆發現的 OWASP 分類是否相容：任一未填、規範編號相同（年份相同或至少一邊未填年份），或小寫文字相同（#390）。
+    Whether two findings' OWASP mappings are compatible: either absent, same canonical ID (matching year or year omitted
+    on at least one side), or identical lowercased text (#390)."""
+    if not a or not b:
+        return True
+    ka, ya = _owasp_key(a)
+    kb, yb = _owasp_key(b)
+    if ka != kb:
+        return False
+    return not (ya and yb and ya != yb)
+
+
+def _anchors(title: str, symbol_name: Optional[str] = None) -> Set[str]:
+    """標題中指名具體缺陷的詞：缺陷類別詞（還原詞幹並正規化同義詞後）與程式識別碼（小寫，排除被審符號名稱本身，#390）。
     The words of a title that name a specific defect: defect-class words (stemmed and synonym-normalized) and code
-    identifiers (lowercased)."""
+    identifiers (lowercased, excluding the audited symbol's own name, #390)."""
+    own_names: Set[str] = set()
+    if symbol_name:
+        clean_sym = symbol_name.strip().rstrip("()").lower()
+        if clean_sym:
+            own_names.add(clean_sym)
+            own_names.add(clean_sym.split(".")[-1])
     found: Set[str] = set()
     for token in _IDENTIFIER_RE.findall(title):
         low = token.lower()
@@ -84,16 +115,18 @@ def _anchors(title: str) -> Set[str]:
         if stem in _DEFECT_CLASS_TERMS:
             found.add(_DEFECT_CLASS_CANONICAL.get(stem, stem))
             continue
+        if low in own_names:
+            continue
         if "_" in token or any(c.isdigit() for c in token) or any(c.isupper() for c in token[1:]):
             if not token.isupper():
-                found.add(token.lower())
+                found.add(low)
     return found
 
 
 def _distinct_anchors(a: ReviewFinding, b: ReviewFinding) -> bool:
     """兩個標題各有一個對方沒有的錨點詞（見 _anchors）：它們指名不同的缺陷，不可合併。
     Each title has an anchor (see _anchors) the other lacks: they name different defects and must not merge."""
-    anchors_a, anchors_b = _anchors(a.title), _anchors(b.title)
+    anchors_a, anchors_b = _anchors(a.title, a.symbol_name), _anchors(b.title, b.symbol_name)
     return bool(anchors_a - anchors_b) and bool(anchors_b - anchors_a)
 
 
@@ -137,7 +170,7 @@ def _terms(finding: ReviewFinding) -> Set[str]:
 def _similar(a: ReviewFinding, b: ReviewFinding) -> bool:
     if _distinct_anchors(a, b):
         return False
-    if a.owasp_mapping and b.owasp_mapping and a.owasp_mapping != b.owasp_mapping:
+    if not _owasp_compatible(a.owasp_mapping, b.owasp_mapping):
         return False
     ta, tb = _terms(a), _terms(b)
     if not ta or not tb:
@@ -159,7 +192,7 @@ def _terse_subset(a: ReviewFinding, b: ReviewFinding, ta: Set[str], tb: Set[str]
     terse, detailed, terse_terms = (a, b, ta) if len(ta) <= len(tb) else (b, a, tb)
     if not terse_terms - _GENERIC_TERMS or not terse_terms <= _words(detailed.title):
         return False
-    return not (terse.owasp_mapping and detailed.owasp_mapping and terse.owasp_mapping != detailed.owasp_mapping)
+    return _owasp_compatible(terse.owasp_mapping, detailed.owasp_mapping)
 
 
 def _same_location(a: ReviewFinding, b: ReviewFinding) -> bool:

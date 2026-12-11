@@ -187,6 +187,7 @@ class MultiModelDebater:
         # finding was already corroborated by the other eligible models (e.g. 2-model 100% agreement), cross-model
         # verification is applied (#286).
         real_votes = sum(1 for vs in votes.values() for v in vs if v.verdict in ("confirm", "reject"))
+        unsure_votes = sum(1 for vs in votes.values() for v in vs if v.verdict == "unsure")
         all_corroborated = (
             not jobs
             and any(not f.is_simulated for f in findings)
@@ -194,7 +195,14 @@ class MultiModelDebater:
                     for i, f in enumerate(findings))
         )
         if real_votes == 0 and not all_corroborated:
-            reason = "simulated" if any_simulated or all(f.is_simulated for f in findings) else "no usable verifier output"
+            if any_simulated or all(f.is_simulated for f in findings):
+                reason = "simulated"
+            elif unsure_votes > 0:
+                # 驗證者回傳了合法的 unsure 投票，與無效／當機呼叫區分；仍維持 fail-closed 保留所有發現（#392）
+                # Verifiers returned valid unsure votes, distinct from invalid/crashed calls; still fail-closed keeping all findings (#392)
+                reason = "all verifier votes unsure"
+            else:
+                reason = "no usable verifier output"
             logger.warning(bi(f"未套用驗證（{reason}）；全部 {len(findings)} 個發現未經篩選保留。",
                               f"Verification not applied ({reason}); all {len(findings)} findings kept unfiltered."))
             return MultiModelDebateResult(

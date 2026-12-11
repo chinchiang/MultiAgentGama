@@ -373,3 +373,22 @@ def test_container_is_killed_on_timeout(tmp_path, monkeypatch):
     listed = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}", "--filter", f"name={names[0]}"],
                             capture_output=True, text=True)
     assert listed.returncode == 0 and names[0] not in listed.stdout.split()
+
+
+def test_docker_path_mapping_includes_realpath_for_symlink_target(tmp_path):
+    """目標路徑經過符號連結時，DockerSandbox._path_mapping 應同時對應原始路徑與 realpath（#386）。
+    When base_dir goes through a symlink, DockerSandbox._path_mapping must map both base_dir and its realpath (#386)."""
+    real_dir = tmp_path / "real_target"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link_target"
+    try:
+        os.symlink(real_dir, link_dir)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this platform")
+
+    dest = container_target_dir(str(link_dir))
+    mapping = DockerSandbox._path_mapping(str(link_dir))
+    assert mapping == [(str(link_dir), dest), (os.path.realpath(str(link_dir)), dest)]
+
+    real_only = os.path.realpath(str(real_dir))
+    assert DockerSandbox._path_mapping(real_only) == [(real_only, container_target_dir(real_only))]
