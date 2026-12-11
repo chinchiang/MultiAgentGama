@@ -61,12 +61,31 @@ def __getattr__(name: str) -> Any:
     return value
 
 
+_LITELLM_LOGGERS = ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy")
+
+
+def configure_litellm_logging(verbose: bool = False) -> None:
+    """靜音 litellm 的非警告日誌與 feedback banner，並移除其自帶 handler 讓所有紀錄只經 SafeLogFormatter 輸出一次（#382）。
+    Quiets litellm below WARNING, suppresses its feedback banner without -v, and clears its own handlers so every record
+    prints once through VibeHarness's SafeLogFormatter (#382)."""
+    ll_level = logging.DEBUG if verbose else logging.WARNING
+    for name in _LITELLM_LOGGERS:
+        lg = logging.getLogger(name)
+        lg.handlers.clear()
+        lg.propagate = True
+        lg.setLevel(ll_level)
+    litellm_mod: Any = sys.modules.get("litellm")
+    if litellm_mod is not None:
+        litellm_mod.suppress_debug_info = not verbose
+
+
 def _load_dependencies() -> None:
     """匯入 CLI 需要的每個 harness 名稱；已經存在（例如被測試替換）的名稱保留原值。
     Imports every harness name the CLI needs; a name already present (e.g. replaced by a test) keeps its value."""
     for name in _LAZY_IMPORTS:
         if name not in globals():
             __getattr__(name)
+    configure_litellm_logging(logging.getLogger().level <= logging.DEBUG)
 
 
 def _print_error(text: str) -> None:
@@ -125,6 +144,7 @@ def setup_logging(verbose: bool = False):
     handler = logging.StreamHandler()
     handler.setFormatter(SafeLogFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S"))
     logging.basicConfig(level=level, handlers=[handler])
+    configure_litellm_logging(verbose)
 
 
 def verdict_exit_code(overall_status: str) -> int:

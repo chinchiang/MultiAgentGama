@@ -340,3 +340,94 @@ def test_check_models_with_estimate_is_a_usage_error(fake_live, monkeypatch, tmp
     assert calls == [], [c["model"] for c in calls]
     # 要求我們自己的訊息（同上） ／ require our own message (as above)
     assert "unrecognized arguments" not in out and "--check-models cannot be combined with --estimate" in out, out
+
+
+def test_setup_logging_quiets_litellm_and_routes_through_safe_formatter(capsys, monkeypatch):
+    """#382：沒有 -v 時 litellm 只輸出 WARNING 以上、停用 feedback banner、且每筆紀錄只經 SafeLogFormatter 印出一次；
+    有 -v 時顯示 INFO 與 WARNING 各一次；VibeHarness 自己的 INFO 在沒有 -v 時照常顯示。
+    #382: without -v, litellm logs WARNING+ only, suppresses the feedback banner, and prints each record once through
+    SafeLogFormatter; with -v both INFO and WARNING appear once; VibeHarness INFO still shows without -v."""
+    import logging
+    import sys
+    import types
+    from vibeharness import cli
+
+    fake_litellm = types.SimpleNamespace(suppress_debug_info=False)
+    monkeypatch.setitem(sys.modules, "litellm", fake_litellm)
+
+    root = logging.getLogger()
+    ll = logging.getLogger("LiteLLM")
+    old_root_handlers, old_root_level = list(root.handlers), root.level
+    old_ll_handlers, old_ll_level, old_ll_prop = list(ll.handlers), ll.level, ll.propagate
+    try:
+        # 模擬 litellm 匯入時掛上的自家 handler ／ simulate litellm's own import-time handler
+        ll.handlers = [logging.StreamHandler(sys.stderr)]
+        ll.propagate = True
+        ll.setLevel(logging.INFO)
+        root.handlers.clear()
+
+        cli.setup_logging(verbose=False)
+        assert fake_litellm.suppress_debug_info is True
+        ll.info("litellm info noise")
+        ll.warning("::error::provider warning")
+        logging.getLogger("VibeHarness.Test").info("vibeharness info line")
+        err = capsys.readouterr().err
+        assert "litellm info noise" not in err
+        assert err.count("provider warning") == 1
+        assert not any(line.startswith("::") for line in err.splitlines())
+        assert "vibeharness info line" in err
+
+        # -v 時 INFO 與 WARNING 各印一次且不抑制 debug info ／ with -v both INFO and WARNING appear once
+        ll.handlers = [logging.StreamHandler(sys.stderr)]
+        root.handlers.clear()
+        cli.setup_logging(verbose=True)
+        assert fake_litellm.suppress_debug_info is False
+        ll.info("litellm verbose info")
+        ll.warning("litellm verbose warn")
+        err_v = capsys.readouterr().err
+        assert err_v.count("litellm verbose info") == 1
+        assert err_v.count("litellm verbose warn") == 1
+    finally:
+        root.handlers[:] = old_root_handlers
+        root.setLevel(old_root_level)
+        ll.handlers[:] = old_ll_handlers
+        ll.setLevel(old_ll_level)
+        ll.propagate = old_ll_prop
+
+
+def test_failed_check_models_line_shows_attempt_budget_from_num_retries(tmp_path, monkeypatch):
+    """#383：失敗的 `--check-models` 行必須顯示該次設定允許的嘗試上限（`num_retries + 1`），OK 行保持不變。
+    #383: a failed `--check-models` line must show the attempt budget (`num_retries + 1`) from the run's settings;
+    OK lines stay unchanged."""
+    from config_files import load_config, write_config
+    from vibeharness.core.llm_gateway import LLMGateway
+    from vibeharness.core.model_check import check_lines, check_models
+    from vibeharness.core.transport import ModelReply
+
+    class _OneFailTransport:
+        @property
+        def unavailable_reason(self):
+            return None
+
+        def complete(self, request):
+            if request.model_alias == "claude":
+                raise RuntimeError("model unavailable")
+            return ModelReply(text="OK", finish_reason="stop", prompt_tokens=10, completion_tokens=1, reasoning_tokens=0)
+
+    cfg = load_config()
+    cfg["global"]["max_retries"] = 2
+    cfg["agents"] = {
+        "whitebox_reviewer_claude": cfg["agents"]["whitebox_reviewer_claude"],
+        "whitebox_reviewer_deepseek": cfg["agents"]["whitebox_reviewer_deepseek"],
+    }
+    cfg["models"]["claude"].pop("fallback_model", None)
+    cfg["models"]["deepseek"].pop("fallback_model", None)
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k1")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k2")
+    gw = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=_OneFailTransport())
+    lines = check_lines(check_models(gw))
+    failed_line = next(ln for ln in lines if ln.startswith("claude "))
+    ok_line = next(ln for ln in lines if ln.startswith("deepseek "))
+    assert "up to 3 attempts" in failed_line and "最多 3 次嘗試" in failed_line, failed_line
+    assert "attempt" not in ok_line and "嘗試" not in ok_line, ok_line
