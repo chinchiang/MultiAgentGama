@@ -174,3 +174,51 @@ def test_a_listed_directory_holding_a_module_named_like_the_runner_is_an_evidenc
     summary = clean_live_run({"lib/pytest.py": "VALUE = 1\n"}, config=_with_python_paths(["lib"]))
     reason = assert_only_gap(summary, "named like the test runner's")
     assert os.path.join("lib", "pytest.py") in reason, reason
+
+
+def test_outer_relative_pythonpath_resolves_against_caller_cwd_not_target_copy(tmp_path, monkeypatch):
+    """呼叫端的相對與空白 PYTHONPATH 項目必須相對於 VibeHarness 啟動目錄解析，不可解析到目標複本內（#379）。
+    The caller's relative and empty PYTHONPATH entries must resolve against VibeHarness's cwd, not the target copy (#379)."""
+    from vibeharness.core.models import GeneratedTest
+    from vibeharness.core.sandbox import LocalSubprocessSandbox
+    from vibeharness.runners.test_executor import TestSuiteExecutor
+
+    caller_cwd = tmp_path / "caller"
+    caller_cwd.mkdir()
+    target = tmp_path / "target"
+    (target / "lib").mkdir(parents=True)
+    (target / "lib" / "vh_rel_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    abs_extra = tmp_path / "abs_extra"
+    abs_extra.mkdir()
+
+    monkeypatch.chdir(caller_cwd)
+    monkeypatch.setenv("PYTHONPATH", "lib")
+
+    test = GeneratedTest(
+        test_id="T-REL", test_type="whitebox_unit", target_component="vh_rel_mod", title="rel",
+        rationale="r", expected_outcome="pass",
+        code="import vh_rel_mod\ndef test_import():\n    assert vh_rel_mod.VALUE == 1\n",
+    )
+    executor = TestSuiteExecutor(LocalSubprocessSandbox())
+
+    # 1. 呼叫端目錄沒有 lib/：不應誤讀目標複本裡的 lib/vh_rel_mod.py，必須是 ERROR（No module named 'vh_rel_mod'）
+    # Caller cwd has no lib/: must not resolve target's lib/vh_rel_mod.py, so import fails as ERROR
+    res1 = executor.execute_test_suite([test], working_dir=str(target)).results[0]
+    assert res1.status == "ERROR" and "No module named 'vh_rel_mod'" in (res1.failure_reason or "")
+
+    # 2. 呼叫端目錄下建了 lib/vh_rel_mod.py：現在應解析到呼叫端目錄而 PASSED
+    # Creating lib/vh_rel_mod.py under caller cwd makes the same test PASSED
+    (caller_cwd / "lib").mkdir()
+    (caller_cwd / "lib" / "vh_rel_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    res2 = executor.execute_test_suite([test], working_dir=str(target)).results[0]
+    assert res2.status == "PASSED"
+
+    # 3. 開頭空白項目（如 :abs_extra）應解析成 caller_cwd，且絕對項目原樣保留在順序中
+    # Leading empty entry resolves to caller_cwd and absolute entry stays unchanged in order
+    monkeypatch.setenv("PYTHONPATH", f"{os.pathsep}{abs_extra}")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    _, _, env = LocalSubprocessSandbox()._build_command(str(run_dir), ["test_vh_000.py"], str(target), False, None, None)
+    entries = env["PYTHONPATH"].split(os.pathsep)
+    assert entries[:2] == [str(target), os.path.dirname(str(target))]
+    assert entries[2:] == [os.path.abspath(str(caller_cwd)), str(abs_extra)]
