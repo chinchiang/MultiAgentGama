@@ -12,13 +12,15 @@ _TestNode = Union[ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef]
 # the language tag itself must never leak into the extracted code
 _FENCE_RE = re.compile(r"```[\w-]*[ \t]*\r?\n([\s\S]*?)```")
 
-# 使用到即算是明確檢查目標行為的 pytest 輔助函式。approx 不在其中：它只建出比較用的物件，要在 assert 裡比較才檢查東西，
-# 而那個 assert 本身就算數（#403）
-# pytest helpers whose use counts as an explicit check of target behaviour. approx is not one: it only builds an
-# object to compare against, which checks something only when compared inside an assert, and that assert counts (#403)
-_ASSERTING_CALLS = {"raises", "fail", "warns", "deprecated_call"}
-# 只在當成 `with` 的 context，或交給它一個要執行的 callable 時才檢查任何東西的 pytest 輔助函式（#403）
-# pytest helpers that check anything only as a `with` context or when given a callable to run (#403)
+# 呼叫到就讓測試失敗、因此算斷言的名稱：照舊不論是哪個物件的方法（pytest.fail，也包括 unittest 的 self.fail）
+# Names whose call fails the test and so counts as an assertion: as before, on whatever object (pytest.fail, and
+# unittest's self.fail too)
+_ASSERTING_CALLS = frozenset({"fail"})
+# 只在指向 pytest、而且當成 `with` 的 context，或交給它一個要執行的 callable 時才檢查任何東西的 pytest 輔助函式（#403）。
+# approx 不在其中：它只建出比較用的物件，要有東西拿它來比較才檢查；閘門只把 assert 的比較算進去
+# pytest helpers that check anything only when they refer to pytest and are a `with` context or are given a callable
+# to run (#403). approx is not one: it only builds an object to compare against, which checks something only when
+# something compares it; of those comparisons the gate counts only an assert
 _CONTEXT_CALLS = frozenset({"raises", "warns", "deprecated_call"})
 
 # 指向 pytest 的名稱：模組別名（`import pytest as pt` 的 `pt`），以及從 pytest 匯入的名稱 -> 原名
@@ -28,21 +30,25 @@ _DEFAULT_PYTEST_REFS: _PytestRefs = (frozenset({"pytest"}), {})
 
 
 def _pytest_refs(tree: ast.Module) -> _PytestRefs:
-    """模組裡（任何一層）指向 pytest 的名稱。
-    The names in the module (at any level) that refer to pytest."""
+    """模組裡（任何一層）指向 pytest 的名稱。沒有 `as` 的 `import pytest.mark` 也綁定 `pytest` 這個名稱。
+    The names in the module (at any level) that refer to pytest. `import pytest.mark` without `as` binds the name
+    `pytest` too."""
     modules: set = set()
     names: Dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules.update(a.asname or a.name for a in node.names if a.name == "pytest")
+            modules.update("pytest" for a in node.names if a.name.startswith("pytest.") and not a.asname)
         elif isinstance(node, ast.ImportFrom) and node.module == "pytest" and not node.level:
             names.update({a.asname or a.name: a.name for a in node.names})
     return frozenset(modules), names
 
 
 def _pytest_helper(func: ast.AST, refs: _PytestRefs) -> Optional[str]:
-    """呼叫對象是 pytest 的輔助函式時回傳它的名稱（`pytest.raises`、`from pytest import raises`），否則 None。
-    The name of the pytest helper a call refers to (`pytest.raises`, `from pytest import raises`), else None."""
+    """呼叫對象是 pytest 的輔助函式時回傳它在 pytest 裡的名稱（`pytest.raises`、`from pytest import raises as r`
+    的 `r` 都是 `raises`），否則 None。
+    The pytest name of the helper a call refers to (`pytest.raises`, and `r` of `from pytest import raises as r`, are
+    both `raises`), else None."""
     modules, names = refs
     if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in modules:
         return func.attr
@@ -74,17 +80,18 @@ def _top_level_test_nodes(tree: ast.Module) -> List[_TestNode]:
     return nodes
 
 
-def _has_assertion(fn: ast.AST, pytest_refs: _PytestRefs = _DEFAULT_PYTEST_REFS) -> bool:
+def _has_assertion(fn: ast.AST, pytest_refs: _PytestRefs) -> bool:
     """
     函式本體含有 assert、raise AssertionError，或使用 pytest.raises／fail／... 時為 True。
     巢狀函式裡的 assert 只有在該輔助函式確實從測試本體被呼叫時才算數，
     否則一個從未被呼叫的輔助函式就能在什麼都沒檢查的情況下通過閘門。
-    pytest 的 raises／warns／deprecated_call 只有在指向 pytest、而且當成 `with` 的 context 或交給它 callable 時才算（#403）。
+    pytest 的 raises／warns／deprecated_call（改名匯入也算）只有在指向 pytest、而且當成 `with` 的 context 或交給它
+    callable 時才算（#403）。
     True if the function body contains an assert, raises AssertionError, or uses pytest.raises/fail/...
     An assert inside a nested function counts only when that helper is actually called from the
     test body, otherwise an uncalled helper would satisfy the gate without checking anything.
-    pytest's raises / warns / deprecated_call count only when they refer to pytest and are a `with` context or are
-    given a callable (#403).
+    pytest's raises / warns / deprecated_call (renamed imports included) count only when they refer to pytest and are
+    a `with` context or are given a callable (#403).
     """
     called_helpers = {
         node.func.id for node in ast.walk(fn)
@@ -115,13 +122,14 @@ def _has_assertion(fn: ast.AST, pytest_refs: _PytestRefs = _DEFAULT_PYTEST_REFS)
             # Only known asserting helpers count. A bare startswith("assert") rule is not used:
             # mock.assert_called_once() and similar bookkeeping methods would otherwise satisfy
             # the gate without checking any target behaviour.
-            if name in _CONTEXT_CALLS:
+            helper = _pytest_helper(func, pytest_refs)
+            if helper in _CONTEXT_CALLS:
                 # 單獨的 pytest.raises(X) 只建出一個從未進入的 context manager；第二個位置參數是要執行的 callable
                 # A bare pytest.raises(X) only builds a context manager that is never entered; a second positional
                 # argument is the callable to run
-                if _pytest_helper(func, pytest_refs) == name and (id(node) in with_contexts or len(node.args) > 1):
+                if id(node) in with_contexts or len(node.args) > 1:
                     return True
-            elif name in _ASSERTING_CALLS:
+            elif name in _ASSERTING_CALLS or helper in _ASSERTING_CALLS:
                 return True
         stack.extend(ast.iter_child_nodes(node))
     return False
@@ -377,8 +385,7 @@ def _class_methods(cls: ast.ClassDef, classes: dict, seen: set) -> dict:
     return methods
 
 
-def _asserts(fn: ast.AST, functions: dict, methods: dict, seen: set,
-             pytest_refs: _PytestRefs = _DEFAULT_PYTEST_REFS) -> bool:
+def _asserts(fn: ast.AST, functions: dict, methods: dict, seen: set, pytest_refs: _PytestRefs) -> bool:
     """函式本身含斷言，或它（遞移地）呼叫的同模組輔助函式（`name(...)`）或類別方法（`self.<名稱>()`）含斷言時為 True。
     以明確的堆疊走訪呼叫圖（不遞迴），數千層的輔助函式鏈也不會拋出 RecursionError；`seen` 讓每個函式只看一次。
     True when the function asserts itself, or a same-module helper (`name(...)`) or class method (`self.<name>()`) it

@@ -701,8 +701,21 @@ def test_pytest_raises_as_a_context_or_with_a_callable_and_approx_in_a_compariso
     ("import pytest as pt", "    with pt.warns(UserWarning):\n        bank.withdraw(10, -5)\n"),
 ])
 def test_pytest_helpers_imported_under_another_name_still_count(imports, body):
-    # 守護：從 pytest 匯入或改名後的輔助函式仍然指向 pytest（在 master 上也是綠的）
-    # Guard: helpers imported from pytest or renamed still refer to pytest (green on master too)
+    # 守護：以原名從 pytest 匯入的輔助函式，以及改名後的 pytest 模組，仍然指向 pytest（在 master 上也是綠的）
+    # Guard: a helper imported from pytest under its own name, and the pytest module under another name, still refer
+    # to pytest (green on master too)
+    is_valid, problem = check_test_code(f"{imports}\nimport bank\n\ndef test_neg():\n" + body)
+    assert is_valid, problem
+
+
+@pytest.mark.parametrize("imports, body", [
+    ("from pytest import raises as r", "    with r(ValueError):\n        bank.withdraw(10, -5)\n"),
+    ("from pytest import warns as w", "    with w(UserWarning):\n        bank.withdraw(10, -5)\n"),
+    ("import pytest.mark", "    with pytest.raises(ValueError):\n        bank.withdraw(10, -5)\n"),
+])
+def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body):
+    # 改名匯入（`as r`）仍是 pytest 的輔助函式；`import pytest.mark` 也綁定了 `pytest` 這個名稱（#403 審查）
+    # A renamed import (`as r`) is still pytest's helper; `import pytest.mark` binds the name `pytest` too (#403 review)
     is_valid, problem = check_test_code(f"{imports}\nimport bank\n\ndef test_neg():\n" + body)
     assert is_valid, problem
 
