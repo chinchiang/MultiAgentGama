@@ -342,6 +342,37 @@ def test_a_batch_whose_junit_report_misses_modules_reruns_each_module(tmp_path, 
     assert by_id["B"].status == TestStatus.ERROR, by_id["B"].failure_reason
 
 
+class _GarbledBatchReportSandbox:
+    """Python 沙盒的替身：整批的 JUnit 報告解析不了，逐一重跑時每個模組回傳自己通過的報告。
+    A Python sandbox stand-in: the batch's JUnit report cannot be parsed, and each per-module rerun returns that
+    module's own passing report."""
+    timeout_seconds = 60
+
+    def __init__(self):
+        self.calls = []
+
+    def execute_pytest_files(self, files, **kw):
+        self.calls.append(sorted(files))
+        if len(files) > 1:
+            return SandboxRun(0, "", "", 0.1, None, "<testsuites><testsuite", None)
+        module = os.path.splitext(next(iter(files)))[0]
+        junit = (f'<testsuites><testsuite name="pytest" tests="1"><testcase classname="{module}" name="test_a" '
+                 'time="0.01"/></testsuite></testsuites>')
+        return SandboxRun(0, "", "", 0.1, None, junit, None)
+
+
+def test_a_batch_whose_junit_report_cannot_be_parsed_reruns_each_module(tmp_path):
+    # 報告存在但解析不了，等於批次沒有可用的報告：逐一重跑，每個模組得到自己的結果（#405）
+    # A report that exists but cannot be parsed leaves the batch with no usable report: each module is rerun and gets
+    # its own result (#405)
+    sandbox = _GarbledBatchReportSandbox()
+    executor = TestSuiteExecutor(sandbox=sandbox)
+    results = executor.execute_test_suite(
+        [_test(f"P{i}", "def test_a():\n    assert 1\n") for i in range(2)], working_dir=str(tmp_path)).results
+    assert len(sandbox.calls) == 3
+    assert [r.status for r in results] == [TestStatus.PASSED, TestStatus.PASSED], [r.failure_reason for r in results]
+
+
 class _CountingSandbox(LocalSubprocessSandbox):
     """計算 execute_pytest_files 呼叫次數的本機沙盒。
     A local sandbox that counts its execute_pytest_files calls."""
