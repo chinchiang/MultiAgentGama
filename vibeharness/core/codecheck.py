@@ -499,13 +499,17 @@ _IMPORTLIB_ALLOWED_ATTRS = frozenset({"util", "import_module", "spec_from_file_l
 
 def _session_ending_call(tree: ast.Module) -> Optional[str]:
     """結束整個 pytest session 的呼叫（`os._exit`、`pytest.exit`），否則為 None。這樣的測試會讓同一批其他模組的結果
-    全部作廢：`pytest.exit` 之後的模組不會出現在 JUnit 報告裡，`os._exit` 則讓 pytest 根本不寫報告（#405）。任何物件上的
-    `._exit` 屬性、`from os import _exit`、指向 pytest 的 `.exit` 與 `from pytest import exit`（改名也算）都算，不只呼叫。
+    全部作廢：`pytest.exit` 之後的模組不會出現在 JUnit 報告裡，`os._exit` 則讓 pytest 根本不寫報告（#405）。指向 os 的
+    `._exit`（`import os`、`import os as o`、`import os.path`）、`from os import _exit`、指向 pytest 的 `.exit` 與
+    `from pytest import exit`（改名也算）都算，不只呼叫；其他物件上同名的方法（`R()._exit()`）不算。
     A call that ends the whole pytest session (`os._exit`, `pytest.exit`), or None. Such a test voids the results of
     every other module in the batch: the modules after `pytest.exit` are missing from the JUnit report, and `os._exit`
-    makes pytest write no report at all (#405). An `._exit` attribute on any object, `from os import _exit`, an
-    `.exit` that refers to pytest and `from pytest import exit` (renamed too) all count, not only calls."""
+    makes pytest write no report at all (#405). An `._exit` that refers to os (`import os`, `import os as o`,
+    `import os.path`), `from os import _exit`, an `.exit` that refers to pytest and `from pytest import exit` (renamed
+    too) all count, not only calls; a same-named method on another object (`R()._exit()`) does not."""
     modules, names = _pytest_refs(tree)
+    os_names = {a.asname or "os" for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
+                if a.name == "os" or (a.name.startswith("os.") and not a.asname)}
     if "exit" in names.values():
         return "pytest.exit"
     for node in ast.walk(tree):
@@ -513,7 +517,7 @@ def _session_ending_call(tree: ast.Module) -> Optional[str]:
                 and any(a.name == "_exit" for a in node.names):
             return "os._exit"
         if isinstance(node, ast.Attribute):
-            if node.attr == "_exit":
+            if node.attr == "_exit" and isinstance(node.value, ast.Name) and node.value.id in os_names:
                 return "os._exit"
             if node.attr == "exit" and isinstance(node.value, ast.Name) and node.value.id in modules:
                 return "pytest.exit"

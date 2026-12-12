@@ -893,6 +893,19 @@ def test_generated_tests_that_end_the_pytest_session_are_refused(source, call):
     assert call in problem
 
 
+@pytest.mark.parametrize("source", [
+    "class R:\n    def _exit(self):\n        pass\n\ndef test_x():\n    R()._exit()\n    assert 1\n",
+    "import sys\n\ndef test_x():\n    assert 1\n    sys.exit(0)\n",
+])
+def test_an_exit_that_does_not_end_the_pytest_session_is_accepted(source):
+    # 守護：其他物件上同名的 `_exit` 方法，以及 `sys.exit`（pytest 把 SystemExit 記成那個測試的失敗），都不會結束
+    # session，所以照舊接受（在 master 上也是綠的，#405）
+    # Guard: a same-named `_exit` method on another object, and `sys.exit` (pytest records the SystemExit as that test's
+    # failure), do not end the session, so they stay accepted (green on master too, #405)
+    is_valid, problem = check_test_code(source)
+    assert is_valid, problem
+
+
 # --- 閘道來源紀錄 ---------------------------------------------------------------
 # --- Gateway provenance -----------------------------------------------------
 
