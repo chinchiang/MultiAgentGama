@@ -880,6 +880,8 @@ def test_a_test_function_replaced_by_a_later_binding_is_still_checked():
 @pytest.mark.parametrize("source, call", [
     ("import os\n\ndef test_x():\n    assert 1\n    os._exit(0)\n", "os._exit"),
     ("from os import _exit\n\ndef test_x():\n    assert 1\n    _exit(0)\n", "os._exit"),
+    ("import os as o\n\ndef test_x():\n    assert 1\n    o._exit(0)\n", "os._exit"),
+    ("import os.path\n\ndef test_x():\n    assert 1\n    os._exit(0)\n", "os._exit"),
     ("import pytest\n\ndef test_x():\n    assert 1\n    pytest.exit('x')\n", "pytest.exit"),
     ("from pytest import exit\n\ndef test_x():\n    assert 1\n    exit('x')\n", "pytest.exit"),
 ])
