@@ -104,8 +104,13 @@ class _ModuleNames(NamedTuple):
 
 
 def _module_names(tree: ast.Module) -> _ModuleNames:
-    """走訪模組最上層與類別本體（不進函式本體），記下每個名稱的所有綁定。
-    Walks the module's top level and class bodies (not function bodies) and records every binding of each name."""
+    """走訪整個模組，只是不進函式與 lambda 的本體（模組最上層、類別本體，以及其中的 `if`／`try` 等區塊與運算式都算），
+    記下每個名稱的綁定：def、class、import，以及指派或刪除的目標名稱。函式裡的 `global` 指派與 `match` 的捕捉不算
+    （已知限制）。
+    Walks the whole module except function and lambda bodies (the top level, class bodies, and the `if` / `try` and
+    other blocks and expressions in them all count) and records each name's bindings: defs, classes, imports, and
+    names that are assigned or deleted. A `global` assignment inside a function and a `match` capture do not count (a
+    known limitation)."""
     bindings: Dict[str, List[ast.AST]] = {}
     stack: List[ast.AST] = [tree]
     while stack:
@@ -217,10 +222,11 @@ def _base_classes(cls: ast.ClassDef, names: _ModuleNames) -> Optional[List[Optio
 
 def _class_namespace(cls: ast.ClassDef, names: _ModuleNames, seen: set) -> Dict[str, ast.AST]:
     """類別的成員，加上同一模組中定義的基底類別（遞移地）繼承來的成員（方法、lambda 屬性、巢狀類別）；子類別的定義覆蓋
-    基底類別的同名成員。基底已由 `_base_classes` 確認讀得出來。
+    基底類別的同名成員。讀不出來的基底在這裡當成沒有成員；每個類別的基底讀不讀得出來，由 `_collect_class` 各自檢查並拒絕。
     A class's members plus those inherited (transitively) from base classes defined in the same module (methods,
-    lambda attributes, nested classes); the subclass's definition overrides a base member of the same name. The
-    bases have already been confirmed readable by `_base_classes`."""
+    lambda attributes, nested classes); the subclass's definition overrides a base member of the same name. Bases
+    that cannot be read count as having no members here; `_collect_class` checks each class's own bases and refuses
+    the class."""
     members: Dict[str, ast.AST] = {}
     for base in reversed(_base_classes(cls, names) or []):  # 第一個基底類別優先，與 MRO 的大方向一致 ／ the first base wins, in line with the MRO
         if base is not None and id(base) not in seen:
@@ -298,15 +304,22 @@ def _collected_tests(tree: ast.Module) -> _Collected:
     """閘門讀得到的、pytest 預設收集（`-c /dev/null`）會從模組拿到的測試：前綴 `test` 的 def 與 lambda 屬性、`Test*`
     類別與任何 unittest.TestCase 子類別裡的測試；再加上 pytest 不收集、但 master 檢查過的兩種形式（有 `__init__` 的
     `Test*` 類別裡的 `test_` 成員、被重新綁定蓋掉的 def 或 class），以及閘門讀不出來的 `test*`／`Test*` 名稱與基底
-    （#404）。只讀模組與類別本體最上層的敘述，別名不解析；`if`／`try` 區塊、`__test__ = True`、`globals()`／`setattr`
-    綁定的名稱不讀（已知限制）。
+    （#404）。閘門防的是模型不小心寫出的空洞測試，不是刻意規避閘門的程式碼。只讀模組與類別本體最上層的敘述，別名
+    不解析。已知限制（不讀）：`if`／`try` 區塊裡的綁定、`__test__ = True`、`globals()`／`setattr`、海象運算子、擴增指派、
+    模組層級的屬性指派（`TestA.test_v = ...`）、metaclass／`__init_subclass__`／類別裝飾器、函式裡的 `global` 與
+    `match` 捕捉重新綁定的基底、由不帶 test 前綴名稱的呼叫產生的 TestCase、外部基底帶進來的測試方法、匯入的 `Test*`
+    類別，以及回傳別的函式的裝飾器。
     The tests pytest's default collection (`-c /dev/null`) takes from the module, as far as the gate reads them:
     defs and lambda attributes under the `test` prefix, the tests in `Test*` classes and in any unittest.TestCase
     subclass; plus two forms pytest does not collect but master checked (`test_` members of a `Test*` class with
     `__init__`, a def or class a later binding replaced), and the `test*` / `Test*` names and the bases the gate cannot
-    read (#404). Only the top-level statements of the module and class bodies are read and aliases are not resolved;
-    names bound inside `if` / `try` blocks, by `__test__ = True` or by `globals()` / `setattr` are not (known
-    limitations)."""
+    read (#404). The gate guards against vacuous tests a model writes by accident, not code written to dodge it. Only
+    the top-level statements of the module and class bodies are read and aliases are not resolved. Known limitations
+    (not read): bindings inside `if` / `try` blocks, `__test__ = True`, `globals()` / `setattr`, the walrus operator,
+    augmented assignment, attribute assignment at module level (`TestA.test_v = ...`), metaclasses /
+    `__init_subclass__` / class decorators, a base rebound by `global` in a function or by a `match` capture, a
+    TestCase produced by a call under a name without the test prefix, test methods an external base brings in,
+    imported `Test*` classes, and decorators that return another function."""
     names = _module_names(tree)
     found = _Collected([], [], [])
     for name, value in _bindings_with_replaced_defs(tree.body, _namespace(tree.body)):
