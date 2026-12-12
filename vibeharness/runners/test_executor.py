@@ -407,18 +407,32 @@ class TestSuiteExecutor:
                 support_files={CONFTEST_NAME: conftest},
             )
             coverage_pct = run.coverage_pct
-            if run.exit_code == TIMEOUT_EXIT_CODE and len(files) > 1:
-                # 一個卡住的測試不能讓整個批次作廢：用各自的預算重跑每個模組
-                # One hanging test must not void the whole batch: rerun each module on its own budget
-                logger.warning(bi("批次執行逾時；逐一重新執行每個測試模組以找出卡住的測試。",
-                                  "Batch run timed out; re-running each test module individually to isolate the hang."))
+            cases = parse_junit(run.junit_xml, language)
+            # 報告裡沒有結果的模組：批次沒寫報告（`os._exit`），或 session 提前結束（`pytest.exit`）時，後面的模組都會缺（#405）
+            # Modules the report has no result for: all of them when the batch wrote no report (`os._exit`), the later
+            # ones when the session ended early (`pytest.exit`) (#405)
+            unreported = [m for m in module_to_idx if cases is None or m not in cases]
+            if len(files) > 1 and (run.exit_code == TIMEOUT_EXIT_CODE or unreported):
+                # 一個卡住、或結束了 pytest session 的測試不能讓整個批次作廢：用各自的預算重跑每個模組，預算的上限
+                # 和逾時後的重跑一樣
+                # One test that hangs or ends the pytest session must not void the whole batch: rerun each module on
+                # its own budget, capped as after a timeout
+                if run.exit_code == TIMEOUT_EXIT_CODE:
+                    logger.warning(bi("批次執行逾時；逐一重新執行每個測試模組以找出卡住的測試。",
+                                      "Batch run timed out; re-running each test module individually to isolate the hang."))
+                else:
+                    logger.warning(bi(
+                        f"批次執行的報告缺了 {len(unreported)}／{len(module_to_idx)} 個模組的結果（結束碼 {run.exit_code}）；"
+                        "逐一重新執行每個測試模組以找出結束 pytest session 的測試。",
+                        f"The batch run's report has no result for {len(unreported)} of {len(module_to_idx)} module(s) "
+                        f"(exit code {run.exit_code}); re-running each test module individually to isolate the test "
+                        "that ended the pytest session."))
                 coverage_pct = None
-                # 逾時後逐一重跑時每個模組各自一個行程，模組之間不可能互相汙染，批次那份不完整的記錄不採用（#375）
-                # After a timeout each module reruns in its own process, where modules cannot leak into each other, so
-                # the batch's incomplete record is not used (#375)
+                # 逐一重跑時每個模組各自一個行程，模組之間不可能互相汙染，批次那份不完整的記錄不採用（#375）
+                # Rerun one by one, each module has its own process, where modules cannot leak into each other, so the
+                # batch's incomplete record is not used (#375)
                 outcomes = self._run_individually(files, working_dir, sandbox, language)
             else:
-                cases = parse_junit(run.junit_xml, language)
                 record = parse_record(run.import_record)
                 # 只有一個模組時不可能有跨模組的汙染，不需要記錄 ／ A single module cannot leak across modules: no record needed
                 if import_order is not None and len(module_to_idx) > 1:

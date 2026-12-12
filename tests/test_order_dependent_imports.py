@@ -157,22 +157,45 @@ def test_a_missing_broken_or_partial_record_counts_the_unchecked_modules(tmp_pat
     assert (suite.import_order.unchecked_modules, suite.import_order.leaks) == (unchecked, [])
 
 
+def _record_capped(monkeypatch, sandbox_module):
+    """只讓 import 記錄的讀回上限變成 10 位元組，JUnit 報告照常讀回：報告不見時執行器會逐一重跑（#405），這裡要測的是
+    只有記錄被拒的情況。
+    Caps only the import record's read-back at 10 bytes and leaves the JUnit report readable: without a report the
+    executor reruns each module (#405), and these tests are about the record alone being refused."""
+    original = sandbox_module.read_untrusted_file
+
+    def read(path, limit):
+        return original(path, 10 if path.endswith(sandbox_module.IMPORT_RECORD_NAME) else limit)
+
+    monkeypatch.setattr(sandbox_module, "read_untrusted_file", read)
+
+
 def test_a_record_over_the_size_cap_counts_every_module_as_unchecked(tmp_path, monkeypatch):
-    """#375：記錄超過讀回的大小上限時，沙盒拒絕讀它（與 JUnit 報告同一個上限），整批的模組都無法確認。
-    #375: a record over the read-back size cap is refused by the sandbox (the JUnit report's cap), so every module of
-    the batch is unchecked."""
+    """#375：記錄超過讀回的大小上限時，沙盒拒絕讀它，整批的模組都無法確認。
+    #375: a record over the read-back size cap is refused by the sandbox, so every module of the batch is
+    unchecked."""
     import vibeharness.core.sandbox as sandbox_module
 
     _adder_target(tmp_path)
-    monkeypatch.setattr(sandbox_module, "MAX_REPORT_BYTES", 10)
+    _record_capped(monkeypatch, sandbox_module)
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
         _two_modules(), working_dir=str(tmp_path))
     assert (suite.import_order.unchecked_modules, suite.import_order.leaks) == (2, [])
-    # 拒絕的原因和 JUnit 報告的一樣併進 stderr，這裡經由 ERROR 的原因看得到（JUnit 報告也超過了這個上限）
-    # The refusal's reason goes into stderr as the JUnit report's does, seen here through the ERROR reason (the JUnit
-    # report exceeds this cap too)
-    assert all(sandbox_module.IMPORT_RECORD_NAME in (r.failure_reason or "") for r in suite.results), [
-        r.failure_reason for r in suite.results]
+
+
+def test_a_refused_record_puts_its_reason_in_stderr(tmp_path, monkeypatch):
+    """#375：拒絕讀回記錄的原因和 JUnit 報告的一樣併進 stderr。
+    #375: the reason a record was refused goes into stderr as the JUnit report's does."""
+    import vibeharness.core.sandbox as sandbox_module
+    from vibeharness.runners.import_order import CONFTEST_NAME, conftest_source
+
+    _record_capped(monkeypatch, sandbox_module)
+    target = str(tmp_path)
+    run = LocalSubprocessSandbox(timeout_seconds=60).execute_pytest_files(
+        {"test_vh_000.py": "def test_a():\n    assert True\n"}, working_dir=target,
+        support_files={CONFTEST_NAME: conftest_source(target, [target, os.path.dirname(target)])})
+    assert run.junit_xml is not None
+    assert sandbox_module.IMPORT_RECORD_NAME in run.stderr, run.stderr
 
 
 def test_a_complete_record_leaves_no_module_unchecked(tmp_path):
