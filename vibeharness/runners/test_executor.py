@@ -427,15 +427,15 @@ class TestSuiteExecutor:
                 else:
                     logger.warning(bi(
                         f"批次執行的報告缺了 {len(unreported)}／{len(module_to_idx)} 個模組的結果（結束碼 {run.exit_code}）；"
-                        "逐一重新執行每個測試模組以找出結束 pytest session 的測試。",
+                        "逐一重新執行每個測試模組。",
                         f"The batch run's report has no result for {len(unreported)} of {len(module_to_idx)} module(s) "
-                        f"(exit code {run.exit_code}); re-running each test module individually to isolate the test "
-                        "that ended the pytest session."))
+                        f"(exit code {run.exit_code}); re-running each test module individually."))
                 coverage_pct = None
                 # 逐一重跑時每個模組各自一個行程，模組之間不可能互相汙染，批次那份不完整的記錄不採用（#375）
                 # Rerun one by one, each module has its own process, where modules cannot leak into each other, so the
                 # batch's incomplete record is not used (#375)
-                outcomes = self._run_individually(files, working_dir, sandbox, language)
+                outcomes = self._run_individually(files, working_dir, sandbox, language,
+                                                  after_timeout=run.exit_code == TIMEOUT_EXIT_CODE)
             else:
                 record = parse_record(run.import_record)
                 # 只有一個模組時不可能有跨模組的汙染，不需要記錄 ／ A single module cannot leak across modules: no record needed
@@ -472,15 +472,18 @@ class TestSuiteExecutor:
 
     def _run_individually(
         self, files: Dict[str, str], working_dir: str, sandbox: Optional[Sandbox] = None,
-        language: str = "python"
+        language: str = "python", after_timeout: bool = True,
     ) -> Dict[str, ModuleOutcome]:
         """在各自的行程中執行每個模組。每次重跑的逾時是 min(單測預算, 剩下的重跑預算)，所以重跑的總時間
         不會超出沙盒的批次預算（只差無條件進位的不到 1 秒），而不是在最後一個模組多出整整一份單測預算。
         回傳依模組名稱鍵控的 `ModuleOutcome`，讓沒有產生報告的重跑回報成沙盒問題，而不是「沒有收集到測試」。
+        `after_timeout` 決定因預算用盡而沒重跑的模組得到哪個原因：批次逾時之後，或批次報告不完整之後（#405）。
         Runs each module in its own process. Each rerun's timeout is min(per-test budget, rerun budget left), so the
         reruns never exceed the sandbox's batch budget in total (up to sub-second rounding up), instead of
         overshooting by a whole per-test budget on the last module. Returns a `ModuleOutcome` per module so a rerun
-        that produced no report is reported as a sandbox problem rather than "no test collected".
+        that produced no report is reported as a sandbox problem rather than "no test collected". `after_timeout`
+        says which reason a module left out by the budget gets: after a batch timeout, or after an incomplete
+        report (#405).
         """
         outcomes: Dict[str, ModuleOutcome] = {}
         sandbox = sandbox or self.sandbox
@@ -491,7 +494,7 @@ class TestSuiteExecutor:
             module = os.path.splitext(filename)[0]
             remaining = _remaining_seconds(deadline, budget)
             if remaining < 1:
-                outcomes[module] = ModuleOutcome.rerun_budget_exhausted()
+                outcomes[module] = ModuleOutcome.rerun_budget_exhausted(after_timeout)
                 continue
             timeout = min(per_test, remaining)
             run = sandbox.execute_pytest_files(

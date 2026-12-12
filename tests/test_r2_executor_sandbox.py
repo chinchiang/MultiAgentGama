@@ -373,6 +373,36 @@ def test_a_batch_whose_junit_report_cannot_be_parsed_reruns_each_module(tmp_path
     assert [r.status for r in results] == [TestStatus.PASSED, TestStatus.PASSED], [r.failure_reason for r in results]
 
 
+class _NoReportThenHangsPySandbox:
+    """Python 沙盒的替身：批次立刻結束但沒寫報告（像 `os._exit(0)`），逐測重跑時每個模組耗盡給它的預算。
+    A Python sandbox stand-in: the batch ends at once without a report (as after `os._exit(0)`), and every per-test
+    rerun uses up its budget."""
+    timeout_seconds = 3
+
+    def __init__(self):
+        self.budgets = []
+
+    def execute_pytest_files(self, files, timeout_seconds=None, **kw):
+        self.budgets.append(timeout_seconds)
+        if timeout_seconds:
+            time.sleep(timeout_seconds)
+            return SandboxRun(TIMEOUT_EXIT_CODE, "", "timed out", 0.0, None, None)
+        return SandboxRun(0, "", "", 0.0, None, None)
+
+
+def test_a_module_not_rerun_after_an_incomplete_report_names_that_cause(tmp_path):
+    # 報告不完整後的重跑和逾時後的一樣受預算限制，但沒重跑到的模組不能寫成「批次逾時後」：這次沒有逾時（#405 審查）
+    # Reruns after an incomplete report are bounded like those after a timeout, but a module left out must not say
+    # "after the batch timeout": nothing timed out (#405 review)
+    sandbox = _NoReportThenHangsPySandbox()
+    executor = TestSuiteExecutor(sandbox=sandbox, per_test_timeout_seconds=2)
+    tests = [_test(f"P{i}", f"def test_{i}():\n    assert 1\n") for i in range(3)]
+    results = executor.execute_test_suite(tests, working_dir=str(tmp_path)).results
+    assert sandbox.budgets == [None, 2, 1]
+    assert "incomplete batch report" in results[2].failure_reason, results[2].failure_reason
+    assert "batch timeout" not in results[2].failure_reason
+
+
 class _FailingSandbox:
     """Python 沙盒的替身：每次執行都以 EXECUTION_FAILURE_EXIT_CODE 結束、沒有報告（沙盒本身沒跑起來，例如 Docker 壞了）。
     A Python sandbox stand-in: every run ends with EXECUTION_FAILURE_EXIT_CODE and no report (the sandbox itself did

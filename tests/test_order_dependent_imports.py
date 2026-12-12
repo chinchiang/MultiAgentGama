@@ -165,6 +165,8 @@ def _record_capped(monkeypatch, sandbox_module):
     original = sandbox_module.read_untrusted_file
 
     def read(path, limit):
+        # 記錄和 JUnit 報告用同一個讀回上限 ／ The record is read back under the JUnit report's cap
+        assert limit == sandbox_module.MAX_REPORT_BYTES
         return original(path, 10 if path.endswith(sandbox_module.IMPORT_RECORD_NAME) else limit)
 
     monkeypatch.setattr(sandbox_module, "read_untrusted_file", read)

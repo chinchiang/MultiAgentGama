@@ -695,6 +695,12 @@ REASON_REPORT_UNPARSEABLE = bi("沙盒測試報告無法解析；沒有逐一測
                                "Sandbox test report could not be parsed; no per-test verdict available")
 REASON_RERUN_BUDGET_EXHAUSTED = bi("批次逾時後重跑預算已用盡；此模組未重新執行",
                                    "Rerun budget exhausted after the batch timeout; module was not re-run")
+# 批次報告不完整（沒有報告、解析不了，或缺了某些模組）後逐一重跑時預算用盡（#405）
+# The rerun budget ran out on per-module reruns after an incomplete batch report (no report, one that cannot be
+# parsed, or one missing some modules) (#405)
+REASON_RERUN_BUDGET_EXHAUSTED_AFTER_INCOMPLETE_REPORT = bi(
+    "批次報告不完整後重跑預算已用盡；此模組未重新執行",
+    "Rerun budget exhausted after an incomplete batch report; module was not re-run")
 
 
 @dataclass(frozen=True)
@@ -711,12 +717,16 @@ class ModuleOutcome:
     batch_timeout: Optional[int] = None
     not_rerun: bool = False
     parse_failed: bool = False
+    not_rerun_reason: str = REASON_RERUN_BUDGET_EXHAUSTED
 
     @classmethod
-    def rerun_budget_exhausted(cls) -> "ModuleOutcome":
-        """重跑預算用盡、模組未重新執行時的狀態。
-        Outcome for a module skipped when the rerun budget after a batch timeout was exhausted."""
-        return cls(exit_code=TIMEOUT_EXIT_CODE, has_report=False, not_rerun=True)
+    def rerun_budget_exhausted(cls, after_timeout: bool = True) -> "ModuleOutcome":
+        """重跑預算用盡、模組未重新執行時的狀態；`after_timeout` 為 False 時重跑是因為批次報告不完整（#405）。
+        Outcome for a module skipped when the rerun budget was exhausted; with `after_timeout` False the reruns
+        followed an incomplete batch report rather than a batch timeout (#405)."""
+        reason = (REASON_RERUN_BUDGET_EXHAUSTED if after_timeout
+                  else REASON_RERUN_BUDGET_EXHAUSTED_AFTER_INCOMPLETE_REPORT)
+        return cls(exit_code=TIMEOUT_EXIT_CODE, has_report=False, not_rerun=True, not_rerun_reason=reason)
 
     @classmethod
     def from_sandbox(
@@ -778,7 +788,7 @@ def attribute_module(test: GeneratedTest, test_id: str, outcome: ModuleOutcome) 
     Turns one test module's ModuleOutcome into a TestExecutionResult, covering all Not run branches and JUnit case
     attribution."""
     if outcome.not_rerun:
-        return not_run(test, test_id, REASON_RERUN_BUDGET_EXHAUSTED)
+        return not_run(test, test_id, outcome.not_rerun_reason)
     if outcome.parse_failed:
         return not_run(test, test_id, REASON_REPORT_UNPARSEABLE, stdout=outcome.stdout, stderr=outcome.stderr)
     if outcome.timed_out_budget is not None:
