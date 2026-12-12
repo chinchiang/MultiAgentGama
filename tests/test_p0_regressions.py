@@ -723,28 +723,23 @@ def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body)
 
 @pytest.mark.parametrize("source, name", [
     ("def testvacuous():\n    pass\n", "testvacuous"),
-    ("def _h():\n    pass\n\ntest_alias = _h\n", "test_alias"),
     ("class TestA:\n    def test_real(self):\n        assert True\n\n    def testv(self):\n        pass\n", "TestA.testv"),
     ("class TestA:\n    def test_real(self):\n        assert True\n\n"
      "    class TestB:\n        def test_nested(self):\n            pass\n", "TestA.TestB.test_nested"),
     ("import unittest\n\nclass BankCase(unittest.TestCase):\n    def test_v(self):\n        pass\n", "BankCase.test_v"),
     ("test_l = lambda: None\n", "test_l"),
-    ("class _Hidden:\n    def test_v(self):\n        pass\n\nTestAlias = _Hidden\n", "TestAlias.test_v"),
     ("class Base:\n    class TestB:\n        def test_n(self):\n            pass\n\n"
      "class TestA(Base):\n    def test_r(self):\n        assert True\n", "TestA.TestB.test_n"),
     ("class TestA:\n    test_l = lambda self: None\n", "TestA.test_l"),
-    ("def _h():\n    pass\n\ntest_a = _h\n\ndef _h():\n    assert True\n", "test_a"),
-    ("def _h(self):\n    pass\n\nclass TestA:\n    test_v = _h\n", "TestA.test_v"),
-    ("def _h(self):\n    pass\n\nclass TestA:\n    test_v = _h\n\ndef _h(self):\n    assert True\n", "TestA.test_v"),
-    ("class Base:\n    def test_w(self):\n        pass\n\nclass TestB(Base):\n    pass\n\n"
-     "class Base:\n    def test_w(self):\n        assert True\n", "TestB.test_w"),
 ])
 def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is_refused(source, name):
-    # pytest 預設的收集比 `test_*` 寬：`test` 前綴、綁到函式的模組屬性、巢狀的 `Test*` 類別、任何 unittest.TestCase
-    # 子類別。旁邊一支有斷言的 test_ok 不能替這些空洞的測試背書（#404）
-    # pytest's default collection is wider than `test_*`: the `test` prefix, module attributes bound to a function,
-    # nested `Test*` classes and any unittest.TestCase subclass. An asserting test_ok next to them must not vouch for
-    # these vacuous tests (#404)
+    # pytest 預設的收集比 `test_*` 寬：`test` 前綴、綁到 lambda 的屬性、巢狀（含繼承來的）`Test*` 類別、任何
+    # unittest.TestCase 子類別。旁邊一支有斷言的 test_ok 不能替這些空洞的測試背書（#404）；綁到另一個名稱的別名
+    # 不解析，見 test_a_test_attribute_bound_to_a_value_the_gate_cannot_read_is_refused
+    # pytest's default collection is wider than `test_*`: the `test` prefix, attributes bound to a lambda, nested
+    # `Test*` classes (inherited ones included) and any unittest.TestCase subclass. An asserting test_ok next to them
+    # must not vouch for these vacuous tests (#404); an alias bound to another name is not resolved, see
+    # test_a_test_attribute_bound_to_a_value_the_gate_cannot_read_is_refused
     is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\n" + source)
     assert not is_valid
     assert f"without any assertion: {name}" in problem
@@ -761,11 +756,13 @@ def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is
     "from unittest import TestCase\nimport testing_utils\n",
 ])
 def test_helpers_pytest_does_not_collect_are_not_checked(source):
-    # 守護：pytest 不收集的輔助函式、小寫類別（基底是 object 也一樣）、有 __init__ 的 Test* 類別、綁到字面值的 test*
-    # 屬性與大寫的 TEST_ 常數不會讓模組被拒（在 master 上也是綠的，#404）
+    # 守護：pytest 不收集的輔助函式、小寫類別（基底是 object 也一樣）、有 __init__ 的 Test* 類別、綁到字面值或只由
+    # 常數組成的運算的 test* 屬性、大寫的 TEST_ 常數、匯入的 Test* 類別與 `import testing_utils` 不會讓模組被拒
+    # （在 master 上也是綠的，#404）
     # Guard: a helper, a lower-case class (with `object` as its base too), a Test* class with an __init__, test*
-    # attributes bound to a literal and an upper-case TEST_ constant, which pytest does not collect, do not make the
-    # module fail (green on master too, #404)
+    # attributes bound to a literal or an operation made only of constants, an upper-case TEST_ constant, an imported
+    # Test* class and `import testing_utils`, which pytest does not collect, do not make the module fail (green on
+    # master too, #404)
     is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\n" + source)
     assert is_valid, problem
 
@@ -781,15 +778,54 @@ def test_helpers_pytest_does_not_collect_are_not_checked(source):
     ("class TestA:\n    from helpers import test_x\n", "TestA.test_x"),
     ("from helpers import h\n\nclass TestA:\n    test_v = h\n", "TestA.test_v"),
     ("TestConfig = dict(a=1)\n", "TestConfig"),
+    ("def _h():\n    pass\n\ntest_alias = _h\n", "test_alias"),
+    ("class _Hidden:\n    def test_v(self):\n        pass\n\nTestAlias = _Hidden\n", "TestAlias"),
+    ("def _h():\n    pass\n\ntest_a = _h\n\ndef _h():\n    assert True\n", "test_a"),
+    ("def _h(self):\n    pass\n\nclass TestA:\n    test_v = _h\n\ndef _h(self):\n    assert True\n", "TestA.test_v"),
+    ("def _h(self):\n    pass\n\nclass TestA:\n    def _h(self):\n        assert True\n\n"
+     "    class TestB:\n        test_v = _h\n", "TestA.TestB.test_v"),
 ])
 def test_a_test_attribute_bound_to_a_value_the_gate_cannot_read_is_refused(source, names):
-    # pytest 會收集綁到函式的 test* 屬性；值是呼叫、屬性、匯入的名稱或拆解指派時，閘門讀不出它是不是測試，
-    # 所以拒絕（CODING_STANDARDS 第 8 條，#404）
-    # pytest collects a test* attribute bound to a function; when the value is a call, an attribute, an imported name
-    # or an unpacking assignment the gate cannot tell whether it is a test, so it refuses (CODING_STANDARDS rule 8, #404)
+    # pytest 會收集綁到函式的 test* 屬性；值是另一個名稱（別名）、呼叫、屬性、下標、匯入的名稱或拆解指派時，閘門
+    # 不解析它，讀不出它是不是測試，所以拒絕（CODING_STANDARDS 第 8 條，#404）。別名一律不解析：三輪審查都在模擬
+    # Python 的名稱解析時找到放行缺口（最後一次綁定、類別本體在模組結束時解析、巢狀類別看到外層類別的名稱）
+    # pytest collects a test* attribute bound to a function; when the value is another name (an alias), a call, an
+    # attribute, a subscript, an imported name or an unpacking assignment the gate does not resolve it and cannot tell
+    # whether it is a test, so it refuses (CODING_STANDARDS rule 8, #404). Aliases are never resolved: three review
+    # rounds each found a bypass in modelling Python's name resolution (the last binding, class bodies resolved at the
+    # end of the module, a nested class seeing the enclosing class's names)
     is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\n" + source)
     assert not is_valid
     assert f"could not check whether attribute(s) {names} are tests" in problem
+
+
+def test_an_alias_to_an_asserting_function_is_refused_too():
+    # 不解析別名的代價：別名指向有斷言的函式時也拒絕（在 master 上被接受，所以是紅的；#404 維護者選的粗規則）
+    # The cost of not resolving aliases: an alias to an asserting function is refused too (accepted on master, so red
+    # there; the coarse rule the maintainer chose for #404)
+    is_valid, problem = check_test_code("def _h():\n    assert True\n\ntest_alias = _h\n")
+    assert not is_valid
+    assert "could not check whether attribute(s) test_alias are tests" in problem
+
+
+@pytest.mark.parametrize("source, name", [
+    ("class Base:\n    def test_w(self):\n        pass\n\nclass TestB(Base):\n    pass\n\n"
+     "class Base:\n    def test_w(self):\n        assert True\n", "TestB"),
+    ("class TestA:\n    class Base:\n        def test_w(self):\n            pass\n\n"
+     "    class TestB(Base):\n        pass\n", "TestA.TestB"),
+    ("def make():\n    return object\n\nclass TestC(make()):\n    def test_v(self):\n        assert 1\n", "TestC"),
+    ("class Outer:\n    class Inner:\n        pass\n\nclass TestD(Outer.Inner):\n    def test_v(self):\n        assert 1\n",
+     "TestD"),
+])
+def test_a_class_whose_same_module_base_the_gate_cannot_pin_down_is_refused(source, name):
+    # 基底只在它是模組最上層、只綁定一次的 class 時才繼承；外部基底（匯入的名稱、unittest.TestCase）當成可能是
+    # TestCase。同模組裡被重新綁定、定義在類別本體裡或運算出來的基底，閘門讀不出繼承了什麼，整個類別拒絕（#404）
+    # A base is inherited only when it is a top-level class bound once; an external base (an imported name,
+    # unittest.TestCase) counts as possibly a TestCase. A same-module base that is rebound, defined in a class body or
+    # computed leaves the gate unable to tell what is inherited, so the whole class is refused (#404)
+    is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\n" + source)
+    assert not is_valid
+    assert f"could not check the base class(es) of {name}" in problem
 
 
 def test_a_test_class_with_an_init_keeps_its_test_underscore_methods_checked():
@@ -806,11 +842,11 @@ def test_a_test_class_with_an_init_keeps_its_test_underscore_methods_checked():
 
 
 def test_a_module_whose_only_tests_lack_the_underscore_is_accepted():
-    # 守護：pytest 會執行、而且有斷言的 `testfoo` 是真正的測試；master 以 "no top-level test_ function defined" 拒絕
-    # 這樣的模組，#404 改成接受（維護者選的取捨，在 master 上是紅的；空洞的 `testfoo` 照樣被拒）
-    # Guard: an asserting `testfoo` that pytest runs is a real test; master refused such a module with "no top-level
-    # test_ function defined", #404 accepts it (a trade-off the maintainer chose, red on master; a vacuous `testfoo`
-    # is still refused)
+    # 釘住維護者選的取捨（不是守護，在 master 上是紅的）：pytest 會執行、而且有斷言的 `testfoo` 是真正的測試；master
+    # 以 "no top-level test_ function defined" 拒絕這樣的模組，#404 改成接受（空洞的 `testfoo` 照樣被拒）
+    # Pins a trade-off the maintainer chose (not a guard: red on master): an asserting `testfoo` that pytest runs is
+    # a real test; master refused such a module with "no top-level test_ function defined", #404 accepts it (a vacuous
+    # `testfoo` is still refused)
     is_valid, problem = check_test_code("def testfoo():\n    assert 1 + 1 == 2\n")
     assert is_valid, problem
 
