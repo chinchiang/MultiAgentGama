@@ -135,6 +135,10 @@ class AgentReply:
     fields: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
     model_name: Optional[str] = None
+    # 回答清單裡因為不可用而丟掉的項目數（不是物件的，加上不符合 schema 的物件），交給閘門揭露（#406）
+    # How many items of the answer's list were dropped as unusable (those that are not objects plus objects that do not
+    # fit the schema), for the gate to disclose (#406)
+    dropped: int = 0
 
     @property
     def simulated(self) -> bool:
@@ -174,13 +178,16 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
         return AgentReply(status=answer.mode, model_name=answer.model or None)
     ctx = CallContext(context, simulated=answer.simulated, model_name=None if answer.simulated else answer.model)
-    items, positions = _usable_items(call, answer.data, ctx)
+    items, positions, dropped = _usable_items(call, answer.data, ctx)
     return AgentReply(status=answer.mode, items=tuple(call.mapper(items, replace(ctx, positions=positions))),
-                      fields=MappingProxyType(dict(answer.data)), model_name=ctx.model_name)
+                      fields=MappingProxyType(dict(answer.data)), model_name=ctx.model_name, dropped=dropped)
 
 
 def _usable_items(call: AgentCall, data: Mapping[str, Any],
-                  ctx: CallContext) -> Tuple[List[Mapping[str, Any]], Tuple[int, ...]]:
+                  ctx: CallContext) -> Tuple[List[Mapping[str, Any]], Tuple[int, ...], int]:
+    """回答裡可用的 items、它們在清單裡的位置，以及丟掉的項目數（不是物件的加上不可用的物件）。
+    The answer's usable items, their positions in the list, and how many entries were dropped (those that are not
+    objects plus unusable objects)."""
     items, positions, malformed, skipped = call.schema.extract_items(data)
     if call.logger and call.malformed_message:
         for position in malformed:
@@ -188,7 +195,7 @@ def _usable_items(call: AgentCall, data: Mapping[str, Any],
     if call.logger and call.skip_message:
         for _ in range(skipped):
             call.logger.warning(call.skip_message(ctx))
-    return items, positions
+    return items, positions, len(malformed) + skipped
 
 
 @dataclass(frozen=True)
