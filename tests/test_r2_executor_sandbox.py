@@ -373,6 +373,31 @@ def test_a_batch_whose_junit_report_cannot_be_parsed_reruns_each_module(tmp_path
     assert [r.status for r in results] == [TestStatus.PASSED, TestStatus.PASSED], [r.failure_reason for r in results]
 
 
+class _FailingSandbox:
+    """Python 沙盒的替身：每次執行都以 EXECUTION_FAILURE_EXIT_CODE 結束、沒有報告（沙盒本身沒跑起來，例如 Docker 壞了）。
+    A Python sandbox stand-in: every run ends with EXECUTION_FAILURE_EXIT_CODE and no report (the sandbox itself did
+    not run, Docker being broken, say)."""
+    timeout_seconds = 60
+
+    def __init__(self):
+        self.calls = 0
+
+    def execute_pytest_files(self, files, **kw):
+        self.calls += 1
+        return SandboxRun(EXECUTION_FAILURE_EXIT_CODE, "", "Execution failed: docker not found", 0.0, None, None, None)
+
+
+def test_a_batch_the_sandbox_failed_to_run_is_not_rerun(tmp_path):
+    # 沙盒本身沒跑起來（結束碼 125）時逐一重跑只會多出 N 次失敗，所以不重跑，每個模組照舊記成沙盒問題（#405 審查）
+    # When the sandbox itself failed to run (exit 125) a per-module rerun would only add N failures, so nothing is
+    # rerun and every module is still a sandbox problem (#405 review)
+    sandbox = _FailingSandbox()
+    results = TestSuiteExecutor(sandbox=sandbox).execute_test_suite(
+        [_test(f"P{i}", "def test_a():\n    assert 1\n") for i in range(3)], working_dir=str(tmp_path)).results
+    assert sandbox.calls == 1
+    assert all(r.status == TestStatus.ERROR for r in results)
+
+
 class _CountingSandbox(LocalSubprocessSandbox):
     """計算 execute_pytest_files 呼叫次數的本機沙盒。
     A local sandbox that counts its execute_pytest_files calls."""

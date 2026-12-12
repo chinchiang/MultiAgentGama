@@ -9,7 +9,7 @@ from vibeharness.core.models import (
 )
 from vibeharness.core.sandbox import (
     REASON_JS_COVERAGE_UNSUPPORTED as REASON_JS_COVERAGE_UNSUPPORTED, NodeRuntime, Sandbox, SandboxUnavailableError,
-    TIMEOUT_EXIT_CODE, python_path_dirs, same_directory,
+    EXECUTION_FAILURE_EXIT_CODE, TIMEOUT_EXIT_CODE, python_path_dirs, same_directory,
 )
 from vibeharness.core.codecheck import prepare_test_code, split_future_imports
 from vibeharness.runners.import_order import CONFTEST_NAME, conftest_source, parse_record, shown_entry
@@ -411,7 +411,11 @@ class TestSuiteExecutor:
             # 報告裡沒有結果的模組：批次沒寫報告（`os._exit`），或 session 提前結束（`pytest.exit`）時，後面的模組都會缺（#405）
             # Modules the report has no result for: all of them when the batch wrote no report (`os._exit`), the later
             # ones when the session ended early (`pytest.exit`) (#405)
-            unreported = [m for m in module_to_idx if cases is None or m not in cases]
+            # 沙盒本身沒跑起來（結束碼 125，例如 Docker 壞了）時沒有測試結束過 session，逐一重跑只會多出 N 次失敗
+            # When the sandbox itself failed to run (exit 125, Docker being broken, say) no test ended the session, and a
+            # per-module rerun would only add N failures
+            unreported = [] if run.exit_code == EXECUTION_FAILURE_EXIT_CODE else [
+                m for m in module_to_idx if cases is None or m not in cases]
             if len(files) > 1 and (run.exit_code == TIMEOUT_EXIT_CODE or unreported):
                 # 一個卡住、或結束了 pytest session 的測試不能讓整個批次作廢：用各自的預算重跑每個模組，預算的上限
                 # 和逾時後的重跑一樣
