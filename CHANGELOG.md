@@ -14,6 +14,8 @@
 
 - 一個產生的測試，或它呼叫的目標程式，結束 pytest session 時不再讓同一個 Python 批次的其他模組全部作廢。`pytest.exit` 之後的模組原本不會出現在 JUnit 報告裡（「No test was collected from the generated code」），`os._exit` 之後 pytest 根本不寫報告（「Sandbox run produced no report」），連無辜、有斷言的模組也一樣。執行前檢查現在會拒絕參考 `os._exit` 或 `pytest.exit` 的產生測試（指向 os 或 pytest 的名稱，改名也算；`from os import _exit`、`from pytest import exit`），問題文字是「test ends the pytest session (...), which would void the results of the other modules in the batch; refused」；`sys.exit`、內建的 `exit()` 與其他物件上同名的方法（`R()._exit()`）照舊接受。另外，模組數 > 1 的 Python 批次結束時沒有 JUnit 報告、報告解析不了，或報告缺了某些模組的結果，除了 125（沙盒本身沒跑起來，重跑只會多出失敗）之外不論結束碼為何，執行器都會逐一重跑每個模組，上限和批次逾時後的重跑一樣，所以每個模組得到自己的結果，結束 session 的那個得到 ERROR（檢查看不到的目標程式呼叫 `os._exit` 就是這樣抓到的）。這時因預算用盡而沒重跑的模組得到「Rerun budget exhausted after an incomplete batch report; module was not re-run」，不是逾時的原因。這樣的批次每個模組多一次沙盒呼叫（#405）。
 
+- 審查者或威脅模型以不可用的形式寫出的項目，不再無聲無息地被丟掉。沒有 title 也沒有 description 的發現，或清單裡不是物件的項目，原本在寫測試之前就被略過；唯一一筆 CRITICAL 發現這樣被丟掉的執行，判定仍可能是 `READY_TO_SHIP`。閘道現在計算每個 live 回答丟掉的項目數（快取的回答也算，所以 `--cache-only` 重播得到同一個數字），寫進 JSON 報告呼叫紀錄的新欄位 `dropped_items`（舊報告是 0）；審查者與威脅模型回答裡的丟棄是一個證據缺口「模型回答裡有項目因為不可用（不是物件，或缺少必要欄位）而被丟掉，它們回報的發現或威脅從未被測試：<代理>: <n> item(s)」，判定最多是 `INCONCLUSIVE`。只計算回答形狀規則丟掉的項目：威脅模型留下每個物件，所以只有不是物件的項目會被算進去，代理之後建不出來的項目不算。驗證者、測試產生器、修復與攻擊合成的回答丟掉的數字會記在呼叫紀錄，但不算缺口，它們的缺口在下游已經看得到；丟掉的項目也不會重問模型（#406）。
+
 ## [0.18.0] - 2026-12-11
 
 ### 資安

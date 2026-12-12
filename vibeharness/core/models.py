@@ -279,6 +279,12 @@ class AgentCallRecord(BaseModel):
     # 這次呼叫的種類（代理宣告的）；直接呼叫 generate 而沒有給 kind 時為 None
     # This call's kind (as the agent declared it); None when generate is called directly without one
     kind: Optional[CallKind] = None
+    # live 回答的清單裡因為不可用而丟掉的項目數（不是物件的，加上不符合 schema 的物件）；閘門把審查者與威脅模型的
+    # 丟棄揭露成證據缺口（#406）。舊報告沒有這個欄位，讀回來是 0
+    # How many items of a live answer's list were dropped as unusable (those that are not objects plus objects that do
+    # not fit the schema); the gate discloses the reviewers' and the threat model's drops as an evidence gap (#406).
+    # Older reports have no such field and read back as 0
+    dropped_items: int = 0
     # 供應商實際回報的 token 與花費（快取命中或未回報時為 None，#294）
     # Actual token usage and cost reported by the provider (None on cache hits or when omitted, #294)
     prompt_tokens: Optional[int] = None

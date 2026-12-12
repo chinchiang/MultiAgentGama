@@ -85,6 +85,32 @@ def test_only_usable_items_reach_the_mapper(scripted):
     assert reply.items == (("r", "a"), ("r", "b"))
 
 
+def test_a_reply_reports_how_many_items_it_dropped(scripted):
+    # 不可用的物件與不是物件的項目都算丟掉的項目；數字要隨著回覆帶出去，不能只寫進 log（#406）。
+    # 用 getattr 讀新欄位，master 上沒有這個欄位時失敗在斷言，不在收集
+    # Unusable objects and items that are not objects both count as dropped; the number must travel with the reply,
+    # not only reach the log (#406). The new field is read with getattr, so on master the test fails on the assertion,
+    # not at collection
+    transport = scripted({REVIEWER: {"findings": [
+        {"title": "ok"}, {"severity": "CRITICAL"}, "garbage"]}})
+
+    reply = ask(_live(transport), FINDINGS_CALL, REVIEWER, system=("", ""), prompt=[""], context="r")
+
+    assert reply.items == (("r", "ok"),)
+    assert getattr(reply, "dropped", None) == 2
+
+
+def test_a_reply_with_every_item_usable_drops_nothing(scripted):
+    # 每個項目都可用時丟掉的數字是 0（#406；新欄位在 master 上不存在，所以這支在 master 上也是紅的）
+    # With every item usable the dropped count is 0 (#406; the field does not exist on master, so this is red there
+    # too)
+    transport = scripted({REVIEWER: {"findings": [{"title": "a"}, {"title": "b"}]}})
+
+    reply = ask(_live(transport), FINDINGS_CALL, REVIEWER, system=("", ""), prompt=[""], context="r")
+
+    assert getattr(reply, "dropped", None) == 0
+
+
 def test_a_declared_skip_message_is_logged_once_per_unusable_object_with_the_agents_logger(scripted, caplog):
     # 不是物件的項目靜默略過；沒有宣告 skip 訊息時，不可用的物件也靜默略過
     # Items that are not objects are skipped silently; without a declared skip message so are unusable objects
