@@ -9,7 +9,7 @@ from vibeharness.core.models import (
 )
 from vibeharness.core.sandbox import (
     REASON_JS_COVERAGE_UNSUPPORTED as REASON_JS_COVERAGE_UNSUPPORTED, NodeRuntime, Sandbox, SandboxUnavailableError,
-    TIMEOUT_EXIT_CODE, python_path_dirs, same_directory,
+    EXECUTION_FAILURE_EXIT_CODE, TIMEOUT_EXIT_CODE, python_path_dirs, same_directory,
 )
 from vibeharness.core.codecheck import prepare_test_code, split_future_imports
 from vibeharness.runners.import_order import CONFTEST_NAME, conftest_source, parse_record, shown_entry
@@ -407,18 +407,36 @@ class TestSuiteExecutor:
                 support_files={CONFTEST_NAME: conftest},
             )
             coverage_pct = run.coverage_pct
-            if run.exit_code == TIMEOUT_EXIT_CODE and len(files) > 1:
-                # 一個卡住的測試不能讓整個批次作廢：用各自的預算重跑每個模組
-                # One hanging test must not void the whole batch: rerun each module on its own budget
-                logger.warning(bi("批次執行逾時；逐一重新執行每個測試模組以找出卡住的測試。",
-                                  "Batch run timed out; re-running each test module individually to isolate the hang."))
+            cases = parse_junit(run.junit_xml, language)
+            # 報告裡沒有結果的模組：批次沒寫報告（`os._exit`），或 session 提前結束（`pytest.exit`）時，後面的模組都會缺（#405）
+            # Modules the report has no result for: all of them when the batch wrote no report (`os._exit`), the later
+            # ones when the session ended early (`pytest.exit`) (#405)
+            # 沙盒本身沒跑起來（結束碼 125，例如 Docker 壞了）時沒有測試結束過 session，逐一重跑只會多出 N 次失敗
+            # When the sandbox itself failed to run (exit 125, Docker being broken, say) no test ended the session, and a
+            # per-module rerun would only add N failures
+            unreported = [] if run.exit_code == EXECUTION_FAILURE_EXIT_CODE else [
+                m for m in module_to_idx if cases is None or m not in cases]
+            if len(files) > 1 and (run.exit_code == TIMEOUT_EXIT_CODE or unreported):
+                # 一個卡住、或結束了 pytest session 的測試不能讓整個批次作廢：用各自的預算重跑每個模組，預算的上限
+                # 和逾時後的重跑一樣
+                # One test that hangs or ends the pytest session must not void the whole batch: rerun each module on
+                # its own budget, capped as after a timeout
+                if run.exit_code == TIMEOUT_EXIT_CODE:
+                    logger.warning(bi("批次執行逾時；逐一重新執行每個測試模組以找出卡住的測試。",
+                                      "Batch run timed out; re-running each test module individually to isolate the hang."))
+                else:
+                    logger.warning(bi(
+                        f"批次執行的報告缺了 {len(unreported)}／{len(module_to_idx)} 個模組的結果（結束碼 {run.exit_code}）；"
+                        "逐一重新執行每個測試模組。",
+                        f"The batch run's report has no result for {len(unreported)} of {len(module_to_idx)} module(s) "
+                        f"(exit code {run.exit_code}); re-running each test module individually."))
                 coverage_pct = None
-                # 逾時後逐一重跑時每個模組各自一個行程，模組之間不可能互相汙染，批次那份不完整的記錄不採用（#375）
-                # After a timeout each module reruns in its own process, where modules cannot leak into each other, so
-                # the batch's incomplete record is not used (#375)
-                outcomes = self._run_individually(files, working_dir, sandbox, language)
+                # 逐一重跑時每個模組各自一個行程，模組之間不可能互相汙染，批次那份不完整的記錄不採用（#375）
+                # Rerun one by one, each module has its own process, where modules cannot leak into each other, so the
+                # batch's incomplete record is not used (#375)
+                outcomes = self._run_individually(files, working_dir, sandbox, language,
+                                                  after_timeout=run.exit_code == TIMEOUT_EXIT_CODE)
             else:
-                cases = parse_junit(run.junit_xml, language)
                 record = parse_record(run.import_record)
                 # 只有一個模組時不可能有跨模組的汙染，不需要記錄 ／ A single module cannot leak across modules: no record needed
                 if import_order is not None and len(module_to_idx) > 1:
@@ -454,15 +472,18 @@ class TestSuiteExecutor:
 
     def _run_individually(
         self, files: Dict[str, str], working_dir: str, sandbox: Optional[Sandbox] = None,
-        language: str = "python"
+        language: str = "python", after_timeout: bool = True,
     ) -> Dict[str, ModuleOutcome]:
         """在各自的行程中執行每個模組。每次重跑的逾時是 min(單測預算, 剩下的重跑預算)，所以重跑的總時間
         不會超出沙盒的批次預算（只差無條件進位的不到 1 秒），而不是在最後一個模組多出整整一份單測預算。
         回傳依模組名稱鍵控的 `ModuleOutcome`，讓沒有產生報告的重跑回報成沙盒問題，而不是「沒有收集到測試」。
+        `after_timeout` 決定因預算用盡而沒重跑的模組得到哪個原因：批次逾時之後，或批次報告不完整之後（#405）。
         Runs each module in its own process. Each rerun's timeout is min(per-test budget, rerun budget left), so the
         reruns never exceed the sandbox's batch budget in total (up to sub-second rounding up), instead of
         overshooting by a whole per-test budget on the last module. Returns a `ModuleOutcome` per module so a rerun
-        that produced no report is reported as a sandbox problem rather than "no test collected".
+        that produced no report is reported as a sandbox problem rather than "no test collected". `after_timeout`
+        says which reason a module left out by the budget gets: after a batch timeout, or after an incomplete
+        report (#405).
         """
         outcomes: Dict[str, ModuleOutcome] = {}
         sandbox = sandbox or self.sandbox
@@ -473,7 +494,7 @@ class TestSuiteExecutor:
             module = os.path.splitext(filename)[0]
             remaining = _remaining_seconds(deadline, budget)
             if remaining < 1:
-                outcomes[module] = ModuleOutcome.rerun_budget_exhausted()
+                outcomes[module] = ModuleOutcome.rerun_budget_exhausted(after_timeout)
                 continue
             timeout = min(per_test, remaining)
             run = sandbox.execute_pytest_files(
