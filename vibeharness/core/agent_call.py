@@ -16,7 +16,7 @@ about the pool, the order, cancellation or failure booking."""
 import logging
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, Callable, Dict, Generic, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union, cast
@@ -85,10 +85,6 @@ class CallContext:
     patched afterwards)."""
     context: Any
     simulated: bool = False
-    # 交給 mapper 的每個 item 在回答的清單裡的位置（從 1 開始，略過的項目也佔位置）；整個回答就是那一個 item 時是 (1,)
-    # Where each item handed to the mapper sits in the answer's list (from 1, skipped entries keep their place);
-    # (1,) when the whole answer is the one item
-    positions: Tuple[int, ...] = ()
     model_name: Optional[str] = None
 
 
@@ -178,24 +174,24 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
         return AgentReply(status=answer.mode, model_name=answer.model or None)
     ctx = CallContext(context, simulated=answer.simulated, model_name=None if answer.simulated else answer.model)
-    items, positions, dropped = _usable_items(call, answer.data, ctx)
-    return AgentReply(status=answer.mode, items=tuple(call.mapper(items, replace(ctx, positions=positions))),
+    items, dropped = _usable_items(call, answer.data, ctx)
+    return AgentReply(status=answer.mode, items=tuple(call.mapper(items, ctx)),
                       fields=MappingProxyType(dict(answer.data)), model_name=ctx.model_name, dropped=dropped)
 
 
 def _usable_items(call: AgentCall, data: Mapping[str, Any],
-                  ctx: CallContext) -> Tuple[List[Mapping[str, Any]], Tuple[int, ...], int]:
-    """回答裡可用的 items、它們在清單裡的位置，以及丟掉的項目數（不是物件的加上不可用的物件）。
-    The answer's usable items, their positions in the list, and how many entries were dropped (those that are not
-    objects plus unusable objects)."""
-    items, positions, malformed, skipped = call.schema.extract_items(data)
+                  ctx: CallContext) -> Tuple[List[Mapping[str, Any]], int]:
+    """回答裡可用的 items，以及丟掉的項目數（不是物件的加上不可用的物件）。
+    The answer's usable items, and how many entries were dropped (those that are not objects plus unusable
+    objects)."""
+    items, malformed, skipped = call.schema.extract_items(data)
     if call.logger and call.malformed_message:
         for position in malformed:
             call.logger.warning(call.malformed_message(ctx, position))
     if call.logger and call.skip_message:
         for _ in range(skipped):
             call.logger.warning(call.skip_message(ctx))
-    return items, positions, len(malformed) + skipped
+    return items, len(malformed) + skipped
 
 
 @dataclass(frozen=True)
