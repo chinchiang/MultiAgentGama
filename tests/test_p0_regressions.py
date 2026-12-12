@@ -735,6 +735,9 @@ def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body)
     ("class TestA:\n    test_l = lambda self: None\n", "TestA.test_l"),
     ("def _h():\n    pass\n\ntest_a = _h\n\ndef _h():\n    assert True\n", "test_a"),
     ("def _h(self):\n    pass\n\nclass TestA:\n    test_v = _h\n", "TestA.test_v"),
+    ("def _h(self):\n    pass\n\nclass TestA:\n    test_v = _h\n\ndef _h(self):\n    assert True\n", "TestA.test_v"),
+    ("class Base:\n    def test_w(self):\n        pass\n\nclass TestB(Base):\n    pass\n\n"
+     "class Base:\n    def test_w(self):\n        assert True\n", "TestB.test_w"),
 ])
 def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is_refused(source, name):
     # pytest 預設的收集比 `test_*` 寬：`test` 前綴、綁到函式的模組屬性、巢狀的 `Test*` 類別、任何 unittest.TestCase
@@ -775,6 +778,9 @@ def test_helpers_pytest_does_not_collect_are_not_checked(source):
     ("from helpers import test_x\n", "test_x"),
     ("from helpers import make as test_made\n", "test_made"),
     ("class TestA:\n    test_data = dict(a=1)\n", "TestA.test_data"),
+    ("class TestA:\n    from helpers import test_x\n", "TestA.test_x"),
+    ("from helpers import h\n\nclass TestA:\n    test_v = h\n", "TestA.test_v"),
+    ("TestConfig = dict(a=1)\n", "TestConfig"),
 ])
 def test_a_test_attribute_bound_to_a_value_the_gate_cannot_read_is_refused(source, names):
     # pytest 會收集綁到函式的 test* 屬性；值是呼叫、屬性、匯入的名稱或拆解指派時，閘門讀不出它是不是測試，
@@ -797,6 +803,16 @@ def test_a_test_class_with_an_init_keeps_its_test_underscore_methods_checked():
     )
     assert not is_valid
     assert "without any assertion: TestHelper.test_v" in problem
+
+
+def test_a_module_whose_only_tests_lack_the_underscore_is_accepted():
+    # 守護：pytest 會執行、而且有斷言的 `testfoo` 是真正的測試；master 以 "no top-level test_ function defined" 拒絕
+    # 這樣的模組，#404 改成接受（維護者選的取捨，在 master 上是紅的；空洞的 `testfoo` 照樣被拒）
+    # Guard: an asserting `testfoo` that pytest runs is a real test; master refused such a module with "no top-level
+    # test_ function defined", #404 accepts it (a trade-off the maintainer chose, red on master; a vacuous `testfoo`
+    # is still refused)
+    is_valid, problem = check_test_code("def testfoo():\n    assert 1 + 1 == 2\n")
+    assert is_valid, problem
 
 
 def test_a_test_function_replaced_by_a_later_binding_is_still_checked():

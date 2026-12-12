@@ -63,15 +63,20 @@ def strip_code_fences(text: str) -> str:
     return (match.group(1) if match else text).strip()
 
 
-# 綁到這些值的屬性不是函式，pytest 不會收集（`test_cases = [...]`、`test_url = "..."`）
-# An attribute bound to one of these is not a function, so pytest does not collect it
+# 綁到這些值的名稱絕不會是函式或類別，pytest 不會收集（`test_cases = [...]`、`test_url = "..."`）
+# A name bound to one of these is never a function or a class, so pytest does not collect it
 # (`test_cases = [...]`, `test_url = "..."`)
-_NOT_A_FUNCTION = (ast.Constant, ast.JoinedStr, ast.List, ast.Tuple, ast.Set, ast.Dict,
-                   ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_LITERAL_NODES = (ast.Constant, ast.JoinedStr, ast.List, ast.Tuple, ast.Set, ast.Dict,
+                  ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 # 只由常數組成的運算（`-5`、`2 * 50`、`"a" + "b"`）裡可以出現的節點
 # The nodes an operation made only of constants (`-5`, `2 * 50`, `"a" + "b"`) may hold
 _CONSTANT_OPERATION = (ast.Constant, ast.UnaryOp, ast.BinOp, ast.unaryop, ast.operator)
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+# 每個 class 敘述執行那一刻看得到的名稱（以 id(ClassDef) 為鍵）：類別本體的名稱與基底類別都用它解析
+# The names visible at the moment each class statement runs (keyed by id(ClassDef)): the class body's names and its
+# base classes are resolved against them
+_Scopes = Dict[int, Dict[str, ast.AST]]
 
 
 class _CollectedTest(NamedTuple):
@@ -80,30 +85,36 @@ class _CollectedTest(NamedTuple):
     calls can reach."""
     name: str
     fn: ast.AST
-    methods: dict
+    methods: Dict[str, ast.AST]
 
 
 def _is_literal(value: ast.AST) -> bool:
     """值絕不會是函式或類別時為 True：字面值、容器、推導式，以及只由常數組成的運算。
     True when the value can never be a function or a class: a literal, a container, a comprehension, or an operation
     made only of constants."""
-    if isinstance(value, _NOT_A_FUNCTION):
+    if isinstance(value, _LITERAL_NODES):
         return True
     return isinstance(value, (ast.UnaryOp, ast.BinOp)) and all(
         isinstance(n, _CONSTANT_OPERATION) for n in ast.walk(value))
 
 
-def _namespace(body: List[ast.stmt], outer: Dict[str, ast.AST]) -> Dict[str, ast.AST]:
+def _namespace(body: List[ast.stmt], outer: Dict[str, ast.AST], scopes: _Scopes) -> Dict[str, ast.AST]:
     """一段模組或類別本體結束時的名稱 -> 值：def、class、匯入，以及指派的值——在指派的當下解析（`test_a = _h` 指向
-    當時的 `_h`，之後重新定義 `_h` 不影響它）。拆解指派（`test_a, test_b = f, g`）的名稱指向那個指派敘述本身，表示讀不出來。
-    `if`／`try` 等區塊裡的綁定不讀（已知限制）。
+    當時的 `_h`，之後重新定義 `_h` 不影響它）；先看本體裡已綁定的名稱，再看 `outer`（類別本體看得到的模組名稱）。
+    每個 class 敘述那一刻看得到的名稱記進 `scopes`。拆解指派（`test_a, test_b = f, g`）的名稱指向那個指派敘述本身，表示
+    讀不出來。`if`／`try` 等區塊裡的綁定不讀（已知限制）。
     Names -> values at the end of a module or class body: defs, classes, imports, and assigned values, resolved at
     the moment of the assignment (`test_a = _h` refers to the `_h` of that moment; redefining `_h` later does not
-    change it). A name bound by unpacking (`test_a, test_b = f, g`) refers to the assignment statement itself, meaning
-    unreadable. Bindings inside `if` / `try` and other blocks are not read (a known limitation)."""
+    change it), first among the names the body has bound so far, then in `outer` (the module names a class body sees).
+    The names visible at each class statement are recorded in `scopes`. A name bound by unpacking
+    (`test_a, test_b = f, g`) refers to the assignment statement itself, meaning unreadable. Bindings inside `if` /
+    `try` and other blocks are not read (a known limitation)."""
     env: Dict[str, ast.AST] = {}
     for node in body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(node, ast.ClassDef):
+            scopes[id(node)] = {**outer, **env}
+            env[node.name] = node
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             env[node.name] = node
         elif isinstance(node, ast.Import):
             env.update({(a.asname or a.name.split(".")[0]): node for a in node.names})
@@ -121,7 +132,7 @@ def _namespace(body: List[ast.stmt], outer: Dict[str, ast.AST]) -> Dict[str, ast
     return env
 
 
-def _candidates(body: List[ast.stmt], env: Dict[str, ast.AST]) -> List[Tuple[str, ast.AST]]:
+def _bindings_with_replaced_defs(body: List[ast.stmt], env: Dict[str, ast.AST]) -> List[Tuple[str, ast.AST]]:
     """要看的 (名稱, 值)：本體結束時的每個綁定，再加上之後被重新綁定蓋掉的 def 與 class。pytest 不收集被蓋掉的，但 master
     檢查過，所以照舊檢查，閘門不會變寬鬆（CODING_STANDARDS 第 5 條）。
     The (name, value) pairs to look at: every binding at the end of the body, plus the defs and classes a later
@@ -132,42 +143,75 @@ def _candidates(body: List[ast.stmt], env: Dict[str, ast.AST]) -> List[Tuple[str
     return list(env.items()) + replaced
 
 
-def _class_namespace(cls: ast.ClassDef, classes: Dict[str, ast.ClassDef], module: Dict[str, ast.AST],
-                     seen: set) -> Dict[str, ast.AST]:
+def _member_kind(name: str, value: ast.AST, test_prefix: str, checked_prefixes: Tuple[str, ...]) -> Optional[str]:
+    """模組屬性與類別成員共用的分類（不含綁到類別的名稱，那由呼叫端處理）：`"test"` 是要檢查的測試，`"unreadable"`
+    是讀不出是不是測試、要拒絕的名稱，None 是不是測試。名稱不以 `checked_prefixes` 開頭、或是 `import <模組>` 綁定的，
+    都不是測試；函式或 lambda 在名稱以 `test_prefix` 開頭時是測試；`from ... import` 匯入的值在名稱以 `test_prefix`
+    開頭時讀不出來（原始碼看不到；`from unittest import TestCase` 這類匯入的 `Test*` 類別不讀）；字面值不是測試；
+    其餘的值都讀不出來。
+    The classification module attributes and class members share (names bound to a class are left to the caller):
+    `"test"` is a test to check, `"unreadable"` a name the gate cannot tell is a test or not and refuses, None not a
+    test. A name not starting with one of `checked_prefixes`, or bound by `import <module>`, is not a test; a function
+    or lambda is a test when the name starts with `test_prefix`; a value imported with `from ... import` is unreadable
+    when the name starts with `test_prefix` (its source is not visible; an imported `Test*` class such as
+    `from unittest import TestCase` is not read); a literal is not a test; any other value is unreadable."""
+    if not name.startswith(checked_prefixes) or isinstance(value, ast.Import):
+        return None
+    if isinstance(value, (_FUNCTION, ast.ImportFrom)):
+        if not name.startswith(test_prefix):
+            return None
+        return "test" if isinstance(value, _FUNCTION) else "unreadable"
+    return None if _is_literal(value) else "unreadable"
+
+
+def _base_classes(cls: ast.ClassDef, scopes: _Scopes) -> List[Optional[ast.ClassDef]]:
+    """類別的基底，在 class 敘述那一刻解析：同模組的類別是它的 ClassDef，沒被重新綁定的 `object` 不列出，其餘（看不到
+    原始碼的基底）是 None。
+    A class's bases, resolved at the moment of its class statement: a same-module class is its ClassDef, an `object`
+    not rebound is left out, and anything else (a base whose source is not visible) is None."""
+    scope = scopes.get(id(cls), {})
+    bases: List[Optional[ast.ClassDef]] = []
+    for base in cls.bases:
+        resolved = scope.get(base.id) if isinstance(base, ast.Name) else None
+        if isinstance(resolved, ast.ClassDef):
+            bases.append(resolved)
+        elif not (isinstance(base, ast.Name) and base.id == "object" and resolved is None):
+            bases.append(None)
+    return bases
+
+
+def _class_namespace(cls: ast.ClassDef, scopes: _Scopes, seen: set) -> Dict[str, ast.AST]:
     """類別的成員，加上同一模組中定義的基底類別（遞移地）繼承來的成員（方法、lambda 屬性、巢狀類別）；子類別的定義覆蓋
     基底類別的同名成員。
     A class's members plus those inherited (transitively) from base classes defined in the same module (methods,
     lambda attributes, nested classes); the subclass's definition overrides a base member of the same name."""
     members: Dict[str, ast.AST] = {}
-    for base in reversed(cls.bases):  # 第一個基底類別優先，與 MRO 的大方向一致 ／ the first base wins, in line with the MRO
-        if isinstance(base, ast.Name) and base.id in classes and base.id not in seen:
-            seen.add(base.id)
-            members.update(_class_namespace(classes[base.id], classes, module, seen))
-    members.update(_namespace(cls.body, module))
+    for base in reversed(_base_classes(cls, scopes)):  # 第一個基底類別優先，與 MRO 的大方向一致 ／ the first base wins, in line with the MRO
+        if base is not None and id(base) not in seen:
+            seen.add(id(base))
+            members.update(_class_namespace(base, scopes, seen))
+    members.update(_namespace(cls.body, scopes.get(id(cls), {}), scopes))
     return members
 
 
-def _may_be_testcase(cls: ast.ClassDef, classes: Dict[str, ast.ClassDef]) -> bool:
+def _may_be_testcase(cls: ast.ClassDef, scopes: _Scopes) -> bool:
     """類別可能是 unittest.TestCase 子類別時為 True（pytest 不論名稱都收集它）。只有在每個基底都是 `object`，或是同模組裡
     （遞移地）不是 TestCase 的類別時才是 False；看不到原始碼的基底一律當成可能是，讓閘門照樣檢查（失敗時拒絕）。
     True when the class may be a unittest.TestCase subclass (pytest collects one whatever its name). False only when
     every base is `object` or a same-module class that (transitively) is not one; a base whose source is not visible
     counts as possibly one, so the gate checks it anyway (fails closed)."""
-    stack, seen = [cls], {cls.name}
+    stack, seen = [cls], {id(cls)}
     while stack:
-        for base in stack.pop().bases:
-            if isinstance(base, ast.Name) and base.id == "object":
-                continue
-            if not (isinstance(base, ast.Name) and base.id in classes):
+        for base in _base_classes(stack.pop(), scopes):
+            if base is None:
                 return True
-            if base.id not in seen:
-                seen.add(base.id)
-                stack.append(classes[base.id])
+            if id(base) not in seen:
+                seen.add(id(base))
+                stack.append(base)
     return False
 
 
-def _collected_class_tests(cls: ast.ClassDef, name: str, classes: Dict[str, ast.ClassDef],
-                           module: Dict[str, ast.AST]) -> Tuple[List[_CollectedTest], List[str]]:
+def _collected_class_tests(cls: ast.ClassDef, name: str, scopes: _Scopes) -> Tuple[List[_CollectedTest], List[str]]:
     """一個以 `name` 綁定的類別裡要檢查的測試，以及讀不出是不是測試的成員名稱。pytest 收集沒有 `__init__`／`__new__` 的
     `Test*` 類別（以及其中的巢狀類別，繼承來的也算）與任何 unittest.TestCase 子類別，裡面以 `test` 開頭的方法與 lambda
     屬性都是測試；其他 `Test*` 類別照舊檢查 `test_` 開頭的。
@@ -183,58 +227,51 @@ def _collected_class_tests(cls: ast.ClassDef, name: str, classes: Dict[str, ast.
         # pytest 看的是類別綁定的名稱（`TestAlias = _Hidden` 的 `TestAlias`），不是 class 敘述裡的名稱
         # pytest goes by the name the class is bound to (`TestAlias` of `TestAlias = _Hidden`), not the class statement's
         bound = prefix.rsplit(".", 1)[-1]
-        members = _class_namespace(current, classes, module, {current.name})
-        methods = {m: v for m, v in members.items() if isinstance(v, _FUNCTION)}
+        members = _class_namespace(current, scopes, {id(current)})
+        methods: Dict[str, ast.AST] = {m: v for m, v in members.items() if isinstance(v, _FUNCTION)}
         pytest_class = bound.startswith("Test") and not {"__init__", "__new__"} & members.keys()
-        if pytest_class or _may_be_testcase(current, classes):
+        if pytest_class or _may_be_testcase(current, scopes):
             member_prefix = "test"
         elif bound.startswith("Test"):
             member_prefix = "test_"
         else:
             continue
-        for member, value in _candidates(current.body, members):
+        for member, value in _bindings_with_replaced_defs(current.body, members):
             if isinstance(value, ast.ClassDef):
                 if pytest_class:
                     stack.append((value, f"{prefix}.{member}"))
-            elif not member.startswith(member_prefix) or isinstance(value, (ast.Import, ast.ImportFrom)):
                 continue
-            elif isinstance(value, _FUNCTION):
+            kind = _member_kind(member, value, member_prefix, (member_prefix,))
+            if kind == "test":
                 tests.append(_CollectedTest(f"{prefix}.{member}", value, methods))
-            elif not _is_literal(value):
+            elif kind == "unreadable":
                 unreadable.append(f"{prefix}.{member}")
     return tests, unreadable
 
 
 def _collected_tests(tree: ast.Module) -> Tuple[List[_CollectedTest], List[str]]:
     """閘門讀得到的、pytest 預設收集（`-c /dev/null`）會從模組拿到的測試：前綴 `test` 的函式與綁到函式的屬性、前綴 `Test`
-    的類別與任何 unittest.TestCase 子類別裡的測試，以及閘門讀不出是不是測試的 `test*` 屬性名稱（#404）。只讀模組與類別
-    本體最上層的敘述；`if`／`try` 區塊、`__test__ = True`、`globals()`／`setattr` 綁定的名稱不讀（已知限制）。
+    的類別與任何 unittest.TestCase 子類別裡的測試，以及閘門讀不出是不是測試的 `test*`／`Test*` 名稱（#404）。只讀模組與
+    類別本體最上層的敘述；`if`／`try` 區塊、`__test__ = True`、`globals()`／`setattr` 綁定的名稱不讀（已知限制）。
     The tests pytest's default collection (`-c /dev/null`) takes from the module, as far as the gate reads them:
     functions and attributes bound to a function under the `test` prefix, the tests in classes under the `Test` prefix
-    and in any unittest.TestCase subclass, and the names of `test*` attributes the gate cannot tell are tests or not
+    and in any unittest.TestCase subclass, and the `test*` / `Test*` names the gate cannot tell are tests or not
     (#404). Only the top-level statements of the module and class bodies are read; names bound inside `if` / `try`
     blocks, by `__test__ = True` or by `globals()` / `setattr` are not (known limitations)."""
-    module = _namespace(tree.body, {})
-    classes = {n: c for n, c in module.items() if isinstance(c, ast.ClassDef)}
+    scopes: _Scopes = {}
+    module = _namespace(tree.body, {}, scopes)
     tests: List[_CollectedTest] = []
     unreadable: List[str] = []
-    for name, value in _candidates(tree.body, module):
+    for name, value in _bindings_with_replaced_defs(tree.body, module):
         if isinstance(value, ast.ClassDef):
-            class_tests, class_unreadable = _collected_class_tests(value, name, classes, module)
+            class_tests, class_unreadable = _collected_class_tests(value, name, scopes)
             tests.extend(class_tests)
             unreadable.extend(class_unreadable)
-        elif not name.startswith(("test", "Test")) or isinstance(value, ast.Import):
             continue
-        elif isinstance(value, _FUNCTION):
-            if name.startswith("test"):
-                tests.append(_CollectedTest(name, value, {}))
-        elif isinstance(value, ast.ImportFrom):
-            # 匯入的 `test*` 函式 pytest 也收集，但原始碼看不到；匯入的 `Test*` 類別（`from unittest import TestCase`）不讀
-            # pytest collects an imported `test*` function too, but its source is not visible; an imported `Test*` class
-            # (`from unittest import TestCase`) is not read
-            if name.startswith("test"):
-                unreadable.append(name)
-        elif not _is_literal(value):
+        kind = _member_kind(name, value, "test", ("test", "Test"))
+        if kind == "test":
+            tests.append(_CollectedTest(name, value, {}))
+        elif kind == "unreadable":
             unreadable.append(name)
     return tests, unreadable
 
@@ -333,11 +370,12 @@ def _parse_and_check_python(code: str) -> Tuple[Optional[ast.Module], Optional[s
 
 def check_test_code(code: str) -> Tuple[bool, Optional[str]]:
     """驗證產生的 pytest 片段。
-    回傳 (is_valid, problem_description)。有效代表：能解析、至少定義一個 test_ 函式，
-    且每個 test_ 函式都含有斷言（否則空洞的測試會被算成已防禦的邊界）。
+    回傳 (is_valid, problem_description)。有效代表：能解析、閘門收集到至少一支測試（`_collected_tests`），沒有讀不出
+    是不是測試的 `test*`／`Test*` 名稱，而且每支收集到的測試都含有斷言（否則空洞的測試會被算成已防禦的邊界）。
     Validates a generated pytest snippet.
-    Returns (is_valid, problem_description). Valid means: parses, defines at least one test_ function,
-    and every test_ function contains an assertion (a vacuous test would otherwise count as a defended boundary)."""
+    Returns (is_valid, problem_description). Valid means: parses, the gate collects at least one test
+    (`_collected_tests`), no `test*` / `Test*` name is one the gate cannot tell is a test or not, and every collected
+    test contains an assertion (a vacuous test would otherwise count as a defended boundary)."""
     tree, problem = _parse_and_check_python(code)
     return tree is not None, problem
 
