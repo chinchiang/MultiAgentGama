@@ -784,6 +784,7 @@ def test_helpers_pytest_does_not_collect_are_not_checked(source):
     ("def _h(self):\n    pass\n\nclass TestA:\n    test_v = _h\n\ndef _h(self):\n    assert True\n", "TestA.test_v"),
     ("def _h(self):\n    pass\n\nclass TestA:\n    def _h(self):\n        assert True\n\n"
      "    class TestB:\n        test_v = _h\n", "TestA.TestB.test_v"),
+    ("class _Hidden:\n    def test_v(self):\n        pass\n\nclass TestA:\n    TestInner = _Hidden\n", "TestA.TestInner"),
 ])
 def test_a_test_attribute_bound_to_a_value_the_gate_cannot_read_is_refused(source, names):
     # pytest 會收集綁到函式的 test* 屬性；值是另一個名稱（別名）、呼叫、屬性、下標、匯入的名稱或拆解指派時，閘門
@@ -803,7 +804,7 @@ def test_an_alias_to_an_asserting_function_is_refused_too():
     # 不解析別名的代價：別名指向有斷言的函式時也拒絕（在 master 上被接受，所以是紅的；#404 維護者選的粗規則）
     # The cost of not resolving aliases: an alias to an asserting function is refused too (accepted on master, so red
     # there; the coarse rule the maintainer chose for #404)
-    is_valid, problem = check_test_code("def _h():\n    assert True\n\ntest_alias = _h\n")
+    is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\ndef _h():\n    assert True\n\ntest_alias = _h\n")
     assert not is_valid
     assert "could not check whether attribute(s) test_alias are tests" in problem
 

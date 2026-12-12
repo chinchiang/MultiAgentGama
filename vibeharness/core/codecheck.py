@@ -285,7 +285,9 @@ def _collect_class(cls: ast.ClassDef, name: str, names: _ModuleNames, found: _Co
                 if pytest_class:
                     stack.append((value, f"{prefix}.{member}"))
                 continue
-            kind = _member_kind(member, value, member_prefix, (member_prefix,))
+            # 巢狀的 `Test*` 名稱 pytest 也收集（`TestInner = _Hidden`），所以也要讀得出來
+            # pytest collects a nested `Test*` name too (`TestInner = _Hidden`), so it must be readable as well
+            kind = _member_kind(member, value, member_prefix, (member_prefix, "Test"))
             if kind == "test":
                 found.tests.append(_CollectedTest(f"{prefix}.{member}", value, methods))
             elif kind == "unreadable":
