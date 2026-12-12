@@ -295,7 +295,7 @@ def _evidence_gaps(evidence: GateEvidence, missing: Dict[str, int]) -> List[Evid
     # are covered by downstream gaps (#406)
     dropped: Counter = Counter()
     for rec in evidence.call_log:
-        if rec.mode == "live" and rec.dropped_items and rec.kind in _DROP_DISCLOSED_KINDS:
+        if rec.dropped_items and rec.kind in _DROP_DISCLOSED_KINDS:
             dropped[rec.agent_id] += rec.dropped_items
     if dropped:
         gap(GapCode.DROPPED_ITEMS, bi(
