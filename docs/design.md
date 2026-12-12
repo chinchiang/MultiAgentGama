@@ -660,7 +660,7 @@ flowchart TD
 | 33 | 447-462 | 一個產生的 Python 測試只靠同一批次另一個測試加上的 `sys.path` 路徑才匯入得到模組（第 9 節的 import 順序記錄）；訊息寫出受影響的測試數，以及前五個測試、路徑、加上它的測試，與它是在匯入時還是測試中加上的 | `ORDER_DEPENDENT_IMPORTS` · `execution.import_order.leaks` |
 | 34 | 463-469 | 有 Python 測試模組的 import 記錄不存在、讀不了或形狀不對，無法確認它們的匯入是否依賴另一個測試；訊息寫出模組數 | `IMPORT_ORDER_UNCHECKED` · `execution.import_order.unchecked_modules` |
 | 35 | 427-438 | 白箱或黑箱的產生測試因為匯入不到模組而 ERROR（失敗原因裡有 `No module named '<名稱>'`），只計算不含點的名稱（名稱有點表示上層已匯入成功、只缺子模組），且不是產生的測試模組（`test_vh_*`）也不是目標自己的模組；訊息列出每個模組擋下幾個測試，多的在前，最多 10 個，並指出 `docker_image` 或本機沙盒的環境；在報告裡緊接著 #12，不取代它（#372） | `MISSING_TARGET_PACKAGES` · `execution.wb_results`／`bb_results`、`execution.target_modules`（`target_module_names`：目標裡每個 `.py` 檔的檔名與每個套件目錄的名稱，不論在第幾層） |
-| 36 | 296-305 | 審查者或威脅模型的 live 回答裡有項目因為不可用而被丟掉（不是物件的項目，或 schema 的 `usable` 規則不收的物件），它們回報的發現或威脅從未被測試，#4 與 #20 都看不到；訊息列出每個代理丟掉幾個。只計算 schema 這一層丟掉的項目：威脅的 schema 留下每個物件，所以只有不是物件的威脅項目會被算進去，代理的 mapper 建不出來的項目也不算；測試產生器與投票的回答不計（由下游缺口涵蓋），丟掉項目也不會重問模型（#406） | `DROPPED_ITEMS` · `call_log`（`AgentCallRecord.dropped_items`） |
+| 36 | 296-305 | 審查者或威脅模型的 live 回答裡有項目因為不可用而被丟掉（不是物件的項目，或 schema 的 `usable` 規則不收的物件），它們回報的發現或威脅從未被測試，#4 與 #20 都看不到；訊息列出每個代理丟掉幾個。只計算 schema 這一層丟掉的項目：威脅的 schema 留下每個物件，所以只有不是物件的威脅項目會被算進去，代理的 mapper 建不出來的項目也不算；驗證者、測試產生器、修復與攻擊合成的回答丟掉的數字會記在呼叫紀錄，但不算缺口（由下游缺口涵蓋），丟掉項目也不會重問模型（#406） | `DROPPED_ITEMS` · `call_log`（`AgentCallRecord.dropped_items`） |
 
 ### 10.3 Exit code（`vibeharness/cli.py:150-160`、`:241-294`、`:583-793`）
 

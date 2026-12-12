@@ -444,9 +444,9 @@ def test_the_dropped_items_gap_sums_each_agents_calls():
         ": blackbox_threat_modeler: 1 item(s); whitebox_reviewer_gpt: 5 item(s)"), reasons
 
 
-def test_items_dropped_from_test_generator_or_verdict_answers_are_not_a_gap():
-    """測試產生器、投票、修復與攻擊合成的回答丟掉項目不算這個缺口：它們的缺口在下游看得到（#406 的 Out of scope）。
-    Items dropped from test-generator, verdict, heal or attack-synthesis answers are not this gap: their gaps show
+def test_items_dropped_from_verifier_or_test_generator_answers_are_not_a_gap():
+    """驗證者、測試產生器、修復與攻擊合成的回答丟掉項目不算這個缺口：它們的缺口在下游看得到（#406 的 Out of scope）。
+    Items dropped from verifier, test-generator, heal or attack-synthesis answers are not this gap: their gaps show
     downstream (#406, Out of scope)."""
     kinds = [CallKind.VERIFIER, CallKind.TEST_GENERATOR, CallKind.HEAL, CallKind.SYNTHESIZER]
     result = evaluate(clean(call_log=[_dropping_call(kind, 2, f"agent_{kind.value}") for kind in kinds]))

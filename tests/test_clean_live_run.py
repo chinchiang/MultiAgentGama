@@ -5,6 +5,7 @@ fake litellm, with no evidence gap. Tests built on the fixture (such as #195's `
 itself with it, which mock mode, always carrying the `simulated` gap, cannot (#200)."""
 import json
 
+import pytest
 import yaml
 
 import clean_live
@@ -97,3 +98,24 @@ def test_a_threat_dropped_from_a_threat_model_answer_is_an_evidence_gap(clean_li
     assert hasattr(gate.GapCode, "DROPPED_ITEMS")
     reasons = _dropped_reasons(summary, "blackbox_threat_modeler")
     assert len(reasons) == 1 and "1 item(s)" in reasons[0], summary.inconclusive_reasons
+
+
+def test_a_cache_only_replay_of_dropped_items_gives_the_same_gap(clean_live_run, fake_live, tmp_path):
+    """同一組丟掉項目的回答先以回應快取跑一次，再以 --cache-only 重播（供應商一被呼叫就失敗）：重播也是 INCONCLUSIVE，
+    缺口點名同一個代理與數量（#406）。
+    The same answers with dropped items run once into the response cache, then replayed with --cache-only (a provider
+    call fails the test): the replay is INCONCLUSIVE too, its gap naming the same agent and count (#406)."""
+    from vibeharness.core.harness import VibeHarnessCommander
+
+    def cached(cfg):
+        cfg["global"]["cache_dir"] = str(tmp_path.parent / (tmp_path.name + "_cache"))
+    first = clean_live_run(responder=_dropping("review"), config=cached)
+    fake_live(lambda system, user: pytest.fail("the cache-only replay called the provider"))
+    commander = VibeHarnessCommander(config_path=clean_live_run.config_path, execution_mode="live")
+    commander.gateway.cache_only = True
+    replay = commander.run_full_pipeline(target_dir=str(clean_live_run.target),
+                                         output_report_path=str(tmp_path / "replay.md"))
+    assert replay.overall_status == "INCONCLUSIVE", replay.inconclusive_reasons
+    reasons = _dropped_reasons(replay, "whitebox_reviewer_claude")
+    assert len(reasons) == 1 and "2 item(s)" in reasons[0], replay.inconclusive_reasons
+    assert reasons == _dropped_reasons(first, "whitebox_reviewer_claude")

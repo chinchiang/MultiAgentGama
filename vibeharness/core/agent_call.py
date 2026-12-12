@@ -135,9 +135,9 @@ class AgentReply:
     fields: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
     model_name: Optional[str] = None
-    # 回答清單裡因為不可用而丟掉的項目數（不是物件的，加上不符合 schema 的物件），交給閘門揭露（#406）
+    # 回答清單裡因為不可用而丟掉的項目數（不是物件的，加上不符合 schema 的物件）；與閘道寫進呼叫紀錄、給閘門讀的是同一個數字（#406）
     # How many items of the answer's list were dropped as unusable (those that are not objects plus objects that do not
-    # fit the schema), for the gate to disclose (#406)
+    # fit the schema); the same count the gateway writes into the call record, which the gate reads (#406)
     dropped: int = 0
 
     @property
