@@ -7,7 +7,9 @@ import json
 
 import yaml
 
+import clean_live
 from vibeharness.cli import _summary_json
+from vibeharness.core import gate
 
 
 def test_the_clean_target_is_ready_to_ship_with_no_evidence_gap(clean_live_run):
@@ -44,3 +46,54 @@ def test_a_config_edit_reaches_the_run(clean_live_run):
     summary = clean_live_run(config=one_verifier)
     assert summary.overall_status == "INCONCLUSIVE"
     assert any("verif" in reason for reason in summary.inconclusive_reasons), summary.inconclusive_reasons
+
+
+def _dropping(kind):
+    """乾淨回答，只有一處多了丟掉的項目：`review` 時 Claude 審查者的回答多一筆沒有 title／description 的 CRITICAL 發現
+    與一個不是物件的項目，`threat` 時威脅模型的回答多一個不是物件的項目（威脅的 schema 留下每個物件，所以它丟掉的就是
+    不是物件的項目）。
+    The clean answers with dropped items in one place: for `review` the Claude reviewer's answer also holds a CRITICAL
+    finding without title / description and an entry that is not an object, for `threat` the threat model's answer
+    also holds an entry that is not an object (the threat schema keeps every object, so a non-object is what it
+    drops)."""
+    def answer(system, user):
+        if kind == "review" and "white-box AI code auditor" in system and "(Claude)" in system:
+            return json.dumps({"findings": [clean_live._FINDING, {"severity": "CRITICAL", "symbol_name": "add"},
+                                            "garbage"]})
+        if kind == "threat" and "Threat Modeling Specialist" in system:
+            return json.dumps({"system_description": "A calculator.", "entrypoints": ["add"],
+                               "trust_boundaries": ["caller to calc"], "assets": ["results"],
+                               "threats": [clean_live._THREAT, "garbage"]})
+        return clean_live.respond(system, user)
+    return answer
+
+
+def _dropped_reasons(summary, agent):
+    """點名 `agent` 丟掉項目的那幾筆缺口原因（#406）。
+    The gap reasons naming `agent` for dropped items (#406)."""
+    return [r for r in summary.inconclusive_reasons if "dropped" in r and agent in r]
+
+
+def test_a_finding_dropped_from_a_reviewer_answer_is_an_evidence_gap(clean_live_run):
+    """審查者的回答裡有一筆不可用的 CRITICAL 發現被丟掉：只測了那筆良性的發現就不能算可以出貨，丟掉的數字是證據缺口，
+    點名代理與數量（#406）。
+    A reviewer answer holding an unusable CRITICAL finding that was dropped: having tested only the benign finding is
+    not ready to ship, the drop is an evidence gap naming the agent and the count (#406)."""
+    summary = clean_live_run(responder=_dropping("review"))
+    assert summary.overall_status == "INCONCLUSIVE", summary.inconclusive_reasons
+    # 新的 GapCode 成員用 hasattr 讀：master 上先失敗在判定 ／ The new GapCode member is read with hasattr: master fails
+    # on the Verdict first
+    assert hasattr(gate.GapCode, "DROPPED_ITEMS")
+    reasons = _dropped_reasons(summary, "whitebox_reviewer_claude")
+    assert len(reasons) == 1 and "2 item(s)" in reasons[0], summary.inconclusive_reasons
+
+
+def test_a_threat_dropped_from_a_threat_model_answer_is_an_evidence_gap(clean_live_run):
+    """威脅模型的回答裡有一筆不可用的威脅被丟掉：未測威脅的缺口看不到它，所以丟掉的數字本身是證據缺口（#406）。
+    A threat-model answer holding an unusable threat that was dropped: the untested-threats gap cannot see it, so the
+    drop itself is an evidence gap (#406)."""
+    summary = clean_live_run(responder=_dropping("threat"))
+    assert summary.overall_status == "INCONCLUSIVE", summary.inconclusive_reasons
+    assert hasattr(gate.GapCode, "DROPPED_ITEMS")
+    reasons = _dropped_reasons(summary, "blackbox_threat_modeler")
+    assert len(reasons) == 1 and "1 item(s)" in reasons[0], summary.inconclusive_reasons

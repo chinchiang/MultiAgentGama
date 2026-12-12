@@ -19,7 +19,7 @@ from vibeharness.core import models as _models
 from vibeharness.core.gate import evaluate as gate_evaluate
 from vibeharness.core.llm_gateway import BUDGET_EXHAUSTED_REASON, CACHE_MISS_REASON
 from vibeharness.core.models import (
-    AgentCallRecord, FindingSeverity, GeneratedTest, MutantResult, MutationReport, ReviewFinding, STRIDECategory,
+    AgentCallRecord, CallKind, FindingSeverity, GeneratedTest, MutantResult, MutationReport, ReviewFinding, STRIDECategory,
     StaticFinding, TestExecutionResult, TestStatus, ThreatItem, ThreatModelReport,
 )
 from vibeharness.core.tally import tally_evidence
@@ -168,6 +168,9 @@ GAP_CASES = {
     GapCode.CACHE_MISS: lambda e: replace(e, call_log=[_call("simulated", CACHE_MISS_REASON)]),
     GapCode.SIMULATED: lambda e: replace(e, call_log=[_call("simulated", "mock")]),
     GapCode.INVALID_OUTPUT: lambda e: replace(e, call_log=[_call("invalid", "missing keys")]),
+    **({GapCode.DROPPED_ITEMS: lambda e: replace(e, call_log=[
+        _call().model_copy(update={"kind": CallKind.REVIEWER, "dropped_items": 2})])}
+       if hasattr(GapCode, "DROPPED_ITEMS") else {}),
     GapCode.FINDINGS_WITHOUT_MODEL_TESTS: lambda e: _with(e, "review", findings_without_model_tests=["WB-GPT-01"]),
     **({GapCode.UNRESOLVED_FINDINGS: lambda e: _with(e, "review", unresolved_findings=["WB-GPT-02"])}
        if hasattr(GapCode, "UNRESOLVED_FINDINGS") else {}),

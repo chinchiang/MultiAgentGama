@@ -21,7 +21,7 @@ from vibeharness.core.llm_gateway import (
 )
 from vibeharness.core.settings import UNCONFIGURED_ALIAS
 from vibeharness.core.models import (
-    AgentCallRecord, CappedHits, ImportOrderEvidence, MutationReport, OrderDependentImport, ReviewFinding,
+    AgentCallRecord, CallKind, CappedHits, ImportOrderEvidence, MutationReport, OrderDependentImport, ReviewFinding,
     StaticFinding,
     GeneratedTest, TestExecutionResult, TestStatus, ThreatModelReport,
 )
@@ -36,6 +36,7 @@ class GapCode(str, Enum):
     CACHE_MISS = "cache_miss"
     SIMULATED = "simulated"
     INVALID_OUTPUT = "invalid_output"
+    DROPPED_ITEMS = "dropped_items"
     FINDINGS_WITHOUT_MODEL_TESTS = "findings_without_model_tests"
     UNRESOLVED_FINDINGS = "unresolved_findings"
     REVIEW_INTEGRITY = "review_integrity"
@@ -219,6 +220,12 @@ def evaluate(evidence: GateEvidence) -> GateResult:
     return GateResult(verdict=verdict, gaps=gaps, recommendations=recommendations, missing_target_packages=missing)
 
 
+# 丟掉項目會揭露成缺口的呼叫種類：只有審查者與威脅模型，它們丟掉的項目沒有下游缺口看得到（#406）
+# The call kinds whose dropped items are disclosed as a gap: only reviewers and the threat model, whose dropped items
+# no downstream gap can see (#406)
+_DROP_DISCLOSED_KINDS = frozenset({CallKind.REVIEWER, CallKind.THREAT_MODELER})
+
+
 def _evidence_gaps(evidence: GateEvidence, missing: Dict[str, int]) -> List[EvidenceGap]:
     """使 READY_TO_SHIP 判定結果不成立的證據缺口。
     Evidence gaps that forbid a READY_TO_SHIP verdict."""
@@ -281,6 +288,21 @@ def _evidence_gaps(evidence: GateEvidence, missing: Dict[str, int]) -> List[Evid
             f"{len(invalid)} model call(s) returned unusable output or crashed before answering "
             f"(invalid JSON / missing fields, or an exception in the batch)"
         ) + f": {'; '.join(invalid_details)}")
+    # 審查者與威脅模型回答裡丟掉的項目：那些發現或威脅沒人測過，未測的威脅與沒有測試的發現兩種缺口都看不到它們；
+    # 測試產生器與投票的丟棄由下游缺口涵蓋（#406）
+    # Items dropped from a reviewer's or the threat model's answer: those findings or threats were never tested, and
+    # neither the untested-threats nor the untested-findings gap can see them; drops from test generators and votes
+    # are covered by downstream gaps (#406)
+    dropped: Counter = Counter()
+    for rec in evidence.call_log:
+        if rec.mode == "live" and rec.dropped_items and rec.kind in _DROP_DISCLOSED_KINDS:
+            dropped[rec.agent_id] += rec.dropped_items
+    if dropped:
+        gap(GapCode.DROPPED_ITEMS, bi(
+            "模型回答裡有項目因為不可用（不是物件，或缺少必要欄位）而被丟掉，它們回報的發現或威脅從未被測試",
+            "Items were dropped from model answers as unusable (not an object, or missing required fields), so the "
+            "findings or threats they reported were never tested"
+        ) + ": " + "; ".join(f"{agent}: {n} item(s)" for agent, n in sorted(dropped.items())))
     # 沒有套用跨模型驗證時，下面兩種缺口的發現只是未經驗證的假設，不能稱為「已確認」
     # Without cross-model verification the findings of the next two gaps are unverified hypotheses and must not be
     # called "confirmed"
