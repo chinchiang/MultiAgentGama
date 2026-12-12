@@ -877,6 +877,22 @@ def test_a_test_function_replaced_by_a_later_binding_is_still_checked():
     assert "without any assertion: test_x" in problem
 
 
+@pytest.mark.parametrize("source, call", [
+    ("import os\n\ndef test_x():\n    assert 1\n    os._exit(0)\n", "os._exit"),
+    ("from os import _exit\n\ndef test_x():\n    assert 1\n    _exit(0)\n", "os._exit"),
+    ("import pytest\n\ndef test_x():\n    assert 1\n    pytest.exit('x')\n", "pytest.exit"),
+    ("from pytest import exit\n\ndef test_x():\n    assert 1\n    exit('x')\n", "pytest.exit"),
+])
+def test_generated_tests_that_end_the_pytest_session_are_refused(source, call):
+    # 結束 pytest 整個 session 的測試會讓同一批其他模組的結果全部作廢（JUnit 報告缺漏或沒寫出），所以閘門拒絕，
+    # 問題文字點名那個呼叫（#405）
+    # A test that ends the whole pytest session voids the results of every other module in the batch (the JUnit
+    # report misses them or is never written), so the gate refuses it and the problem text names the call (#405)
+    is_valid, problem = check_test_code(source)
+    assert not is_valid
+    assert call in problem
+
+
 # --- 閘道來源紀錄 ---------------------------------------------------------------
 # --- Gateway provenance -----------------------------------------------------
 

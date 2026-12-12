@@ -408,6 +408,10 @@ def _parse_and_check_python(code: str) -> Tuple[Optional[ast.Module], Optional[s
     if unreadable:
         return None, (f"could not check whether the test installs packages: {unreadable}; refused "
                       "(slopsquatting / OWASP LLM04:2026)")
+    session_ending = _session_ending_call(tree)
+    if session_ending:
+        return None, (f"test ends the pytest session ({session_ending}), which would void the results of the other "
+                      "modules in the batch; refused")
     try:
         found = _collected_tests(tree)
         if not found.tests and not found.unreadable and not found.unreadable_bases:
@@ -491,6 +495,29 @@ _ATTR_BUILTINS = frozenset({"getattr", "setattr", "delattr", "hasattr"})
 _IMPORTLIB_LITERAL_CALLS = frozenset({"import_module", "spec_from_file_location"})
 _IMPORTLIB_ALLOWED_ATTRS = frozenset({"util", "import_module", "spec_from_file_location", "module_from_spec",
                                       "loader", "exec_module"})
+
+
+def _session_ending_call(tree: ast.Module) -> Optional[str]:
+    """結束整個 pytest session 的呼叫（`os._exit`、`pytest.exit`），否則為 None。這樣的測試會讓同一批其他模組的結果
+    全部作廢：`pytest.exit` 之後的模組不會出現在 JUnit 報告裡，`os._exit` 則讓 pytest 根本不寫報告（#405）。任何物件上的
+    `._exit` 屬性、`from os import _exit`、指向 pytest 的 `.exit` 與 `from pytest import exit`（改名也算）都算，不只呼叫。
+    A call that ends the whole pytest session (`os._exit`, `pytest.exit`), or None. Such a test voids the results of
+    every other module in the batch: the modules after `pytest.exit` are missing from the JUnit report, and `os._exit`
+    makes pytest write no report at all (#405). An `._exit` attribute on any object, `from os import _exit`, an
+    `.exit` that refers to pytest and `from pytest import exit` (renamed too) all count, not only calls."""
+    modules, names = _pytest_refs(tree)
+    if "exit" in names.values():
+        return "pytest.exit"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "os" and not node.level \
+                and any(a.name == "_exit" for a in node.names):
+            return "os._exit"
+        if isinstance(node, ast.Attribute):
+            if node.attr == "_exit":
+                return "os._exit"
+            if node.attr == "exit" and isinstance(node.value, ast.Name) and node.value.id in modules:
+                return "pytest.exit"
+    return None
 
 
 def _literal_str(node: ast.AST) -> bool:
