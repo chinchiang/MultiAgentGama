@@ -19,7 +19,7 @@ from vibeharness.core import models as _models
 from vibeharness.core.gate import evaluate as gate_evaluate
 from vibeharness.core.llm_gateway import BUDGET_EXHAUSTED_REASON, CACHE_MISS_REASON
 from vibeharness.core.models import (
-    AgentCallRecord, FindingSeverity, GeneratedTest, MutantResult, MutationReport, ReviewFinding, STRIDECategory,
+    AgentCallRecord, CallKind, FindingSeverity, GeneratedTest, MutantResult, MutationReport, ReviewFinding, STRIDECategory,
     StaticFinding, TestExecutionResult, TestStatus, ThreatItem, ThreatModelReport,
 )
 from vibeharness.core.tally import tally_evidence
@@ -168,6 +168,9 @@ GAP_CASES = {
     GapCode.CACHE_MISS: lambda e: replace(e, call_log=[_call("simulated", CACHE_MISS_REASON)]),
     GapCode.SIMULATED: lambda e: replace(e, call_log=[_call("simulated", "mock")]),
     GapCode.INVALID_OUTPUT: lambda e: replace(e, call_log=[_call("invalid", "missing keys")]),
+    **({GapCode.DROPPED_ITEMS: lambda e: replace(e, call_log=[
+        _call().model_copy(update={"kind": CallKind.REVIEWER, "dropped_items": 2})])}
+       if hasattr(GapCode, "DROPPED_ITEMS") else {}),
     GapCode.FINDINGS_WITHOUT_MODEL_TESTS: lambda e: _with(e, "review", findings_without_model_tests=["WB-GPT-01"]),
     **({GapCode.UNRESOLVED_FINDINGS: lambda e: _with(e, "review", unresolved_findings=["WB-GPT-02"])}
        if hasattr(GapCode, "UNRESOLVED_FINDINGS") else {}),
@@ -420,6 +423,34 @@ def test_gap_messages_name_the_budget_the_model_and_each_invalid_call():
     assert "Only one distinct reviewer model (gemini)" in reasons[GapCode.SINGLE_REVIEWER_MODEL]
     assert reasons[GapCode.INVALID_OUTPUT].endswith(
         ": blackbox_threat_modeler; whitebox_reviewer_glm (agent call crashed before producing output: ValueError: boom)")
+
+
+def _dropping_call(kind, dropped, agent):
+    return _call(agent=agent).model_copy(update={"kind": kind, "dropped_items": dropped})
+
+
+def test_the_dropped_items_gap_sums_each_agents_calls():
+    """同一個代理的每一次呼叫丟掉的項目加總成一筆，代理依名稱排序（#406）。
+    Every call of one agent adds to that agent's one entry, agents sorted by name (#406)."""
+    if not hasattr(GapCode, "DROPPED_ITEMS"):
+        pytest.fail("GapCode.DROPPED_ITEMS is missing")
+    result = evaluate(clean(call_log=[
+        _dropping_call(CallKind.REVIEWER, 2, "whitebox_reviewer_gpt"),
+        _dropping_call(CallKind.THREAT_MODELER, 1, "blackbox_threat_modeler"),
+        _dropping_call(CallKind.REVIEWER, 3, "whitebox_reviewer_gpt"),
+    ]))
+    reasons = {gap.code: gap.message for gap in result.gaps}
+    assert reasons[GapCode.DROPPED_ITEMS].endswith(
+        ": blackbox_threat_modeler: 1 item(s); whitebox_reviewer_gpt: 5 item(s)"), reasons
+
+
+def test_items_dropped_from_verifier_or_test_generator_answers_are_not_a_gap():
+    """驗證者、測試產生器、修復與攻擊合成的回答丟掉項目不算這個缺口：它們的缺口在下游看得到（#406 的 Out of scope）。
+    Items dropped from verifier, test-generator, heal or attack-synthesis answers are not this gap: their gaps show
+    downstream (#406, Out of scope)."""
+    kinds = [CallKind.VERIFIER, CallKind.TEST_GENERATOR, CallKind.HEAL, CallKind.SYNTHESIZER]
+    result = evaluate(clean(call_log=[_dropping_call(kind, 2, f"agent_{kind.value}") for kind in kinds]))
+    assert result.gaps == [], [gap.message for gap in result.gaps]
 
 
 def test_unsupported_language_gap_counts_per_language_in_both_languages():

@@ -223,6 +223,17 @@ def invalid_calls(call_log: List[AgentCallRecord]) -> List[AgentCallRecord]:
     return [rec for rec in call_log if rec.mode == "invalid"]
 
 
+def _dropped_items(data: Mapping[str, Any], schema: Optional[OutputSchema]) -> int:
+    """一個可用的 JSON 回答裡因為不可用而丟掉的清單項目數（`extract_items` 的不是物件的加上不可用的物件，#406）；
+    沒有宣告 schema 時是 0。
+    How many list items of a usable JSON answer were dropped as unusable (the non-objects plus the unusable objects of
+    `extract_items`, #406); 0 without a declared schema."""
+    if schema is None:
+        return 0
+    _, _, malformed, skipped = schema.extract_items(data)
+    return len(malformed) + skipped
+
+
 class LLMGateway:
     """
     統一閘道，負責協調對異質 LLM 的呼叫（預設為 Claude、GLM、DeepSeek 與 Gemini）。
@@ -500,6 +511,7 @@ class LLMGateway:
                                          prompt_sha256=prompt_hash, reask_key=reask_key)
                     self._record(agent_id, model_alias, model_name, "live", prompt_sha256=prompt_hash,
                                  cached=from_cache, attempt=attempt, kind=kind,
+                                 dropped_items=_dropped_items(result, schema) if json_output else 0,
                                  prompt_tokens=None if from_cache else prompt_tokens,
                                  completion_tokens=None if from_cache else completion_tokens,
                                  reasoning_tokens=None if from_cache else reasoning_tokens,
@@ -728,14 +740,14 @@ class LLMGateway:
         reason: Optional[str] = None, prompt_sha256: Optional[str] = None, cached: bool = False, attempt: int = 0,
         kind: Optional[CallKind] = None, prompt_tokens: Optional[int] = None,
         completion_tokens: Optional[int] = None, reasoning_tokens: Optional[int] = None,
-        cost_usd: Optional[float] = None,
+        cost_usd: Optional[float] = None, dropped_items: int = 0,
     ):
         record = AgentCallRecord(
             agent_id=agent_id, model_alias=model_alias, model_name=model_name, mode=mode,
             reason=self.safe_reason(reason) if reason is not None else None,
             prompt_sha256=prompt_sha256, cached=cached, attempt=attempt, kind=kind,
             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
-            reasoning_tokens=reasoning_tokens, cost_usd=cost_usd,
+            reasoning_tokens=reasoning_tokens, cost_usd=cost_usd, dropped_items=dropped_items,
         )
         with self._log_lock:
             self.call_log.append(record)

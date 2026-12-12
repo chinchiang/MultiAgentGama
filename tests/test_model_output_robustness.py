@@ -704,3 +704,16 @@ def test_threat_entries_that_are_not_objects_are_logged_with_their_position(scri
         "Skipping malformed threat entry #1 (not a JSON object)",
         "Skipping malformed threat entry #3 (not a JSON object)",
     ]
+
+
+def test_only_the_final_record_of_a_reasked_call_counts_the_items_it_dropped(scripted):
+    """第一次回答不可用、重問後的回答有一個可用項目與兩個丟掉的項目：只有最後那筆 live 紀錄帶著丟掉的數字 2，
+    `retried` 那筆是 0，所以重問不會重複計算（#406）。
+    The first answer is unusable and the re-asked one holds one usable item and two dropped ones: only the final live
+    record carries the dropped count 2, the `retried` one has 0, so a re-ask is not counted twice (#406)."""
+    from vibeharness.agents.whitebox.multi_reviewer import FINDINGS_SCHEMA
+
+    answers = iter([{"findings": 5}, {"findings": [{"title": "ok"}, {"severity": "CRITICAL"}, "garbage"]}])
+    gw = LLMGateway(CONFIG, execution_mode="live", transport=scripted({"*": lambda request: next(answers)}))
+    assert gw.generate("whitebox_reviewer_claude", "sys", "user", schema=FINDINGS_SCHEMA).usable
+    assert [(c.mode, getattr(c, "dropped_items", None)) for c in gw.call_log] == [("retried", 0), ("live", 2)]
