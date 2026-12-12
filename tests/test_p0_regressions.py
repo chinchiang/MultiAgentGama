@@ -828,6 +828,19 @@ def test_a_class_whose_same_module_base_the_gate_cannot_pin_down_is_refused(sour
     assert f"could not check the base class(es) of {name}" in problem
 
 
+def test_a_local_name_in_a_function_does_not_make_a_module_base_unreadable():
+    # 守護：函式本體裡的區域名稱不影響 class 敘述看到的基底，所以只綁定一次的模組基底照樣繼承（在 master 上也是綠的，#404）
+    # Guard: a local name in a function body does not change the base a class statement sees, so a module base bound
+    # once is still inherited (green on master too, #404)
+    is_valid, problem = check_test_code(
+        "def test_ok():\n    assert 1 + 1 == 2\n\n"
+        "class Base:\n    def test_w(self):\n        assert 1\n\n"
+        "def helper():\n    Base = None\n    return Base\n\n"
+        "class TestB(Base):\n    pass\n"
+    )
+    assert is_valid, problem
+
+
 def test_a_test_class_with_an_init_keeps_its_test_underscore_methods_checked():
     # 守護：pytest 不收集有 __init__ 的 Test* 類別，但閘門照舊檢查它的 test_ 方法，不比 master 寬鬆
     # （CODING_STANDARDS 第 5 條；在 master 上也是綠的，#404）
