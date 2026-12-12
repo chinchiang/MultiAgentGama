@@ -2,7 +2,6 @@ import logging
 import os
 import re
 import yaml
-from pydantic import ValidationError
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from vibeharness.core.models import ThreatItem, ThreatModelReport, STRIDECategory, FindingSeverity, CodeSymbol
 from vibeharness.core.identity import severity_rank, threat_identity
@@ -387,14 +386,16 @@ class AutomatedThreatModeler:
 
 
 
-def _threat_drafts(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tuple[Any, Optional[ThreatItem]]]:
-    """把一次威脅建模呼叫的可用項目對應成 (模型給的 threat_id, 沒有最終 id 的威脅)；建構失敗的項目在原位置留下 None，
-    但它的 id 仍參與重新編號（_assign_threat_ids）。項目的編號是它在回答清單裡的位置。
-    Maps one threat-modeling call's usable items to (the model's threat_id, a threat without its final id); an item
-    that fails to build leaves a None in its place, while its id still takes part in renumbering (_assign_threat_ids).
-    An entry's number is its position in the answer's list."""
-    drafts: List[Tuple[Any, Optional[ThreatItem]]] = []
-    for position, item in zip(ctx.positions, items, strict=True):
+def _threat_drafts(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tuple[Any, ThreatItem]]:
+    """把一次威脅建模呼叫的可用項目對應成 (模型給的 threat_id, 沒有最終 id 的威脅)。每個欄位都先正規化（文字經 _text、
+    類別與嚴重度有預設值），所以模型回答建不出威脅；建構失敗是 mapper 的 bug，照樣拋出，fan_out 把整個批次記成當掉的
+    呼叫（INVALID_OUTPUT 缺口），不再悄悄略過那一項（#410）。
+    Maps one threat-modeling call's usable items to (the model's threat_id, a threat without its final id). Every
+    field is normalized first (text through _text, a default category and severity), so no model answer fails to
+    build; a build failure is a bug in the mapper and propagates, so fan_out books the whole batch as a crashed call
+    (an INVALID_OUTPUT gap) instead of the item being skipped quietly (#410)."""
+    drafts: List[Tuple[Any, ThreatItem]] = []
+    for item in items:
         parsed_category = _stride_category(str(item.get("stride_category") or "Tampering"))
         if parsed_category is None:
             logger.warning(bi(f"'{item.get('threat_id')}' 的 STRIDE 類別 '{item.get('stride_category')}' 未知；改用 Tampering",
@@ -413,34 +414,29 @@ def _threat_drafts(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tup
 
         owasp_mapping = item.get("owasp_mapping")
         atlas_mapping = item.get("atlas_mapping")
-        try:
-            draft: Optional[ThreatItem] = ThreatItem(
-                threat_id="",
-                stride_category=category,
-                owasp_mapping=owasp_mapping if isinstance(owasp_mapping, str) and owasp_mapping.strip() else None,
-                atlas_mapping=atlas_mapping if isinstance(atlas_mapping, str) and atlas_mapping.strip() else None,
-                title=_text(item.get("title"), default_text("未分類的威脅", "Unclassified Threat")),
-                description=_text(item.get("description"), ""),
-                asset_at_risk=_text(item.get("asset_at_risk"), "Application Data"),
-                attack_vector=_text(item.get("attack_vector"), "REST API"),
-                trust_boundary_crossed=_text(item.get("trust_boundary_crossed"), "Internet to Server"),
-                severity=severity,
-                attack_scenario=_text(item.get("attack_scenario"), ""),
-                test_verification_goal=_text(item.get("test_verification_goal"), ""),
-                is_simulated=ctx.simulated,
-            )
-        except ValidationError as e:
-            logger.warning(bi(f"略過無法使用的威脅項目 #{position}：{e}", f"Skipping unusable threat entry #{position}: {e}"))
-            draft = None
+        draft = ThreatItem(
+            threat_id="",
+            stride_category=category,
+            owasp_mapping=owasp_mapping if isinstance(owasp_mapping, str) and owasp_mapping.strip() else None,
+            atlas_mapping=atlas_mapping if isinstance(atlas_mapping, str) and atlas_mapping.strip() else None,
+            title=_text(item.get("title"), default_text("未分類的威脅", "Unclassified Threat")),
+            description=_text(item.get("description"), ""),
+            asset_at_risk=_text(item.get("asset_at_risk"), "Application Data"),
+            attack_vector=_text(item.get("attack_vector"), "REST API"),
+            trust_boundary_crossed=_text(item.get("trust_boundary_crossed"), "Internet to Server"),
+            severity=severity,
+            attack_scenario=_text(item.get("attack_scenario"), ""),
+            test_verification_goal=_text(item.get("test_verification_goal"), ""),
+            is_simulated=ctx.simulated,
+        )
         drafts.append((item.get("threat_id"), draft))
     return drafts
 
 
-def _assign_threat_ids(drafts: Sequence[Tuple[Any, Optional[ThreatItem]]], used_ids: set) -> List[ThreatItem]:
+def _assign_threat_ids(drafts: Sequence[Tuple[Any, ThreatItem]], used_ids: set) -> List[ThreatItem]:
     """依序為一個批次的威脅決定最終 id：模型給的 id 不合格式或與先前批次衝突時，改用下一個未用過的 THREAT-XX。
-    建構失敗的項目也用掉它的 id。
     Decides the final ids of one batch's threats in order: a model id that does not fit the format or collides with
-    an earlier batch is replaced by the next unused THREAT-XX. An item that failed to build still uses up its id."""
+    an earlier batch is replaced by the next unused THREAT-XX."""
     threats: List[ThreatItem] = []
     next_fallback = 1
     for threat_id, draft in drafts:
@@ -456,8 +452,7 @@ def _assign_threat_ids(drafts: Sequence[Tuple[Any, Optional[ThreatItem]]], used_
             threat_id = f"THREAT-{next_fallback:02d}"
             next_fallback += 1
         used_ids.add(threat_id)
-        if draft is not None:
-            threats.append(draft.model_copy(update={"threat_id": threat_id}))
+        threats.append(draft.model_copy(update={"threat_id": threat_id}))
     return threats
 
 
