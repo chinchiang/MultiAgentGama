@@ -119,3 +119,31 @@ def test_a_cache_only_replay_of_dropped_items_gives_the_same_gap(clean_live_run,
     reasons = _dropped_reasons(replay, "whitebox_reviewer_claude")
     assert len(reasons) == 1 and "2 item(s)" in reasons[0], replay.inconclusive_reasons
     assert reasons == _dropped_reasons(first, "whitebox_reviewer_claude")
+
+
+def _failing_build(model):
+    """取代 `model` 建構的函式：照樣拋出 pydantic 真正的 ValidationError，模擬 mapper 的 bug（#410）。
+    Stands in for building `model`: raises pydantic's real ValidationError, as a bug in the mapper would (#410)."""
+    def build(**fields):
+        return model.model_validate({})
+    return build
+
+
+@pytest.mark.parametrize("module, model, agent", [
+    ("vibeharness.agents.whitebox.multi_reviewer", "ReviewFinding", "whitebox_reviewer_claude"),
+    ("vibeharness.agents.blackbox.threat_modeler", "ThreatItem", "blackbox_threat_modeler"),
+])
+def test_a_finding_or_threat_the_mapper_fails_to_build_is_not_skipped_quietly(clean_live_run, monkeypatch, module,
+                                                                             model, agent):
+    """mapper 建不出發現或威脅（這裡強制讓建構拋出 ValidationError）不再記一行警告、悄悄略過那一項：錯誤往外拋，整個批次
+    記成當掉的呼叫，INVALID_OUTPUT 缺口點名代理與 ValidationError，判定是 INCONCLUSIVE（#410）。
+    A finding or threat the mapper fails to build (here building is forced to raise ValidationError) is no longer
+    skipped quietly after a warning: the error propagates, the batch is booked as a crashed call, and the
+    INVALID_OUTPUT gap names the agent and ValidationError, so the verdict is INCONCLUSIVE (#410)."""
+    import importlib
+    target = importlib.import_module(module)
+    monkeypatch.setattr(target, model, _failing_build(getattr(target, model)))
+    summary = clean_live_run()
+    assert summary.overall_status == "INCONCLUSIVE", summary.inconclusive_reasons
+    crashed = [r for r in summary.inconclusive_reasons if "crashed before answering" in r]
+    assert len(crashed) == 1 and agent in crashed[0] and "ValidationError" in crashed[0], summary.inconclusive_reasons

@@ -2,7 +2,6 @@ import logging
 import os
 import re
 from typing import List, Dict, Any, Mapping, Optional, Sequence, Tuple, TypeVar
-from pydantic import ValidationError
 from vibeharness.core.models import CodeSymbol, ReviewFinding, FindingSeverity, text_or
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.i18n import bi, en_only, default_text
@@ -184,9 +183,6 @@ class HeterogeneousReviewerEnsemble:
                 # Counters are keyed per reviewer agent, so two agents sharing a model_alias
                 # still generate distinct finding ids
                 counters[reviewer["agent_id"]] = counters.get(reviewer["agent_id"], 0) + 1
-                if draft is None:
-                    # 建構失敗的發現仍用掉它的號碼 ／ A finding that failed to build still uses up its number
-                    continue
                 all_findings.append(draft.model_copy(update={
                     "finding_id": f"WB-{reviewer['model_alias'][:3].upper()}-{counters[reviewer['agent_id']]:02d}"}))
 
@@ -358,13 +354,16 @@ def _simulated_review(agent_id: str, model_alias: str) -> Dict[str, Any]:
     return {"findings": [dict(template)] if template else []}
 
 
-def _review_findings(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Optional[ReviewFinding]]:
-    """把一次審查呼叫的可用 items 對應成沒有 id 的發現草稿（id 由 review_symbols 依呼叫順序補上）；
-    建構失敗的項目在原位置留下 None，讓它仍用掉一個號碼。
-    Maps one review call's usable items to findings without an id (review_symbols assigns them in call order); an item
-    that fails to build leaves a None in its place, so it still uses up a number."""
+def _review_findings(items: List[Mapping[str, Any]], ctx: CallContext) -> List[ReviewFinding]:
+    """把一次審查呼叫的可用 items 對應成沒有 id 的發現草稿（id 由 review_symbols 依呼叫順序補上）。每個欄位都先正規化
+    （文字經 text_or、嚴重度有預設值），所以模型回答建不出發現；建構失敗是 mapper 的 bug，照樣拋出，fan_out 把整個批次
+    記成當掉的呼叫（INVALID_OUTPUT 缺口），不再悄悄略過那一項（#410）。
+    Maps one review call's usable items to findings without an id (review_symbols assigns them in call order). Every
+    field is normalized first (text through text_or, a default severity), so no model answer fails to build; a build
+    failure is a bug in the mapper and propagates, so fan_out books the whole batch as a crashed call (an
+    INVALID_OUTPUT gap) instead of the item being skipped quietly (#410)."""
     reviewer, batch = ctx.context
-    drafts: List[Optional[ReviewFinding]] = []
+    drafts: List[ReviewFinding] = []
     for item in items:
         raw_severity = item.get("severity", "MEDIUM")
         parsed = parse_severity(raw_severity)
@@ -376,27 +375,22 @@ def _review_findings(items: List[Mapping[str, Any]], ctx: CallContext) -> List[O
 
         reported_symbol = item.get("symbol_name") if isinstance(item.get("symbol_name"), str) else None
         symbol = HeterogeneousReviewerEnsemble._match_symbol(reported_symbol, batch)
-        try:
-            drafts.append(ReviewFinding(
-                finding_id="",
-                reviewer_name=reviewer["name"],
-                model_alias=reviewer["model_alias"], model_name=ctx.model_name,
-                file_path=symbol.file_path if symbol else UNKNOWN_FILE,
-                symbol_name=symbol.name if symbol else reported_symbol,
-                line_number=symbol.line_start if symbol else None,
-                severity=severity,
-                title=text_or(item.get("title"), default_text("潛在缺陷", "Potential Defect")),
-                description=text_or(item.get("description"), ""),
-                root_cause=text_or(item.get("root_cause"), ""),
-                suspected_vibe_flaw=text_or(item.get("suspected_vibe_flaw"), ""),
-                suggested_test_scenario=text_or(item.get("suggested_test_scenario"), ""),
-                owasp_mapping=text_or(item.get("owasp_mapping"), "") or None,
-                is_simulated=ctx.simulated
-            ))
-        except ValidationError as e:
-            logger.warning(bi(f"略過 {reviewer['name']} 無法使用的發現：{e}",
-                              f"Skipping unusable finding from {reviewer['name']}: {e}"))
-            drafts.append(None)
+        drafts.append(ReviewFinding(
+            finding_id="",
+            reviewer_name=reviewer["name"],
+            model_alias=reviewer["model_alias"], model_name=ctx.model_name,
+            file_path=symbol.file_path if symbol else UNKNOWN_FILE,
+            symbol_name=symbol.name if symbol else reported_symbol,
+            line_number=symbol.line_start if symbol else None,
+            severity=severity,
+            title=text_or(item.get("title"), default_text("潛在缺陷", "Potential Defect")),
+            description=text_or(item.get("description"), ""),
+            root_cause=text_or(item.get("root_cause"), ""),
+            suspected_vibe_flaw=text_or(item.get("suspected_vibe_flaw"), ""),
+            suggested_test_scenario=text_or(item.get("suggested_test_scenario"), ""),
+            owasp_mapping=text_or(item.get("owasp_mapping"), "") or None,
+            is_simulated=ctx.simulated
+        ))
     return drafts
 
 
