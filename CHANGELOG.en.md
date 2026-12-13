@@ -18,6 +18,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - A finding or threat the reviewers' or the threat model's mapper fails to build is no longer skipped with only a warning ("Skipping unusable finding from <reviewer>", "Skipping unusable threat entry #<n>"), which left it neither tested nor counted. Every field is normalized before the finding or threat is built, so no model answer reaches that failure (checked with every JSON value type in every field); a build failure is now a bug that propagates, and the batch is booked as a crashed call, the existing invalid-output evidence gap, so the verdict is at best `INCONCLUSIVE`. The two warnings are gone (#410).
 
+- A model call whose answer arrived but that an agent then failed to handle (item extraction or the agent's mapper raised) is no longer recorded as "agent call crashed before producing output". Its invalid call record now starts with a new reason, "agent failed while handling the model's answer", followed by the original exception, and the call keeps its live record as well (two records for that call, as before). The invalid-output evidence gap's per-agent entry carries the new reason; the gap's own text is unchanged. A call that fails before the model answers keeps the old reason (#413).
+
 ## [0.18.0] - 2026-12-11
 
 ### Security

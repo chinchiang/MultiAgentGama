@@ -323,3 +323,25 @@ def test_heal_invalid_test_wraps_target_context_in_untrusted_channel(scripted):
     by_role = {m["role"]: m["content"] for m in captured[0].messages}
     assert "from app import get_user" in by_role["user"]
     assert "<untrusted_target_code>" in by_role["system"].lower()
+
+
+def test_a_mapper_failure_after_a_usable_answer_is_booked_as_a_failure_while_handling_it(scripted):
+    """模型已經回答、mapper 才拋出例外：閘道先記下一筆 live 紀錄，fan_out 再記一筆 invalid，原因是「代理處理模型的回答時
+    失敗」加上原本的例外，不是「產生輸出前就當掉」；那次呼叫剛好留下這兩筆紀錄（#413）。
+    The model answered and the mapper then raises: the gateway first books a live record, then fan_out books an
+    invalid one whose reason is "agent failed while handling the model's answer" plus the original exception, not
+    "crashed before producing output"; the call leaves exactly those two records (#413)."""
+    from vibeharness.core import llm_gateway
+    from vibeharness.core.agent_call import Call, fan_out
+
+    def broken_mapper(items, ctx):
+        raise RuntimeError("mapper bug")
+    call = AgentCall(schema=FINDINGS, mapper=broken_mapper)
+    gateway = _live(scripted({REVIEWER: MIXED}))
+    replies = fan_out(gateway, [Call(REVIEWER, ("審查", "review"),
+                                     lambda: ask(gateway, call, REVIEWER, system=("", ""), prompt=[""]))],
+                      fallback=NO_REPLY, logger=logging.getLogger("VibeHarness.AgentUnderTest"))
+    assert replies == [NO_REPLY]
+    reason = getattr(llm_gateway, "REASON_ANSWER_HANDLING_FAILED", None)
+    assert [(r.mode, r.reason) for r in gateway.call_log] == [
+        ("live", None), ("invalid", f"{reason}: RuntimeError: mapper bug")]
