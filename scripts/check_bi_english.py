@@ -144,6 +144,20 @@ def _worktree() -> tuple[set[str], set[str]]:
     return halves, strings
 
 
+def failure_message(label: str, missing: Iterable[str]) -> str:
+    """缺了 CHANGELOG 條目時印出的訊息：規則、未寫出的英文半，以及 pre-commit 只看得到已 stage 的 CHANGELOG 的提醒
+    （#410 曾因 CHANGELOG 已修改卻沒 stage 而被擋下一次）。
+    The message printed when CHANGELOG entries are missing: the rule, the unnamed English halves, and a reminder that
+    under pre-commit only the staged CHANGELOGs are seen (#410 was refused once with the CHANGELOGs edited but
+    unstaged)."""
+    lines = [f"These English halves of bi() changed or went away since {label}. Rule 6 of CODING_STANDARDS: name "
+             "the old (and the new) English text in [Unreleased] of both CHANGELOG.md and CHANGELOG.en.md, or keep it."]
+    lines += [f"  - {english!r}" for english in missing]
+    lines.append("Under the pre-commit hook, unstaged edits are stashed before this check runs: when both CHANGELOGs "
+                 "already name the text, stage them into the same commit as the code.")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     """命令列進入點；回傳 exit code（0 通過，1 有沒寫進 CHANGELOG 的英文半，2 git 錯誤）。
     Command-line entry point; returns the exit code (0 pass, 1 an English half the CHANGELOGs do not name, 2 a git
@@ -168,10 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     if not missing:
         print(f"No English half of an existing bi() changed without a CHANGELOG entry since {label}.")
         return 0
-    print(f"These English halves of bi() changed or went away since {label}. Rule 6 of CODING_STANDARDS: name "
-          "the old (and the new) English text in [Unreleased] of both CHANGELOG.md and CHANGELOG.en.md, or keep it.")
-    for english in missing:
-        print(f"  - {english!r}")
+    print(failure_message(label, missing))
     return 1
 
 

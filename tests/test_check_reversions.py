@@ -1078,3 +1078,33 @@ def test_a_collection_error_at_a_path_outside_the_repo_is_could_not_check(repo, 
     assert "## syntax" not in out, _lines(out, "reversions.json")
     assert code == 2, out
     assert f"red ids not read as failing a test it ran: {error_id}" in out, out
+
+
+class _RecordingStdout:
+    """記下每一次 write 與 flush 的 stdout 替身。
+    A stdout stand-in recording every write and flush."""
+
+    def __init__(self):
+        self.events = []
+
+    def write(self, text):
+        self.events.append(("write", text))
+        return len(text)
+
+    def flush(self):
+        self.events.append(("flush", ""))
+
+
+def test_each_item_is_flushed_before_the_next_one_runs(repo, tmp_path, monkeypatch):
+    """每一項的結果印完就 flush：輸出導向檔案時 Python 整塊緩衝，原本要等整份跑完才看得到任何一項（#413 回顧第 2 項，
+    以 `python -u` 對照實驗證實）。
+    Each item's result is flushed as soon as it is printed: with stdout redirected to a file Python block-buffers it,
+    and no item could be read until the whole run ended (#413 retro item 2, confirmed against a `python -u` run)."""
+    out = _RecordingStdout()
+    monkeypatch.setattr(sys, "stdout", out)
+    code = tool.main(["calc.py", _reversions(tmp_path, ("subtract", "a + b", "a - b"), ("multiply", "a + b", "a * b"))],
+                     repo=str(repo))
+    assert code == 0, out.events
+    first = next(i for i, (kind, text) in enumerate(out.events) if kind == "write" and "## subtract" in text)
+    second = next(i for i, (kind, text) in enumerate(out.events) if kind == "write" and "## multiply" in text)
+    assert any(kind == "flush" for kind, _ in out.events[first:second]), out.events

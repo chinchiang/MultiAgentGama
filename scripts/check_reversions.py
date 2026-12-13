@@ -495,6 +495,11 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
             n_skipped = len(run.skipped) + len(run.unlisted_skips)
             print(f"## {name}: {len(run.red)} red" + (f", {n_skipped} skipped" if n_skipped else ""))
             _print_run(run)
+            # 輸出導向檔案時 Python 會整塊緩衝：每一項印完就 flush（連同前面基準的輸出），跑到一半也讀得到已完成的
+            # 項目（#413 回顧第 2 項）
+            # Python block-buffers stdout redirected to a file: flush after each item (the baseline's output before it
+            # included), so the items done so far can be read mid-run (#413 retro item 2)
+            sys.stdout.flush()
             if not run.red:
                 silent.append(name)
     finally:

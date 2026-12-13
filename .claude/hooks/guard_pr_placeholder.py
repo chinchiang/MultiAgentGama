@@ -6,8 +6,12 @@
 規則很粗。指令的 `\\` 續行先照 bash 直接接起來（中間不加空白），每一行再拿掉引號與反斜線；只要有一行依序出現
 `gh`、`pr` 這兩個字（連字號連著的不算一個字，例如 `chore/gh-pr-x`；heredoc 的內文、引號裡的文字也算），就要檢查：
 - 這樣的每一行都沒有 `$` 與反引號，而且同一行裡每一個後面還有 `pr` 的 `gh`，都只隔著 `-R`／`--repo <repo>` 緊接
-  `pr` 與唯讀的子指令（`view`、`list`、`checks`、`diff`、`status`）時，放行，指令的其他部分不看（後面沒有 `pr` 的
-  `gh`，例如 `gh issue create`，不影響這個判斷）；
+  `pr` 與唯讀的子指令（`view`、`list`、`checks`、`diff`、`status`），或緊接 `NON_PR_COMMANDS` 裡一個不會開、改或合併
+  PR 的頂層指令（`issue`、`run`、`repo`、`release`、`workflow`、`label`）時，放行，指令的其他部分不看（後面沒有
+  `pr` 的 `gh`，例如 `gh issue create`，本來就不影響這個判斷；接清單裡指令的 `gh` 排在唯讀的 `gh pr` 前面，例如
+  `gh issue view 1 && gh pr list`，也放行，#413 回顧第 5 項）。別名與清單外的指令字（包括 `api`，它能建立與修改 PR）
+  仍算無法檢查。清單裡的指令以前只在同一行碰巧出現 `pr` 這個字時才被擋下（例如內文含 `pr` 的 `gh issue create`），
+  現在放行；它們都碰不到 PR，`gh workflow run` 觸發的 workflow 本來就不在 hook 的範圍內；
 - 否則整條指令必須是唯一允許的寫法，不然以「無法檢查」擋下：
   - 一條指令就是 `gh [-R <repo>] pr <子指令> <參數>`，可以用 `\\` 續行，最後可以有 `# 註解`；子指令是唯讀的、或以
     選項的身分出現 `--help`／`-h` 時放行，是 `create`、`edit`、`new`、`merge` 的就檢查，其他（`comment`、別名等）以
@@ -43,9 +47,14 @@ and each line has its quotes and backslashes taken out; when any line then holds
 order (a hyphen joins words, so `chore/gh-pr-x` is not them; heredoc bodies and quoted text count too), the command
 is checked:
 - when no such line holds `$` or a backtick, and on each every `gh` that `pr` follows is followed (past only
-  `-R`/`--repo <repo>`) by `pr` and a read-only subcommand (`view`, `list`, `checks`, `diff`, `status`), it is
-  allowed, and the rest of the command is not looked at (a `gh` with no `pr` after it, such as `gh issue create`,
-  does not affect this);
+  `-R`/`--repo <repo>`) by `pr` and a read-only subcommand (`view`, `list`, `checks`, `diff`, `status`), or by a
+  top-level command in `NON_PR_COMMANDS` that cannot open, edit or merge a PR (`issue`, `run`, `repo`, `release`,
+  `workflow`, `label`), it is allowed, and the rest of the command is not looked at (a `gh` with no `pr` after it,
+  such as `gh issue create`, never affected this; a `gh` taking a listed command before a read-only `gh pr`, such as
+  `gh issue view 1 && gh pr list`, passes too, #413 retro item 5). An alias or any other command word (`api`
+  included: it can create and edit PRs) still makes the line unchecked. A listed command used to be denied only when
+  `pr` happened to appear on its line (a `gh issue create` whose body says `pr`, say) and is now allowed; none of
+  them touches a PR, and a workflow that `gh workflow run` starts was never within the hook's reach;
 - otherwise the whole command must take the one allowed form, or it is denied as unchecked:
   - a single command `gh [-R <repo>] pr <subcommand> <args>`, optionally continued with `\\` and ending in a
     `# comment`; a read-only subcommand, or `--help`/`-h` given as an option, is allowed, `create`, `edit`, `new`
@@ -96,6 +105,15 @@ PLACEHOLDER = re.compile(r"<[A-Z0-9_]+>")
 READ_ONLY = ("view", "list", "checks", "diff", "status")
 # 連字號連著的不算一個字（`chore/gh-pr-x`）／ A hyphen joins words (`chore/gh-pr-x`)
 GH, PR = r"(?<![\w-])gh(?![\w-])", r"(?<![\w-])pr(?![\w-])"
+# `gh` 後面（只隔著 `-R`／`--repo`）接的、不會開、改或合併 PR 的頂層指令：同一行的 `gh pr` 都是唯讀時略過它；`api` 能
+# 建立與修改 PR，所以不在這裡（#413 回顧第 5 項）
+# Top-level commands after `gh` (past only `-R`/`--repo`) that cannot open, edit or merge a PR: skipped on a line
+# whose `gh pr` are all read-only; `api` can create and edit PRs, so it is not here (#413 retro item 5)
+NON_PR_COMMANDS = ("issue", "run", "repo", "release", "workflow", "label")
+# `gh` 接 `NON_PR_COMMANDS` 的一個指令；group 1 是那個指令字 ／ A `gh` taking one of `NON_PR_COMMANDS`; group 1 is
+# that command word
+GH_OTHER = re.compile(GH + r"(?:\s+(?:-R|--repo)(?:=|\s+)\S+|\s+(?:-R\S+|--repo=\S+))*\s+(" + "|".join(NON_PR_COMMANDS)
+                      + r")(?![\w-])")
 # 拿掉引號與反斜線之後的一個 `gh`，只隔著 `-R`／`--repo` 接 `pr` 與子指令；group 1 是子指令
 # One `gh` with quotes and backslashes taken out, followed past only `-R`/`--repo` by `pr` and a subcommand; group 1
 # is the subcommand
@@ -198,9 +216,10 @@ def triggered_lines(command):
 
 
 def all_read_only(lines):
-    """觸發的每一行都沒有 `$` 與反引號，而且每一個後面還有 `pr` 的 `gh` 都只隔著 `-R`／`--repo` 接 `pr` 與唯讀子指令。
+    """觸發的每一行都沒有 `$` 與反引號，而且每一個後面還有 `pr` 的 `gh` 都只隔著 `-R`／`--repo` 接 `pr` 與唯讀子指令，
+    或接 `NON_PR_COMMANDS` 裡的頂層指令。
     No triggering line holds `$` or a backtick, and on each every `gh` that `pr` follows is followed past only
-    `-R`/`--repo` by `pr` and a read-only subcommand."""
+    `-R`/`--repo` by `pr` and a read-only subcommand, or by a top-level command in `NON_PR_COMMANDS`."""
     for line, plain in lines:
         if has_expansion(line):
             return False
@@ -208,8 +227,11 @@ def all_read_only(lines):
             if not re.search(PR, plain[gh.end():]):
                 continue
             match = GH_PR.match(plain, gh.start())
-            if not match or match.group(1) not in READ_ONLY:
-                return False
+            if match and match.group(1) in READ_ONLY:
+                continue
+            if not match and GH_OTHER.match(plain, gh.start()):
+                continue
+            return False
     return True
 
 
