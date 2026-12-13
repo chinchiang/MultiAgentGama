@@ -345,3 +345,27 @@ def test_a_mapper_failure_after_a_usable_answer_is_booked_as_a_failure_while_han
     reason = getattr(llm_gateway, "REASON_ANSWER_HANDLING_FAILED", None)
     assert [(r.mode, r.reason) for r in gateway.call_log] == [
         ("live", None), ("invalid", f"{reason}: RuntimeError: mapper bug")]
+
+
+def test_a_failure_while_extracting_items_from_a_usable_answer_is_booked_as_one_while_handling_it(scripted):
+    """擷取項目時（這裡是代理宣告的略過訊息）拋出例外，跟 mapper 失敗一樣發生在回答到手之後：記成「代理處理模型的回答
+    時失敗」加上原本的例外，那次呼叫留下 live 與 invalid 兩筆紀錄，mapper 沒有被呼叫（#413）。
+    An exception while extracting the items (here the agent's declared skip message) happens after the answer
+    arrived, like a mapper failure: it is booked as "agent failed while handling the model's answer" plus the
+    original exception, the call leaves a live and an invalid record, and the mapper is never called (#413)."""
+    from vibeharness.core import llm_gateway
+    from vibeharness.core.agent_call import Call, fan_out
+
+    def broken_skip_message(ctx):
+        raise RuntimeError("skip message bug")
+    mapped = []
+    call = AgentCall(schema=FINDINGS, mapper=lambda items, ctx: mapped.append(items) or [],
+                     logger=logging.getLogger("VibeHarness.AgentUnderTest"), skip_message=broken_skip_message)
+    gateway = _live(scripted({REVIEWER: MIXED}))  # MIXED 的第 2 項不可用，所以會呼叫略過訊息 ／ MIXED's item 2 is unusable
+    replies = fan_out(gateway, [Call(REVIEWER, ("審查", "review"),
+                                     lambda: ask(gateway, call, REVIEWER, system=("", ""), prompt=[""]))],
+                      fallback=NO_REPLY, logger=logging.getLogger("VibeHarness.AgentUnderTest"))
+    assert replies == [NO_REPLY] and mapped == []
+    reason = getattr(llm_gateway, "REASON_ANSWER_HANDLING_FAILED", None)
+    assert [(r.mode, r.reason) for r in gateway.call_log] == [
+        ("live", None), ("invalid", f"{reason}: RuntimeError: skip message bug")]
