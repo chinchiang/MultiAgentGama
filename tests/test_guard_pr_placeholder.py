@@ -136,6 +136,42 @@ def test_read_only_subcommands_are_allowed_in_any_command(bodies, command):
     assert _decide(bodies, command) is None
 
 
+@pytest.mark.parametrize("command", [
+    pytest.param("gh issue view 412 --json state && gh pr list --state open", id="retro413-issue-before-list"),
+    pytest.param("gh issue view 412 --json state; gh pr checks 415", id="retro413-issue-before-checks-semicolon"),
+    pytest.param("gh api repos/o/r/pulls && gh pr view 1", id="retro413-api-before-view"),
+    pytest.param("gh -R owner/repo issue list && gh pr list", id="retro413-repo-option-before-issue"),
+    pytest.param("gh run list --limit 1 && gh pr checks 9 && gh release view v1", id="retro413-run-and-release"),
+])
+def test_a_non_pr_gh_command_before_a_read_only_gh_pr_on_one_line_is_allowed(bodies, command):
+    """同一行裡排在唯讀 `gh pr` 前面的 `gh` 接的是不建立 PR 的頂層指令（`NON_PR_COMMANDS`）時放行：先前第一個 `gh`
+    後面還有 `pr`，就讓整行算成無法檢查，#415 合併後的 `gh issue view 412 … && gh pr list` 因此被擋（#413 回顧第 5 項）。
+    A `gh` before a read-only `gh pr` on one line is allowed when it takes a top-level command that creates no PR
+    (`NON_PR_COMMANDS`): the first `gh` used to have `pr` after it, which made the whole line unchecked, so
+    `gh issue view 412 … && gh pr list` was denied after #415 merged (#413 retro item 5)."""
+    assert _decide(bodies, command) is None
+
+
+@pytest.mark.parametrize("command, cause", [
+    pytest.param("gh issue list && gh pr create --body-file filled.md", "the command holds the shell operator `&&`",
+                 id="retro413-issue-before-create"),
+    pytest.param("gh co 5 && gh pr list", "the command holds the shell operator `&&`",
+                 id="retro413-alias-before-list"),
+    pytest.param("gh issuex view 1 && gh pr list", "the command holds the shell operator `&&`",
+                 id="retro413-command-word-is-a-whole-word"),
+    pytest.param('gh issue comment 1 --body "gh pr create -F draft.md" && gh pr list',
+                 "the command holds the shell operator `&&`", id="retro413-quoted-create-still-checked"),
+])
+def test_an_alias_or_a_writing_gh_pr_on_the_line_still_makes_it_unchecked(bodies, command, cause):
+    """`NON_PR_COMMANDS` 只放過清單裡的指令字：別名、只是開頭相同的字，以及同一行裡（引號裡的也算）會寫入的 `gh pr`，
+    仍讓整行走唯一允許的寫法，所以以「無法檢查」擋下（#413 回顧第 5 項）。
+    `NON_PR_COMMANDS` lets through only the listed command words: an alias, a word that only starts the same, and a
+    writing `gh pr` on the line (quoted text counts) still send the line to the one allowed form, so it is denied as
+    unchecked (#413 retro item 5)."""
+    reason = _denied(bodies, command)
+    assert "could not be checked" in reason and cause in reason, reason
+
+
 def test_an_absolute_body_file_path_is_read(bodies):
     """絕對路徑的內文檔也讀得到。
     A body file at an absolute path is read too."""

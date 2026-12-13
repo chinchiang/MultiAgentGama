@@ -116,3 +116,17 @@ def test_the_base_label_names_a_ref_and_its_commit_without_cutting_either():
     assert tool.base_label("53b1c6fd1a2b3c4d5e6f708192a3b4c5d6e7f809", sha) == sha
     assert tool.base_label("53b1c6f", sha) == sha
     assert tool.base_label("origin/master", sha) == f"origin/master ({sha})"
+
+
+def test_the_failure_message_names_each_missing_half_and_says_to_stage_the_changelogs():
+    """缺條目時的訊息列出規則與每一個沒寫出的英文半，並提醒 pre-commit 只看得到已 stage 的 CHANGELOG：#410 的程式
+    commit 曾因 CHANGELOG 已修改卻沒 stage 而被擋下，舊訊息讀起來像是 CHANGELOG 根本沒寫（#413 回顧第 4 項）。
+    The message for missing entries lists the rule and every unnamed English half, and says pre-commit sees only the
+    staged CHANGELOGs: #410's code commit was refused with the CHANGELOGs edited but unstaged, and the old message
+    read as if they named nothing (#413 retro item 4)."""
+    message = getattr(tool, "failure_message", None)
+    assert message is not None, "check_bi_english.failure_message is missing"
+    text = message("abc123", ["Skipping unusable finding from {}: {}", "agent call crashed"])
+    assert "Rule 6 of CODING_STANDARDS" in text
+    assert "  - 'Skipping unusable finding from {}: {}'" in text and "  - 'agent call crashed'" in text
+    assert "stage them into the same commit as the code" in text
