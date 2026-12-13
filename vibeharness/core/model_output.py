@@ -43,13 +43,12 @@ def _type_name(value: Any) -> str:
 
 def _scan_object_list(
     value: Any, usable: Callable[[Mapping[str, Any]], bool]
-) -> Tuple[List[Mapping[str, Any]], Tuple[int, ...], Tuple[int, ...], int]:
-    """掃描物件清單：回傳 `(可用的 items, 它們在清單裡從 1 開始的位置, 不是 dict 的位置, 不可用 dict 的個數)`。
+) -> Tuple[List[Mapping[str, Any]], Tuple[int, ...], int]:
+    """掃描物件清單：回傳 `(可用的 items, 不是 dict 的項目在清單裡從 1 開始的位置, 不可用 dict 的個數)`。
     `value` 不是清單時當作空清單。
-    Scans a list of objects: returns `(usable items, their 1-based positions in the list, positions that are not dicts,
+    Scans a list of objects: returns `(usable items, the 1-based positions in the list of entries that are not dicts,
     number of unusable dicts)`. When `value` is not a list it is treated as empty."""
     items: List[Mapping[str, Any]] = []
-    positions: List[int] = []
     malformed: List[int] = []
     skipped = 0
     for position, item in enumerate(value if isinstance(value, list) else [], start=1):
@@ -60,8 +59,7 @@ def _scan_object_list(
             skipped += 1
             continue
         items.append(item)
-        positions.append(position)
-    return items, tuple(positions), tuple(malformed), skipped
+    return items, tuple(malformed), skipped
 
 
 # 只要求鍵存在，不檢查型別 ／ Only the key's presence is required; its type is not checked
@@ -84,7 +82,7 @@ def LIST_OF_OBJECTS(usable: Callable[[Mapping[str, Any]], bool], requirement: st
         if not isinstance(value, list):
             return bi(f"欄位 '{key}' 必須是物件清單（收到 {_type_name(value)}）",
                       f"field '{key}' must be a list of objects (got {_type_name(value)})")
-        items, _, _, _ = _scan_object_list(value, usable)
+        items, _, _ = _scan_object_list(value, usable)
         if value and not items:
             return bi(f"欄位 '{key}' 沒有任何可用的項目（共 {len(value)} 項）：{zh_only(requirement)}",
                       f"field '{key}' has no usable item ({len(value)} item(s)): {en_only(requirement)}")
@@ -106,29 +104,29 @@ class OutputSchema:
 
     def extract_items(
         self, data: Mapping[str, Any]
-    ) -> Tuple[List[Mapping[str, Any]], Tuple[int, ...], Tuple[int, ...], int]:
+    ) -> Tuple[List[Mapping[str, Any]], Tuple[int, ...], int]:
         """從已通過形狀檢查的 `data` 擷取可用的 items：
-        1. `required` 裡有 `LIST_OF_OBJECTS` 欄位時，回傳那個清單掃描出的 `(items, positions, malformed_positions, skipped_count)`。
+        1. `required` 裡有 `LIST_OF_OBJECTS` 欄位時，回傳那個清單掃描出的 `(items, malformed_positions, skipped_count)`。
         2. `any_of` 裡有 `LIST_OF_OBJECTS` 欄位時（例如測試生成器的 `tests` 或單一頂層測試），先掃描那個清單；若清單沒有可用的
            item 但 `data` 本身通過同一條 `usable` 規則，就把整個 `data` 當作第 1 個 item（保留清單裡的 malformed／skipped 計數）。
-        3. 都沒有時，整個 `data` 就是唯一的 item `([data], (1,), (), 0)`。
+        3. 都沒有時，整個 `data` 就是唯一的 item `([data], (), 0)`。
         Extracts the usable items from a shape-checked `data`:
-        1. When `required` has a `LIST_OF_OBJECTS` field, returns `(items, positions, malformed_positions, skipped_count)`
+        1. When `required` has a `LIST_OF_OBJECTS` field, returns `(items, malformed_positions, skipped_count)`
            scanned from that list.
         2. When `any_of` has a `LIST_OF_OBJECTS` field (e.g. the test generator's `tests` list or a single top-level
            test), scans that list first; if the list has no usable item and `data` itself passes the same `usable`
            rule, treats `data` as item 1 (keeping the list's malformed/skipped counts).
-        3. Otherwise the whole `data` is the single item `([data], (1,), (), 0)`."""
+        3. Otherwise the whole `data` is the single item `([data], (), 0)`."""
         for name, kind in self.required.items():
             if kind.usable is not None:
                 return _scan_object_list(data.get(name), kind.usable)
         for name, kind in self.any_of.items():
             if kind.usable is not None:
-                items, positions, malformed, skipped = _scan_object_list(data.get(name), kind.usable)
+                items, malformed, skipped = _scan_object_list(data.get(name), kind.usable)
                 if not items and kind.usable(data):
-                    return [data], (1,), malformed, skipped
-                return items, positions, malformed, skipped
-        return [data], (1,), (), 0
+                    return [data], malformed, skipped
+                return items, malformed, skipped
+        return [data], (), 0
 
 
 def parse_json_object(text: str) -> Optional[Dict[str, Any]]:

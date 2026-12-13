@@ -230,7 +230,7 @@ def _dropped_items(data: Mapping[str, Any], schema: Optional[OutputSchema]) -> i
     `extract_items`, #406); 0 without a declared schema."""
     if schema is None:
         return 0
-    _, _, malformed, skipped = schema.extract_items(data)
+    _, malformed, skipped = schema.extract_items(data)
     return len(malformed) + skipped
 
 
