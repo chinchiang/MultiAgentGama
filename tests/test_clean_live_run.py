@@ -150,5 +150,5 @@ def test_a_finding_or_threat_the_mapper_fails_to_build_is_not_skipped_quietly(cl
     # 模型已經回答：那一段的原因說代理處理回答時失敗，不是產生輸出前就當掉（#413）
     # The model had answered: the entry's reason says the agent failed while handling the answer, not that it
     # crashed before producing output (#413)
-    assert "agent failed while handling the model's answer" in crashed[0], crashed[0]
+    assert "agent failed while handling the answer it received" in crashed[0], crashed[0]
     assert "agent call crashed before producing output" not in crashed[0], crashed[0]

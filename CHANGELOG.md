@@ -18,7 +18,7 @@
 
 - 審查者或威脅模型的 mapper 建不出來的發現或威脅，不再只記一行警告（「略過 <審查者> 無法使用的發現」／`Skipping unusable finding from <reviewer>`、「略過無法使用的威脅項目 #<n>」／`Skipping unusable threat entry #<n>`）就略過，那樣它既沒被測試也沒被計算。每個欄位在建構前都先正規化，所以模型回答走不到這種失敗（已用每一種 JSON 值型別逐一放進每個欄位檢查）；建構失敗現在是照樣拋出的 bug，那個批次記成當掉的呼叫，也就是既有的無效輸出證據缺口，判定最多是 `INCONCLUSIVE`。那兩則警告已移除（#410）。
 
-- 模型已經回答、代理卻在處理回答時失敗（擷取項目或代理的 mapper 拋出例外）的呼叫，不再記成「代理呼叫在產生輸出前就當掉 ／ agent call crashed before producing output」。它的 invalid 呼叫紀錄現在以新原因「代理處理模型的回答時失敗 ／ agent failed while handling the model's answer」開頭，後面接原本的例外；那次呼叫照舊也保留 live 紀錄（同一次呼叫兩筆紀錄，與先前相同）。無效輸出證據缺口裡每個代理那一段帶出新原因，缺口本身的文字不變。模型回答之前就失敗的呼叫仍用原本的原因（#413）。
+- 回答已經到手、代理卻在 `ask` 裡處理它時失敗（代理宣告的略過／不是物件的訊息，或它的 mapper 拋出例外）的呼叫，不再記成「代理呼叫在產生輸出前就當掉 ／ agent call crashed before producing output」。它的 invalid 呼叫紀錄現在以新原因「代理處理拿到的回答時失敗 ／ agent failed while handling the answer it received」開頭，後面接原本的例外；那次呼叫照舊保留閘道的 live 紀錄（hybrid／mock 模式下的模擬輸出則是 simulated 紀錄），所以同一次呼叫有兩筆紀錄，與先前相同。無效輸出證據缺口裡每個代理那一段帶出新原因，缺口本身的文字不變。其他失敗仍用原本的原因：回答到手之前、閘道內部，以及 `ask` 回傳之後代理自己的程式（例如測試驗證與修復）。直接呼叫 `ask` 的函式庫呼叫端，現在拿到的這類例外是 `AnswerHandlingError`，原本的例外放在 `cause`（與 `__cause__`）；`LLMGatewayError` 不包，照舊中止嚴格 live 模式的整批（#413）。
 
 ## [0.18.0] - 2026-12-11
 

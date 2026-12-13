@@ -152,11 +152,13 @@ NO_REPLY = AgentReply(status="none")
 
 
 class AnswerHandlingError(Exception):
-    """代理處理一個可用的模型回答（擷取項目、mapper）時拋出的例外，包住原本的例外 `cause`：閘道已經記下那次呼叫的
-    live 紀錄，`fan_out` 以 REASON_ANSWER_HANDLING_FAILED 記錄它，而不是「產生輸出前就當掉」（#413）。
-    An exception raised while the agent handled a usable model answer (item extraction, the mapper), wrapping the
-    original exception `cause`: the gateway has already booked that call's live record, so `fan_out` books it with
-    REASON_ANSWER_HANDLING_FAILED instead of "crashed before producing output" (#413)."""
+    """`ask` 處理一個可用的回答（live 回答或模擬輸出；代理宣告的略過訊息、mapper）時拋出的例外，包住原本的例外 `cause`：
+    閘道已經記下那次呼叫的 live 或 simulated 紀錄，`fan_out` 以 REASON_ANSWER_HANDLING_FAILED 記錄它，而不是「產生輸出前
+    就當掉」。LLMGatewayError 不包，照舊中止嚴格 live 模式的整批（#413）。
+    An exception raised while `ask` handled a usable answer (a live answer or Simulated output; the agent's declared
+    skip messages, the mapper), wrapping the original exception `cause`: the gateway has already booked that call's
+    live or simulated record, so `fan_out` books it with REASON_ANSWER_HANDLING_FAILED instead of "crashed before
+    producing output". An LLMGatewayError is not wrapped and still aborts a strict live batch (#413)."""
 
     def __init__(self, cause: Exception) -> None:
         super().__init__(str(cause))
@@ -189,9 +191,13 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
     try:
         items, dropped = _usable_items(call, answer.data, ctx)
         mapped = tuple(call.mapper(items, ctx))
+    except LLMGatewayError:
+        # 嚴格 live 模式的閘道錯誤照舊往外拋，fan_out 才會中止整批 ／ A strict live gateway error propagates as is, so
+        # fan_out still aborts the batch
+        raise
     except Exception as e:
-        # 回答已經到手（閘道記下了 live 紀錄）：標明是處理回答時失敗 ／ The answer arrived (the gateway booked a live
-        # record): mark the failure as one while handling the answer
+        # 回答已經到手（閘道記下了 live 或 simulated 紀錄）：標明是處理回答時失敗 ／ The answer arrived (the gateway
+        # booked a live or simulated record): mark the failure as one while handling the answer
         raise AnswerHandlingError(e) from e
     return AgentReply(status=answer.mode, items=mapped,
                       fields=MappingProxyType(dict(answer.data)), model_name=ctx.model_name, dropped=dropped)

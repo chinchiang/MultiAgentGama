@@ -185,10 +185,12 @@ BUDGET_EXHAUSTED_REASON = bi("max_model_calls 預算已用盡", "max_model_calls
 # (simulation in hybrid, failure in live) and reported as an evidence gap
 CACHE_MISS_REASON = bi("--cache-only 模式下回應快取未命中", "cache miss in --cache-only mode")
 REASON_CALL_CRASHED = bi("代理呼叫在產生輸出前就當掉", "agent call crashed before producing output")
-# 模型已經回答、代理處理回答（擷取項目、mapper）時才失敗：那次呼叫已經有一筆 live 紀錄，這筆 invalid 不能說它沒有輸出（#413）
-# The model answered and the agent failed while handling the answer (item extraction, the mapper): that call already
-# has a live record, so this invalid one must not say it produced no output (#413)
-REASON_ANSWER_HANDLING_FAILED = bi("代理處理模型的回答時失敗", "agent failed while handling the model's answer")
+# 閘道已經回答（live 回答或模擬輸出）、代理在 `ask` 裡處理回答（宣告的略過訊息、mapper）時才失敗：那次呼叫已經有一筆
+# live 或 simulated 紀錄，這筆 invalid 不能說它沒有輸出（#413）
+# The gateway answered (a live answer or Simulated output) and the agent failed while handling it in `ask` (its declared
+# skip messages, the mapper): that call already has a live or simulated record, so this invalid one must not say it
+# produced no output (#413)
+REASON_ANSWER_HANDLING_FAILED = bi("代理處理拿到的回答時失敗", "agent failed while handling the answer it received")
 # 附加到重新詢問的使用者提示之後，讓模型知道第一次回答哪裡有問題
 # （模型提示：維持英文；雙語原因會先經過 en_only）
 # Appended to the user prompt of a re-ask so the model knows what was wrong with its first answer
@@ -707,11 +709,11 @@ class LLMGateway:
     def record_failure(self, agent_id: str, reason: str, kind: Optional[CallKind] = None,
                        after_answer: bool = False) -> None:
         """登記一次當掉的代理呼叫（例如呼叫端執行緒池批次中的例外）。記錄為 `invalid` 呼叫，讓品質閘門把缺少的結果
-        視為證據缺口，而不是把沉默誤認為「沒有發現」。`after_answer` 表示閘道已經回答（並記下一筆 live 紀錄）、
-        代理處理回答時才失敗，原因改用 REASON_ANSWER_HANDLING_FAILED；否則是 REASON_CALL_CRASHED（#413）。
+        視為證據缺口，而不是把沉默誤認為「沒有發現」。`after_answer` 表示閘道已經回答（並記下一筆 live 或
+        simulated 紀錄）、代理處理回答時才失敗，原因改用 REASON_ANSWER_HANDLING_FAILED；否則是 REASON_CALL_CRASHED（#413）。
         Books an agent call that crashed (e.g. an exception in the caller's thread-pool batch). Recorded as an
         `invalid` call so the quality gate sees the missing result as an evidence gap instead of mistaking silence for
-        "nothing found". `after_answer` says the gateway had answered (and booked a live record) and the agent failed
+        "nothing found". `after_answer` says the gateway had answered (and booked a live or simulated record) and the agent failed
         while handling the answer, so the reason is REASON_ANSWER_HANDLING_FAILED; otherwise REASON_CALL_CRASHED
         (#413)."""
         model_alias = self.settings.alias_for(agent_id)
