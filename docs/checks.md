@@ -1,8 +1,8 @@
-# 檢查工具的細節
+# red-on-base 與 check_reversions
 
 [English](checks.en.md) ｜ 正體中文（臺灣）
 
-[`CONTRIBUTING.md`](../CONTRIBUTING.md) 的「提交前請跑」寫了 red-on-base 與敏感度檢查是做什麼的、什麼時候跑；這裡寫它們怎麼跑、結果怎麼讀。
+[`CONTRIBUTING.md`](../CONTRIBUTING.md) 的「red-on-base」與「敏感度檢查」寫了這兩項檢查是做什麼的、什麼時候跑；這裡寫它們怎麼跑、結果怎麼讀。
 
 ## red-on-base
 
@@ -15,7 +15,7 @@
 
 ## check_reversions
 
-`python scripts/check_reversions.py <檔案> <清單.json> [測試]`，先 commit 再跑。
+`python scripts/check_reversions.py <檔案> <清單.json> [測試]`
 
 - 它先在原始檔上跑一次測試（找不到或沒通過的測試，或用 node id 指定、卻沒讀到通過的測試，在改動任何東西之前就結束碼 2；測試參數夾著 pytest 選項或 `@檔案` 會被拒絕，讀不懂的輸出，例如目標的 `addopts = -qq`，也是結束碼 2）。
 - 它再逐項把清單裡的修正改回去，用固定的 pytest 參數跑，列出每一項讓哪些測試變紅、每支失敗的那一行，以及被略過的測試（結果行、摘要與統計行只讀它自己這次執行的，測試裡面跑的 pytest 不算；pytest 以 `--force-short-summary` 跑，紅燈和結果行、統計行對不上時結束碼 2）。

@@ -1,4 +1,4 @@
-# Check tool details
+# red-on-base and check_reversions
 
 English (US) ｜ [正體中文（臺灣）](checks.md)
 
@@ -15,7 +15,7 @@ English (US) ｜ [正體中文（臺灣）](checks.md)
 
 ## check_reversions
 
-`python scripts/check_reversions.py <file> <reversions.json> [tests]`, run after a commit.
+`python scripts/check_reversions.py <file> <reversions.json> [tests]`
 
 - It first runs the tests on the unmodified file (a test not found or failing, or one named by node id that is not read as passing, exits 2 before anything changes; pytest options and `@file` arguments among the tests are refused, and output it cannot read, such as under a target's `addopts = -qq`, exits 2).
 - It then reverts the listed items one at a time, runs pytest with fixed arguments, lists the tests each item turns red with each one's failure line and the tests it skips (outcome lines, the summary and the count line are read from its own run's only, so a pytest run inside a test does not count; pytest runs with `--force-short-summary`, and red tests that disagree with the outcome lines or the count line exit 2).
