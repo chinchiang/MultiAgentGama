@@ -130,3 +130,18 @@ def test_the_failure_message_names_each_missing_half_and_says_to_stage_the_chang
     assert "Rule 6 of CODING_STANDARDS" in text
     assert "  - 'Skipping unusable finding from {}: {}'" in text and "  - 'agent call crashed'" in text
     assert "stage them into the same commit as the code" in text
+
+
+def test_main_prints_the_stage_reminder_when_a_half_is_unnamed(monkeypatch, capsys):
+    """`main()` 在有英文半沒寫進 CHANGELOG 時印出 `failure_message()` 的內容，包括 stage 的提醒，並以 1 結束：只測
+    `failure_message()` 時，`main()` 改回舊的 print 也不會有測試變紅（#413 回顧第 4 項的兩軸審查）。
+    `main()` prints `failure_message()`'s text, the stage reminder included, and exits 1 when an English half is not
+    named in the CHANGELOGs: with only `failure_message()` tested, `main()` going back to the old prints turned no test
+    red (#413 retro item 4, its two-axis review)."""
+    monkeypatch.setattr(tool, "_git", lambda *args: "abc123def456\n")
+    monkeypatch.setattr(tool, "_halves_at", lambda rev: {"a removed english half nobody names"})
+    monkeypatch.setattr(tool, "_worktree", lambda: (set(), set()))
+    assert tool.main([]) == 1
+    out = capsys.readouterr().out
+    assert "  - 'a removed english half nobody names'" in out
+    assert "stage them into the same commit as the code" in out, out
