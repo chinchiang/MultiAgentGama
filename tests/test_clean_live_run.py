@@ -147,3 +147,8 @@ def test_a_finding_or_threat_the_mapper_fails_to_build_is_not_skipped_quietly(cl
     assert summary.overall_status == "INCONCLUSIVE", summary.inconclusive_reasons
     crashed = [r for r in summary.inconclusive_reasons if "crashed before answering" in r]
     assert len(crashed) == 1 and agent in crashed[0] and "ValidationError" in crashed[0], summary.inconclusive_reasons
+    # 模型已經回答：那一段的原因說代理處理回答時失敗，不是產生輸出前就當掉（#413）
+    # The model had answered: the entry's reason says the agent failed while handling the answer, not that it
+    # crashed before producing output (#413)
+    assert "agent failed while handling the answer it received" in crashed[0], crashed[0]
+    assert "agent call crashed before producing output" not in crashed[0], crashed[0]

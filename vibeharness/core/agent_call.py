@@ -151,6 +151,20 @@ class AgentReply:
 NO_REPLY = AgentReply(status="none")
 
 
+class AnswerHandlingError(Exception):
+    """`ask` 處理一個可用的回答（live 回答或模擬輸出；代理宣告的略過訊息、mapper）時拋出的例外，包住原本的例外 `cause`：
+    閘道已經記下那次呼叫的 live 或 simulated 紀錄，`fan_out` 以 REASON_ANSWER_HANDLING_FAILED 記錄它，而不是「產生輸出前
+    就當掉」。LLMGatewayError 不包，照舊中止嚴格 live 模式的整批（#413）。
+    An exception raised while `ask` handled a usable answer (a live answer or Simulated output; the agent's declared
+    skip messages, the mapper), wrapping the original exception `cause`: the gateway has already booked that call's
+    live or simulated record, so `fan_out` books it with REASON_ANSWER_HANDLING_FAILED instead of "crashed before
+    producing output". An LLMGatewayError is not wrapped and still aborts a strict live batch (#413)."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 def _system_prompt(call: AgentCall, system: Tuple[str, str]) -> str:
     head, tail = system
     return head + "".join(_POLICY[c] for c in Channel if c in call.channels) + tail
@@ -174,8 +188,18 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
         return AgentReply(status=answer.mode, model_name=answer.model or None)
     ctx = CallContext(context, simulated=answer.simulated, model_name=None if answer.simulated else answer.model)
-    items, dropped = _usable_items(call, answer.data, ctx)
-    return AgentReply(status=answer.mode, items=tuple(call.mapper(items, ctx)),
+    try:
+        items, dropped = _usable_items(call, answer.data, ctx)
+        mapped = tuple(call.mapper(items, ctx))
+    except LLMGatewayError:
+        # 嚴格 live 模式的閘道錯誤照舊往外拋，fan_out 才會中止整批 ／ A strict live gateway error propagates as is, so
+        # fan_out still aborts the batch
+        raise
+    except Exception as e:
+        # 回答已經到手（閘道記下了 live 或 simulated 紀錄）：標明是處理回答時失敗 ／ The answer arrived (the gateway
+        # booked a live or simulated record): mark the failure as one while handling the answer
+        raise AnswerHandlingError(e) from e
+    return AgentReply(status=answer.mode, items=mapped,
                       fields=MappingProxyType(dict(answer.data)), model_name=ctx.model_name, dropped=dropped)
 
 
@@ -440,11 +464,15 @@ def _book(gateway: LLMGateway, call: "Call[Any]", error: Exception, logger: logg
     # An exception message may carry request content, settings or a model answer: secrets are redacted and escape
     # sequences and control characters removed before it reaches the log and the call_log (the latter ends up in the
     # report), without relying on the CLI's SafeLogFormatter, so a library caller's own logger gets clean text too
-    detail = clean_model_text(redact_secrets(f"{type(error).__name__}: {error}"))
+    # 處理回答時的失敗記下原本的例外，並標明回答已經到手（#413）
+    # A failure while handling the answer books the original exception and says the answer had arrived (#413)
+    after_answer = isinstance(error, AnswerHandlingError)
+    cause = error.cause if isinstance(error, AnswerHandlingError) else error
+    detail = clean_model_text(redact_secrets(f"{type(cause).__name__}: {cause}"))
     logger.error(bi(f"{zh}失敗：{detail}", f"{en} failed: {detail}"))
     # 記入 call_log，讓品質閘門把缺少的結果視為證據缺口
     # Booked in call_log so the quality gate sees the missing result as an evidence gap
-    gateway.record_failure(call.agent_id, detail, kind=call.kind)
+    gateway.record_failure(call.agent_id, detail, kind=call.kind, after_answer=after_answer)
 
 
 def _run_ordered(calls: List[Callable[[], _T]], max_workers: int) -> List[Tuple[Optional[_T], Optional[Exception]]]:

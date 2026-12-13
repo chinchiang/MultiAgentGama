@@ -18,6 +18,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - A finding or threat the reviewers' or the threat model's mapper fails to build is no longer skipped with only a warning ("Skipping unusable finding from <reviewer>", "Skipping unusable threat entry #<n>"), which left it neither tested nor counted. Every field is normalized before the finding or threat is built, so no model answer reaches that failure (checked with every JSON value type in every field); a build failure is now a bug that propagates, and the batch is booked as a crashed call, the existing invalid-output evidence gap, so the verdict is at best `INCONCLUSIVE`. The two warnings are gone (#410).
 
+- A call whose answer arrived but that the agent then failed to handle in `ask` (its declared skip / non-object messages or its mapper raised) is no longer recorded as "agent call crashed before producing output". Its invalid call record now starts with a new reason, "agent failed while handling the answer it received", followed by the original exception, and the call keeps the gateway's live record (or, for Simulated output in hybrid / mock mode, its simulated record), so it leaves two records, as before. The invalid-output evidence gap's per-agent entry carries the new reason; the gap's own text is unchanged. Other failures keep the old reason: before the answer arrives, inside the gateway, and in an agent's own code after `ask` returns (such as test validation and heals). A library caller of `ask` now gets such an exception as `AnswerHandlingError`, with the original in `cause` (and `__cause__`); an `LLMGatewayError` is not wrapped and still aborts a strict live batch (#413).
+
 ## [0.18.0] - 2026-12-11
 
 ### Security
