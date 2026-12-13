@@ -3,8 +3,12 @@
 `docs/design.md` 與 `docs/design.en.md` 以四種寫法引用程式碼行號：`path.py:N`（或 `N-M`）、只寫 `:N`
 （指同一段文字裡最近一次出現的檔案）、附錄 18.2 索引裡的「`名稱` N」，以及兩張以一般數字寫行號的表格
 （§4 資料模型表指向 `models.py`，範圍必須正好是 class 的定義範圍；§10.2 證據缺口表指向 `gate.py`，範圍裡
-必須用到該列的 `GapCode`）。這支 script 解析四種寫法，`--check` 檢查每個緊跟在名稱後面的引用仍落在那個名稱的定義上；不帶參數時，依 git diff 把每個引用從文件
-引用的 commit 對應到目前的程式碼，再把文件引用的 commit 改成 HEAD。`tests/test_design_refs.py` 在 CI 跑同一套檢查。
+必須用到該列的 `GapCode`）。這支 script 解析四種寫法，`--check` 檢查每個綁定名稱的引用仍落在那個名稱的定義上
+（或範圍裡用到它），沒有綁定名稱的引用只檢查行號範圍，通過時兩種各有幾個都會說出來。引用綁定的名稱：緊跟在
+反引號名稱後面、中間只隔著 `_ANCHOR_GAPS` 的分隔符；否則，引用在括號裡時，是同一對括號裡排在它前面的最後一個
+反引號名稱，括號裡沒有時是緊接在左括號前的名稱（#417）。反引號裡的 `NAME = 值` 算作名稱 NAME。不帶參數時，依
+git diff 把每個引用從文件引用的 commit 對應到目前的程式碼，再把文件引用的 commit 改成 HEAD。
+`tests/test_design_refs.py` 在 CI 跑同一套檢查。
 
 用法：
     python scripts/recite_design_refs.py               # 重新對應到目前的程式碼，引用 HEAD 的 commit
@@ -17,9 +21,14 @@ Check and remap the `path:line` references in the design documents.
 (the file named last in the same text), "`name` N" in the index of appendix 18.2, and two tables that cite
 lines as plain numbers (the §4 data-model table points at `models.py`, and a row's range must be exactly the
 class's span; the §10.2 evidence-gap table points at `gate.py`, and a row's range must use its `GapCode`).
-This script parses all four; `--check` verifies that every reference right after a name still lands on that name's definition, and
-without arguments it maps every reference from the commit the documents cite to the current code via git diff,
-then makes the documents cite HEAD. `tests/test_design_refs.py` runs the same check in CI.
+This script parses all four; `--check` verifies that every reference bound to a name still lands on that name's
+definition (or uses it in its range), checks a reference bound to no name by its line range only, and says how
+many of each it checked when it passes. The name a reference binds to: a backticked name right before it, with
+only an `_ANCHOR_GAPS` separator between; otherwise, for a reference in a parenthesis, the last backticked name
+before it in that parenthesis, or, when it holds none, the name right before the opening parenthesis (#417). A
+backticked `NAME = value` counts as the name NAME. Without arguments it maps every reference from the commit the
+documents cite to the current code via git diff, then makes the documents cite HEAD. `tests/test_design_refs.py`
+runs the same check in CI.
 
 Usage:
     python scripts/recite_design_refs.py               # remap to the current code, cite HEAD's commit
@@ -36,7 +45,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -52,9 +61,13 @@ _FULL_REF_RE = re.compile(rf"^({_PATH}):(\d+)(?:-(\d+))?$")
 _BARE_REF_RE = re.compile(r"^:(\d+)(?:-(\d+))?$")
 _PATH_RE = re.compile(rf"^{_PATH}$")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\(\))?$")
+# `NAME = 值`（例如 `HEAL_ATTEMPTS = 1`）寫出一個常數與它的值：當作名稱 NAME（#417）
+# `NAME = value` (such as `HEAL_ATTEMPTS = 1`) gives a constant with its value: it counts as the name NAME (#417)
+_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*) = \S.*$")
 # 名稱與引用之間只能隔著這些分隔符號，引用才算「指向這個名稱」
 # A reference points at a name only when nothing but one of these separators stands between them
 _ANCHOR_GAPS = {"（", " (", "(", "，", ", ", "、", " "}
+_OPEN_PARENS, _CLOSE_PARENS = "(（", ")）"
 # 這些引用指向的是「填入或使用這個值的程式碼」，不在名稱的定義或用到名稱的行上；只檢查行號範圍
 # These references cite the code that fills or uses the value, not a line that defines or names it; only their
 # line range is checked
@@ -149,6 +162,7 @@ def parse_refs(text: str) -> list[Ref]:
         # Table row (appendix 18.1): the references point at the names in the first cell
         row_names = _names_in(line.split("|")[1]) if in_constants and line.startswith("|") and line.count("|") > 2 else ()
         anchor: tuple[str, int] | None = None
+        idents: list[tuple[str, int, int]] = []
         for match in _SPAN_RE.finditer(line):
             span = match.group(1)
             full = _FULL_REF_RE.match(span)
@@ -161,14 +175,61 @@ def parse_refs(text: str) -> list[Ref]:
             else:
                 if _PATH_RE.match(span):
                     current = span
-                elif _IDENT_RE.match(span):
-                    anchor = (span, match.end())
+                elif _IDENT_RE.match(span) or _ASSIGN_RE.match(span):
+                    assign = _ASSIGN_RE.match(span)
+                    name = assign.group(1) if assign else span
+                    anchor = (name, match.end())
+                    idents.append((name, match.start(), match.end()))
                 continue
             names: tuple[str, ...] = row_names
             if not names and anchor is not None and line[anchor[1]:match.start()] in _ANCHOR_GAPS:
                 names = (anchor[0],)
+            if not names:
+                names = _paren_name(line, match.start(), idents)
             refs.append(Ref(lineno, num_col, match.end() - 1, current, start, end, names))
     return refs
+
+
+def _paren_name(line: str, at: int, idents: list[tuple[str, int, int]]) -> tuple[str, ...]:
+    """括號裡的引用（從 `at` 起）綁定的名稱（#417）：同一對括號裡排在它前面、不在已關閉的內層括號裡的最後一個反引號名稱；括號裡沒有時，
+    緊接在左括號前、中間只隔著 `_ANCHOR_GAPS` 的名稱；不在括號裡或兩者都沒有時為空。`idents` 是這一行到目前為止的
+    反引號名稱 (名稱, 開頭, 結尾)。
+    The name a parenthesized reference (starting at `at`) binds to (#417): the last backticked name before it in
+    the same parenthesis, not inside an inner one already closed; when the parenthesis holds none, the name right before the opening parenthesis with only
+    an `_ANCHOR_GAPS` separator between; empty when the reference is in no parenthesis or neither exists. `idents`
+    holds the line's backticked names so far as (name, start, end)."""
+    depth, opening = 0, None
+    for i in range(at - 1, -1, -1):
+        if line[i] in _CLOSE_PARENS:
+            depth += 1
+        elif line[i] in _OPEN_PARENS:
+            if depth == 0:
+                opening = i
+                break
+            depth -= 1
+    if opening is None:
+        return ()
+    # 已經關閉的內層括號裡的名稱不算 ／ A name inside an inner parenthesis already closed does not count
+    inside = [name for name, start, _ in idents
+              if start > opening and _depth(line[opening + 1:start]) == 0]
+    if inside:
+        return (inside[-1],)
+    before = [(name, end) for name, _, end in idents if end <= opening]
+    if before and line[before[-1][1]:opening + 1] in _ANCHOR_GAPS:
+        return (before[-1][0],)
+    return ()
+
+
+def _depth(text: str) -> int:
+    """`text` 結束時還開著的括號層數（半形與全形都算）。
+    How many parentheses (half- and full-width) are still open at the end of `text`."""
+    depth = 0
+    for char in text:
+        if char in _OPEN_PARENS:
+            depth += 1
+        elif char in _CLOSE_PARENS:
+            depth = max(0, depth - 1)
+    return depth
 
 
 def _parse_plain_row(lineno: int, line: str, path: str, whole: bool) -> list[Ref]:
@@ -242,9 +303,9 @@ def problem(ref: Ref, source: str | None) -> str | None:
     lines = source.splitlines()
     if not 1 <= ref.start <= ref.end <= len(lines):
         return f"outside the file ({len(lines)} lines)"
-    if not ref.names or not ref.path.endswith(".py"):
+    defs = definitions(source) if ref.path.endswith(".py") else {}
+    if not _name_checked(ref, defs):
         return None
-    defs = definitions(source)
     if ref.whole:
         expected = _whole_span(ref.names, defs)
         if expected is None:
@@ -269,6 +330,17 @@ def problem(ref: Ref, source: str | None) -> str | None:
                 return None
     where = ", ".join(f"{_bare(n)} {_spans_text(defs[_bare(n)])}" for n in known)
     return f"does not land on {where}"
+
+
+def _name_checked(ref: Ref, defs: dict[str, list[tuple[int, int]]]) -> bool:
+    """`problem` 會拿名稱核對這個引用（`defs` 是它所在 Python 檔的定義）：有綁定名稱的 Python 檔引用，而且是表格的
+    整段範圍，或至少有一個名稱在這個檔案裡有定義、不在 `_LOOSE_ANCHORS`；其他引用只檢查行號範圍。`success_line`
+    以同一個判準計數（#417）。
+    `problem` checks this reference against a name (`defs` being its Python file's definitions): a bound reference
+    to a Python file that is a table's whole span or has at least one name this file defines and `_LOOSE_ANCHORS`
+    does not hold; any other reference is checked by line range only. `success_line` counts by the same test
+    (#417)."""
+    return bool(ref.names) and ref.path.endswith(".py") and (ref.whole or bool(_anchored_names(ref, defs)))
 
 
 def _anchored_names(ref: Ref, defs: dict[str, list[tuple[int, int]]]) -> list[str]:
@@ -320,6 +392,25 @@ def check(text: str, read: Callable[[str], str | None] = _read_worktree) -> list
             label = f"{'/'.join(ref.names)} " if ref.names else ""
             issues.append(f"{ref.line}: {label}{ref.path}:{ref.span}: {reason}")
     return issues
+
+
+def success_line(texts: Iterable[str], read: Callable[[str], str | None] = _read_worktree) -> str:
+    """`--check` 通過時的訊息：`problem` 拿名稱核對的引用數與只檢查行號範圍的引用數，判準與 `problem` 相同
+    （`_name_checked`；#417）。
+    `--check`'s message on success: how many references `problem` checked against a name and how many by line range
+    only, by `problem`'s own test (`_name_checked`; #417)."""
+    defs: dict[str, dict[str, list[tuple[int, int]]]] = {}
+    named = range_only = 0
+    for ref in (ref for text in texts for ref in parse_refs(text)):
+        if ref.path not in defs:
+            source = read(ref.path) if ref.path.endswith(".py") else None
+            defs[ref.path] = definitions(source) if source is not None else {}
+        if _name_checked(ref, defs[ref.path]):
+            named += 1
+        else:
+            range_only += 1
+    return (f"{named} references land on the code they name; "
+            f"{range_only} {'is' if range_only == 1 else 'are'} checked by line range only.")
 
 
 def cited_revision(text: str) -> set[str]:
@@ -468,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
     texts = {doc: _read_doc(doc) for doc in DOCS}
     if args.check:
         issues = [f"{doc}:{issue}" for doc, text in texts.items() for issue in check(text)]
-        print("\n".join(issues) or "All references land on the code they name.")
+        print("\n".join(issues) or success_line(texts.values()))
         return 1 if issues else 0
 
     revs = set().union(*(cited_revision(t) for t in texts.values()))

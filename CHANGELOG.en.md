@@ -20,6 +20,10 @@ All notable changes to this project are documented in this file. The format foll
 
 - A call whose answer arrived but that the agent then failed to handle in `ask` (its declared skip / non-object messages or its mapper raised) is no longer recorded as "agent call crashed before producing output". Its invalid call record now starts with a new reason, "agent failed while handling the answer it received", followed by the original exception, and the call keeps the gateway's live record (or, for Simulated output in hybrid / mock mode, its simulated record), so it leaves two records, as before. The invalid-output evidence gap's per-agent entry carries the new reason; the gap's own text is unchanged. Other failures keep the old reason: before the answer arrives, inside the gateway, and in an agent's own code after `ask` returns (such as test validation and heals). A library caller of `ask` now gets such an exception as `AnswerHandlingError`, with the original in `cause` (and `__cause__`); an `LLMGatewayError` is not wrapped and still aborts a strict live batch (#413).
 
+### Engineering
+
+- `scripts/recite_design_refs.py --check` no longer says every reference lands on the code it names when nearly a quarter of them (634 of the two design documents' 2736) were checked only for lying inside the file; 529 are now. Its success line now gives both counts, "N references land on the code they name; M are checked by line range only", counted by the same test `--check` applies. A line number in a parenthesis that has no name right before it now binds to the last backticked name before it in that parenthesis (not one inside an inner parenthesis already closed), or, when the parenthesis holds none, to the name right before the opening parenthesis, and a backticked `NAME = value` counts as the name NAME; so a reference such as `REASON_CALL_CRASHED` ("…", `:255`), which pointed at a docstring line and kept passing, is now checked against its name. The share of named references in `docs/design.md` went from 80% to 85%, and the test that guards it now requires more than 85% (#417).
+
 ## [0.18.0] - 2026-12-11
 
 ### Security

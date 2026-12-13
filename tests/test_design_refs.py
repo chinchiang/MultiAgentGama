@@ -40,11 +40,14 @@ def test_every_design_reference_lands_on_the_code_it_names(doc):
 
 
 def test_the_check_covers_most_references():
-    """大部分引用都有名稱可以核對（防止解析器改壞後變成什麼都不檢查）。
-    Most references have a name to verify against (so a broken parser cannot quietly check nothing)."""
+    """大部分引用都有名稱可以核對（防止解析器改壞後變成什麼都不檢查）；下限略低於目前的比例：#417 的括號綁定把它從
+    約 80% 提高到約 85%，新引用就不會悄悄落回只檢查範圍。
+    Most references have a name to verify against (so a broken parser cannot quietly check nothing); the floor sits
+    just under the current share: #417's parenthesis binding raised it from about 80% to about 85%, so new
+    references do not quietly fall back to a range-only check."""
     refs = refs_tool.parse_refs(_doc("docs/design.md"))
     assert len(refs) > 1000
-    assert sum(1 for r in refs if r.names) > 0.7 * len(refs)
+    assert sum(1 for r in refs if r.names) > 0.85 * len(refs)
     assert sum(1 for r in refs if r.exact) > 350
 
 
@@ -317,3 +320,83 @@ def test_recite_moves_the_table_rows_with_the_code():
     assert "| `Alpha` | 1-3 | the first |" in new_doc and "| `Alpha`／`Beta` | 1-8 | both |" in new_doc
     assert "| 1 | 10-11 | x is set |" in new_doc and "| 2 | 12-13 | x is not set |" in new_doc
     assert refs_tool.check(new_doc, _reader(NEW_FILES)) == []
+
+
+# #417：括號裡的行號綁定同一對括號內、排在它前面的反引號名稱，括號裡沒有時綁定緊接在括號前的名稱
+# #417: a line number in a parenthesis binds to the backticked name before it in that parenthesis, or, when the
+# parenthesis holds none, to the name right before it
+PAREN_DOC = """\
+`alpha` ("a quoted note", `pkg/mod.py:1`) cites the wrong line.
+`alpha` ("a quoted note", `:4-5`) cites the right one.
+The call (made from `beta`, see `:8-9`) is bound inside the parenthesis.
+`alpha` returns early; see the note (`:1`), a reference no rule binds.
+"""
+
+
+def test_a_reference_in_a_parenthesis_binds_to_the_name_before_it():
+    """`NAME` ("…", `:N`) 與括號裡排在前面的名稱都會綁定，行號錯了就列出來；#413 的
+    `REASON_CALL_CRASHED`（「…」，`:255`）指到 docstring 卻一直通過（#417）。
+    `NAME` ("…", `:N`) and a name earlier in the parenthesis both bind, so a wrong number is listed; #413's
+    `REASON_CALL_CRASHED` ("…", `:255`) pointed at a docstring and kept passing (#417)."""
+    refs = refs_tool.parse_refs(PAREN_DOC)
+    assert [(r.line, r.span, r.names) for r in refs] == [
+        (1, "1", ("alpha",)), (2, "4-5", ("alpha",)), (3, "8-9", ("beta",)), (4, "1", ())]
+    assert refs_tool.check(PAREN_DOC, _reader({"pkg/mod.py": OLD_CODE})) == [
+        "1: alpha pkg/mod.py:1: does not land on alpha 4-5"]
+
+
+def test_a_parenthesized_reference_with_no_name_to_bind_stays_range_only():
+    """括號裡沒有名稱、括號前也不是緊接著名稱的引用，仍然只檢查行號範圍：規則不比決定的寬（#417）。
+    A parenthesized reference with no name in the parenthesis and none right before it is still checked by line
+    range only: the rule is no wider than decided (#417)."""
+    refs = refs_tool.parse_refs(PAREN_DOC)
+    assert refs[3].names == () and refs[3].span == "1"
+    assert refs_tool.check(PAREN_DOC.splitlines()[3] + "\n", _reader({"pkg/mod.py": OLD_CODE})) == []
+
+
+def test_the_success_line_states_named_and_range_only_counts():
+    """`--check` 通過時分開說出對照名稱檢查與只檢查範圍的引用數，不再說全部都落在名稱上（#417）。
+    `--check`'s success line gives the named and the range-only counts apart, instead of saying all land on a name
+    (#417)."""
+    success_line = getattr(refs_tool, "success_line", None)
+    assert success_line is not None, "recite_design_refs.success_line is missing"
+    read = _reader({"pkg/mod.py": OLD_CODE})
+    assert success_line([PAREN_DOC], read) == (
+        "3 references land on the code they name; 1 is checked by line range only.")
+    assert success_line([DOC, PAREN_DOC], read) == (
+        "10 references land on the code they name; 2 are checked by line range only.")
+
+
+def test_a_backticked_name_with_its_value_binds_like_the_name():
+    """反引號裡的 `NAME = 值` 算作名稱 NAME：#417 前它不算名稱，括號規則因此會退回綁到括號前別的名稱（例如
+    `HEAL_SPEC` (`:39-51`, `HEAL_ATTEMPTS = 1`, `:38`) 的 `:38`）。
+    A backticked `NAME = value` counts as the name NAME: before #417 it was no name, so the parenthesis rule fell back
+    to another name before the parenthesis (the `:38` of `HEAL_SPEC` (`:39-51`, `HEAL_ATTEMPTS = 1`, `:38`), say)."""
+    doc = "`alpha` (`pkg/mod.py:4-5`, `LIMIT = 3`, `:1`) and `beta` (`:8-9`, `LIMIT = 3`, `:4`).\n"
+    refs = refs_tool.parse_refs(doc)
+    assert [(r.span, r.names) for r in refs] == [
+        ("4-5", ("alpha",)), ("1", ("LIMIT",)), ("8-9", ("beta",)), ("4", ("LIMIT",))]
+    assert refs_tool.check(doc, _reader({"pkg/mod.py": OLD_CODE})) == ["1: LIMIT pkg/mod.py:4: does not land on LIMIT 1"]
+
+
+def test_the_success_line_counts_a_name_the_file_does_not_define_as_range_only():
+    """綁定了名稱、可是那個檔案沒有定義它的引用，`problem` 只檢查範圍，成功訊息也算在只檢查範圍那邊：第一版把有名稱的
+    引用都算成對照名稱，master 的文件因此多算了 130 個（#417 的兩軸審查）。
+    A reference bound to a name its file does not define is checked by range only by `problem`, so the success line
+    counts it there too: the first version counted every named reference as checked against its name, 130 too many
+    on master's docs (#417, two-axis review)."""
+    success_line = getattr(refs_tool, "success_line", None)
+    assert success_line is not None, "recite_design_refs.success_line is missing"
+    doc = "`gamma` (`pkg/mod.py:1`) is not defined there; `alpha` (`:4-5`) is.\n"
+    assert success_line([doc], _reader({"pkg/mod.py": OLD_CODE})) == (
+        "1 references land on the code they name; 1 is checked by line range only.")
+
+
+def test_a_name_inside_a_closed_inner_parenthesis_does_not_bind_a_later_reference():
+    """外層括號裡、排在已關閉的內層括號之後的引用，不綁內層括號裡的名稱：(`a` (`b`) `:N`) 的 `:N` 綁 a，不是 b；
+    內層括號之前、同在外層的名稱照樣綁定（#417 的兩軸審查）。
+    A reference in the outer parenthesis after a closed inner one does not bind a name inside that inner one: the
+    `:N` of (`a` (`b`) `:N`) binds a, not b; a name in the outer parenthesis before the inner one still binds
+    (#417, two-axis review)."""
+    refs = refs_tool.parse_refs("Both (`alpha` (`beta`) `pkg/mod.py:4-5`) and `alpha` (`beta` (`:8-9`), `:4`).\n")
+    assert [(r.span, r.names) for r in refs] == [("4-5", ("alpha",)), ("8-9", ("beta",)), ("4", ("beta",))]
