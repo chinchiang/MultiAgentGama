@@ -191,11 +191,11 @@ def parse_refs(text: str) -> list[Ref]:
 
 
 def _paren_name(line: str, at: int, idents: list[tuple[str, int, int]]) -> tuple[str, ...]:
-    """括號裡的引用（從 `at` 起）綁定的名稱（#417）：同一對括號裡排在它前面的最後一個反引號名稱；括號裡沒有時，
+    """括號裡的引用（從 `at` 起）綁定的名稱（#417）：同一對括號裡排在它前面、不在已關閉的內層括號裡的最後一個反引號名稱；括號裡沒有時，
     緊接在左括號前、中間只隔著 `_ANCHOR_GAPS` 的名稱；不在括號裡或兩者都沒有時為空。`idents` 是這一行到目前為止的
     反引號名稱 (名稱, 開頭, 結尾)。
     The name a parenthesized reference (starting at `at`) binds to (#417): the last backticked name before it in
-    the same parenthesis; when the parenthesis holds none, the name right before the opening parenthesis with only
+    the same parenthesis, not inside an inner one already closed; when the parenthesis holds none, the name right before the opening parenthesis with only
     an `_ANCHOR_GAPS` separator between; empty when the reference is in no parenthesis or neither exists. `idents`
     holds the line's backticked names so far as (name, start, end)."""
     depth, opening = 0, None
@@ -209,13 +209,27 @@ def _paren_name(line: str, at: int, idents: list[tuple[str, int, int]]) -> tuple
             depth -= 1
     if opening is None:
         return ()
-    inside = [name for name, start, _ in idents if start > opening]
+    # 已經關閉的內層括號裡的名稱不算 ／ A name inside an inner parenthesis already closed does not count
+    inside = [name for name, start, _ in idents
+              if start > opening and _depth(line[opening + 1:start]) == 0]
     if inside:
         return (inside[-1],)
     before = [(name, end) for name, _, end in idents if end <= opening]
     if before and line[before[-1][1]:opening + 1] in _ANCHOR_GAPS:
         return (before[-1][0],)
     return ()
+
+
+def _depth(text: str) -> int:
+    """`text` 結束時還開著的括號層數（半形與全形都算）。
+    How many parentheses (half- and full-width) are still open at the end of `text`."""
+    depth = 0
+    for char in text:
+        if char in _OPEN_PARENS:
+            depth += 1
+        elif char in _CLOSE_PARENS:
+            depth = max(0, depth - 1)
+    return depth
 
 
 def _parse_plain_row(lineno: int, line: str, path: str, whole: bool) -> list[Ref]:
@@ -289,9 +303,9 @@ def problem(ref: Ref, source: str | None) -> str | None:
     lines = source.splitlines()
     if not 1 <= ref.start <= ref.end <= len(lines):
         return f"outside the file ({len(lines)} lines)"
-    if not ref.names or not ref.path.endswith(".py"):
+    defs = definitions(source) if ref.path.endswith(".py") else {}
+    if not _name_checked(ref, defs):
         return None
-    defs = definitions(source)
     if ref.whole:
         expected = _whole_span(ref.names, defs)
         if expected is None:
@@ -316,6 +330,17 @@ def problem(ref: Ref, source: str | None) -> str | None:
                 return None
     where = ", ".join(f"{_bare(n)} {_spans_text(defs[_bare(n)])}" for n in known)
     return f"does not land on {where}"
+
+
+def _name_checked(ref: Ref, defs: dict[str, list[tuple[int, int]]]) -> bool:
+    """`problem` 會拿名稱核對這個引用（`defs` 是它所在 Python 檔的定義）：有綁定名稱的 Python 檔引用，而且是表格的
+    整段範圍，或至少有一個名稱在這個檔案裡有定義、不在 `_LOOSE_ANCHORS`；其他引用只檢查行號範圍。`success_line`
+    以同一個判準計數（#417）。
+    `problem` checks this reference against a name (`defs` being its Python file's definitions): a bound reference
+    to a Python file that is a table's whole span or has at least one name this file defines and `_LOOSE_ANCHORS`
+    does not hold; any other reference is checked by line range only. `success_line` counts by the same test
+    (#417)."""
+    return bool(ref.names) and ref.path.endswith(".py") and (ref.whole or bool(_anchored_names(ref, defs)))
 
 
 def _anchored_names(ref: Ref, defs: dict[str, list[tuple[int, int]]]) -> list[str]:
@@ -369,15 +394,23 @@ def check(text: str, read: Callable[[str], str | None] = _read_worktree) -> list
     return issues
 
 
-def success_line(texts: Iterable[str]) -> str:
-    """`--check` 通過時的訊息：對照名稱檢查的引用數與只檢查行號範圍的引用數（#417）。
-    `--check`'s message on success: how many references were checked against a name and how many by line range only
-    (#417)."""
-    refs = [ref for text in texts for ref in parse_refs(text)]
-    named = sum(1 for ref in refs if ref.names and ref.path.endswith(".py"))
-    loose = len(refs) - named
+def success_line(texts: Iterable[str], read: Callable[[str], str | None] = _read_worktree) -> str:
+    """`--check` 通過時的訊息：`problem` 拿名稱核對的引用數與只檢查行號範圍的引用數，判準與 `problem` 相同
+    （`_name_checked`；#417）。
+    `--check`'s message on success: how many references `problem` checked against a name and how many by line range
+    only, by `problem`'s own test (`_name_checked`; #417)."""
+    defs: dict[str, dict[str, list[tuple[int, int]]]] = {}
+    named = range_only = 0
+    for ref in (ref for text in texts for ref in parse_refs(text)):
+        if ref.path not in defs:
+            source = read(ref.path) if ref.path.endswith(".py") else None
+            defs[ref.path] = definitions(source) if source is not None else {}
+        if _name_checked(ref, defs[ref.path]):
+            named += 1
+        else:
+            range_only += 1
     return (f"{named} references land on the code they name; "
-            f"{loose} {'is' if loose == 1 else 'are'} checked by line range only.")
+            f"{range_only} {'is' if range_only == 1 else 'are'} checked by line range only.")
 
 
 def cited_revision(text: str) -> set[str]:

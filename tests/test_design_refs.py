@@ -360,9 +360,10 @@ def test_the_success_line_states_named_and_range_only_counts():
     (#417)."""
     success_line = getattr(refs_tool, "success_line", None)
     assert success_line is not None, "recite_design_refs.success_line is missing"
-    assert success_line([PAREN_DOC]) == (
+    read = _reader({"pkg/mod.py": OLD_CODE})
+    assert success_line([PAREN_DOC], read) == (
         "3 references land on the code they name; 1 is checked by line range only.")
-    assert success_line([DOC, PAREN_DOC]) == (
+    assert success_line([DOC, PAREN_DOC], read) == (
         "10 references land on the code they name; 2 are checked by line range only.")
 
 
@@ -376,3 +377,26 @@ def test_a_backticked_name_with_its_value_binds_like_the_name():
     assert [(r.span, r.names) for r in refs] == [
         ("4-5", ("alpha",)), ("1", ("LIMIT",)), ("8-9", ("beta",)), ("4", ("LIMIT",))]
     assert refs_tool.check(doc, _reader({"pkg/mod.py": OLD_CODE})) == ["1: LIMIT pkg/mod.py:4: does not land on LIMIT 1"]
+
+
+def test_the_success_line_counts_a_name_the_file_does_not_define_as_range_only():
+    """綁定了名稱、可是那個檔案沒有定義它的引用，`problem` 只檢查範圍，成功訊息也算在只檢查範圍那邊：第一版把有名稱的
+    引用都算成對照名稱，master 的文件因此多算了 130 個（#417 的兩軸審查）。
+    A reference bound to a name its file does not define is checked by range only by `problem`, so the success line
+    counts it there too: the first version counted every named reference as checked against its name, 130 too many
+    on master's docs (#417, two-axis review)."""
+    success_line = getattr(refs_tool, "success_line", None)
+    assert success_line is not None, "recite_design_refs.success_line is missing"
+    doc = "`gamma` (`pkg/mod.py:1`) is not defined there; `alpha` (`:4-5`) is.\n"
+    assert success_line([doc], _reader({"pkg/mod.py": OLD_CODE})) == (
+        "1 references land on the code they name; 1 is checked by line range only.")
+
+
+def test_a_name_inside_a_closed_inner_parenthesis_does_not_bind_a_later_reference():
+    """外層括號裡、排在已關閉的內層括號之後的引用，不綁內層括號裡的名稱：(`a` (`b`) `:N`) 的 `:N` 綁 a，不是 b；
+    內層括號之前、同在外層的名稱照樣綁定（#417 的兩軸審查）。
+    A reference in the outer parenthesis after a closed inner one does not bind a name inside that inner one: the
+    `:N` of (`a` (`b`) `:N`) binds a, not b; a name in the outer parenthesis before the inner one still binds
+    (#417, two-axis review)."""
+    refs = refs_tool.parse_refs("Both (`alpha` (`beta`) `pkg/mod.py:4-5`) and `alpha` (`beta` (`:8-9`), `:4`).\n")
+    assert [(r.span, r.names) for r in refs] == [("4-5", ("alpha",)), ("8-9", ("beta",)), ("4", ("beta",))]

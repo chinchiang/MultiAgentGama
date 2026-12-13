@@ -20,6 +20,10 @@
 
 - 回答已經到手、代理卻在 `ask` 裡處理它時失敗（代理宣告的略過／不是物件的訊息，或它的 mapper 拋出例外）的呼叫，不再記成「代理呼叫在產生輸出前就當掉 ／ agent call crashed before producing output」。它的 invalid 呼叫紀錄現在以新原因「代理處理拿到的回答時失敗 ／ agent failed while handling the answer it received」開頭，後面接原本的例外；那次呼叫照舊保留閘道的 live 紀錄（hybrid／mock 模式下的模擬輸出則是 simulated 紀錄），所以同一次呼叫有兩筆紀錄，與先前相同。無效輸出證據缺口裡每個代理那一段帶出新原因，缺口本身的文字不變。其他失敗仍用原本的原因：回答到手之前、閘道內部，以及 `ask` 回傳之後代理自己的程式（例如測試驗證與修復）。直接呼叫 `ask` 的函式庫呼叫端，現在拿到的這類例外是 `AnswerHandlingError`，原本的例外放在 `cause`（與 `__cause__`）；`LLMGatewayError` 不包，照舊中止嚴格 live 模式的整批（#413）。
 
+### 工程
+
+- `scripts/recite_design_refs.py --check` 不再在將近四分之一的引用（兩份設計文件 2736 個裡的 634 個，現在是 529 個）只檢查「行號落在檔案內」時，說每個引用都落在它所指的程式碼上。通過時的訊息現在分開列出兩種計數：「N references land on the code they name; M are checked by line range only」，計數的判準與 `--check` 實際套用的相同。括號裡、前面沒有緊鄰名稱的行號，現在綁定同一對括號裡排在它前面的最後一個反引號名稱（不含已關閉的內層括號裡的名稱），括號裡沒有時綁定緊接在左括號前的名稱；反引號裡的 `NAME = 值` 算作名稱 NAME。像 `REASON_CALL_CRASHED`（「…」，`:255`）這種指到 docstring 卻一直通過的引用，現在會對照它的名稱檢查。`docs/design.md` 有綁定名稱的引用比例從 80% 提高到 85%，守護它的測試也改成要求超過 85%（#417）。
+
 ## [0.18.0] - 2026-12-11
 
 ### 資安
