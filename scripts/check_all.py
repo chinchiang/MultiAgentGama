@@ -309,11 +309,13 @@ def _ref_state(repo: str, ref: str) -> str:
 
 def _stream_on(paths: Sequence[str]) -> str:
     """stdout 或 stderr 開著的就是 `paths` 裡某個檔案時，回傳「<stdout|stderr> is <path>」，否則回傳空字串（#427）。
-    比對裝置與 inode（`os.path.samestat`）。沒有作業系統 fd 的串流（例如 pytest 的 CaptureIO）、fd 已經關閉，或那個
-    路徑還不存在時，它都不可能是那個檔案，所以略過。
+    比對裝置與 inode（`os.path.samestat`）。沒有作業系統 fd 的串流（例如 pytest 的 CaptureIO）或已經關閉的 fd 不可能是
+    那個檔案，所以略過；`os.stat` 讀不到的路徑（例如還不存在）也略過：不存在的路徑不可能是它，其他 stat 錯誤在接下來
+    開檔時就會出現。
     "<stdout|stderr> is <path>" when stdout or stderr has one of `paths` open, else an empty string (#427), compared by
-    device and inode (`os.path.samestat`). A stream with no OS file descriptor (pytest's CaptureIO, say), a closed
-    descriptor or a path that does not exist yet cannot be that file, so it is passed over."""
+    device and inode (`os.path.samestat`). A stream with no OS file descriptor (pytest's CaptureIO, say) or a closed
+    descriptor cannot be that file, so it is passed over; so is a path `os.stat` cannot read (one that does not exist
+    yet, say): a missing path cannot be that file, and any other stat error shows up when the log is opened next."""
     for name in ("stdout", "stderr"):
         try:
             opened = os.fstat(getattr(sys, name).fileno())

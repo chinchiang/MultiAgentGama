@@ -698,16 +698,13 @@ def _main_with_stream_on(path, stream, monkeypatch, log, run):
     """以開著 `path` 的檔案物件當 `sys.<stream>` 跑 `main()`，像 shell 的 `> path 2>&1`；回傳結束碼。
     Runs `main()` with a file object open on `path` as `sys.<stream>`, like the shell's `> path 2>&1`; returns the
     exit code."""
-    with open(path, "w", encoding="utf-8") as target:
-        monkeypatch.setattr(sys, stream, target)
-        try:
-            return tool.main(["--log", str(log)], repo=str(path.parent), run=run)
-        finally:
-            monkeypatch.undo()
+    with open(path, "w", encoding="utf-8") as target, monkeypatch.context() as patch:
+        patch.setattr(sys, stream, target)
+        return tool.main(["--log", str(log)], repo=str(path.parent), run=run)
 
 
 @pytest.mark.parametrize("stream, target", [("stdout", "checks.log"), ("stderr", "checks.log"),
-                                            ("stdout", "checks.full.log")])
+                                            ("stdout", "checks.full.log"), ("stderr", "checks.full.log")])
 def test_stdout_or_stderr_on_the_check_s_own_log_stops_before_any_step(tmp_path, monkeypatch, stream, target):
     """stdout 或 stderr 就是摘要 log（或 `.full.log`）時，兩個寫入者會互相覆蓋，摘要最後的 `exit=` 行可能被蓋掉
     （`> scratch/checks-<sha>.log 2>&1` 就是這樣，#427）：一步都不跑，結束碼 2，那個檔案裡只有拒絕的說明（或什麼都沒有）。
