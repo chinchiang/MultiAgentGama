@@ -62,7 +62,7 @@ flowchart TD
         CHK2["測試靜態檢查 codecheck.py<br/>斷言檢查、圍欄剝除、拒絕套件安裝"]
         BEX["黑箱測試執行<br/>test_executor.py → 同一沙盒；HTTP / in-process"]
         ATT2["結果歸因 attribution.py<br/>JUnit 解析、突破確認判定 (Breach)"]
-        HARD["強化建議分類 hardening.py<br/>排除攻擊合成模型的驗證者投 defect／hardening／unsure<br/>hardening 過半數 → 強化建議"]
+        HARD["強化建議分類 hardening.py<br/>排除攻擊合成模型的驗證者投 defect／hardening／unsure<br/>hardening 票附依據與檢查過的引文<br/>過半數（底線上要全數、以攻擊者模型為依據）→ 強化建議"]
         TM --> ATK --> CHK2 --> BEX --> ATT2 --> HARD
     end
 
@@ -122,7 +122,7 @@ flowchart TD
    - 審查者少於兩個不同的模型（依線上審查呼叫記錄的模型計算，別名沒有線上審查紀錄時採用設定的模型，兩個別名指向同一個模型只算一個；缺口訊息會把它們併在一起，例如 `claude/claude_alt`）時列為證據缺口（判定不會是 `READY_TO_SHIP`；同一模型的「共識」只是一致性，不是佐證；OWASP LLM07:2026）。驗證者從不評審自己模型回報的發現，所以單一模型家族時沒有任何驗證票，發現不經過濾，報告的共識率與已確認數都標示為 N/A（發現列為未經驗證的假設）。
    - **交叉驗證（Cross-Model Verification）**：不設單一仲裁模型。每筆發現由「沒有回報它」的其他模型各自獨立判定 confirm／reject／unsure；不論有幾個驗證者條目或別名指向同一個模型，它都只投一票，驗證者也不會以另一個別名評審自家模型的發現。其他模型也回報了同一缺陷（去重合併時記錄；合併採 complete-linkage，泛泛的發現無法把兩個不同缺陷串在一起）則算一票確認。若至少有一筆非模擬發現、每筆非模擬發現都已有其他模型獨立佐證，且無須再派發驗證批次，仲裁即成立。若已派發驗證批次，卻沒有任何驗證者投下有效的 confirm 或 reject，發現仍列為未經驗證的假設。審查模型 ≥ 2 但獨立驗證模型 < 2（驗證呼叫沿用相同計數規則），或有非模擬發現卻缺乏有效的跨模型裁決（例如全部投 unsure）時，也會列為證據缺口（`NO_CROSS_VERIFICATION`，不會得到 `READY_TO_SHIP`）。只有否決票超過「被分派評審它的驗證者加上已佐證它的模型」的半數，發現才列為爭議（不生成測試），所以一張否決配上一張 unsure 或一個失敗的驗證批次仍會保留去測試；其餘情況中確認票多於否決票即確認，其他都列為未決，保留交給測試決定。共識率依實際票數計算。 同一備援模型對每筆發現最多有一張獨立票；快取命中沿用原回答的模型身分。同一驗證者別名若在不同批次由兩個模型回答，品質閘門會計入兩者。
 3. **黑箱強制威脅建模先行（Threat-Modeling First）**：拒絕盲目暴力測試，先依據 STRIDE（S 仿冒、T 竄改、R 否認、I 資訊洩漏、D 拒絕服務、E 越權）與 OWASP API Security Top 10 建立攻擊矩陣，再針對性生成攻擊測試。威脅建模的輸入是 `--desc`（或預設描述）、階段 1 擷取的路由與符號，以及確定性規則偵測到的 `ai_components`，不依賴白箱結果。與白箱審查相同，目標符號會分批送審（以 token 預算切分），確保每個符號都進入威脅模型的視野；各批產出的威脅合併並去重編號。 任一批次命中分類底線，合併後的威脅即保留該保護。
-4. **以執行結果為準的品質閘門**：模型發現與威脅僅是假設；只有實際執行的測試或確定性規則能讓閘門失敗或封鎖。黑箱測試只有以 `AssertionError`、裸 `assert` 或 `pytest.fail` 失敗才算確認突破（JS/TS 的 `node:test` 模組為 `ERR_ASSERTION`／`AssertionError`／失敗的 `expect(`）；但被問到的驗證者（排除攻擊合成與威脅建模使用的模型，#284）過半數認為它要求的是目標沒有承諾的防禦時（但威脅的 STRIDE 分類是權限提升、資訊外洩或仿冒，或 `owasp_mapping` 含 `injection`、`sqli`、`access control`、`authorization`、`authentication`、`BOLA`、`BFLA`、`BOPLA`、`IDOR`、`SSRF`、`XSS`、`path traversal`、`deserialization`（不分大小寫）時，不送去分類，直接維持資安突破（底線，#231、#284）），它改記為強化建議，不算資安突破，判定結果仍至少是 `NEEDS_FIXES`（`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。無斷言的空測試、無效的模型輸出（非 JSON／缺欄位，或審查、驗證、威脅建模的批次或攻擊合成在閘道之外崩潰，皆記錄為 `invalid`）、審查者或威脅模型回答裡因為不可用而被丟掉的發現或威脅、未測試的威脅、以及「失敗但未分類為 exploit」的黑箱攻擊測試，都列為證據缺口。
+4. **以執行結果為準的品質閘門**：模型發現與威脅僅是假設；只有實際執行的測試或確定性規則能讓閘門失敗或封鎖。黑箱測試只有以 `AssertionError`、裸 `assert` 或 `pytest.fail` 失敗才算確認突破（JS/TS 的 `node:test` 模組為 `ERR_ASSERTION`／`AssertionError`／失敗的 `expect(`）；但被問到的驗證者（排除攻擊合成與威脅建模使用的模型，#284）可以讓它降級：過半數投 hardening，每張票寫出依據（目標沒有承諾這個防禦，或測試假設的攻擊者在目標宣告的信任邊界下不成立），並附一段經確定性檢查、逐字出現在目標程式碼或操作者以 `global.trust_boundary_docs` 指定的宣告文件（預設 `SECURITY.md`）裡的引文。威脅落在底線上時（STRIDE 分類是權限提升、資訊外洩或仿冒，或 `owasp_mapping` 含 `injection`、`sqli`、`access control`、`authorization`、`authentication`、`BOLA`、`BFLA`、`BOPLA`、`IDOR`、`SSRF`、`XSS`、`path traversal`、`deserialization`，不分大小寫；#231、#284），只有被問到的驗證者至少 2 位、全數以攻擊者模型不成立為依據投 hardening、引文都通過時才降級（`docs/adr/0003-attacker-model-check-before-a-breach.md`）。降級的失敗改記為強化建議，不算資安突破，判定結果仍至少是 `NEEDS_FIXES`（`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。無斷言的空測試、無效的模型輸出（非 JSON／缺欄位，或審查、驗證、威脅建模的批次或攻擊合成在閘道之外崩潰，皆記錄為 `invalid`）、審查者或威脅模型回答裡因為不可用而被丟掉的發現或威脅、未測試的威脅、以及「失敗但未分類為 exploit」的黑箱攻擊測試，都列為證據缺口。
 5. **確定性 AI 安全規則（不經模型）**：在任何模型看到程式碼之前，先以 AST／文字規則掃描目標，結果無法被提示注入說服：
 
    | 規則 | 偵測內容 | 嚴重度 | 對應 |
@@ -219,6 +219,7 @@ MultiAgentGama/
 │   │   ├── baseline.py              # --baseline：載入基準與 JSON 報告指紋加註（annotate_report_payload；比對在 tally.py，鍵在 identity.py）
 │   │   ├── codecheck.py             # 生成測試的靜態檢查與圍欄剝除（prepare_test_code；每個測試都要有斷言；拒絕安裝套件）
 │   │   ├── codecontext.py           # 提供給模型的原始碼與 import 指引（經不受信任程式碼通道）
+│   │   ├── declarations.py          # 讀取操作者以 global.trust_boundary_docs 指定的宣告文件（每份截到 4,000 token 送進提示；docs/adr/0003）
 │   │   ├── estimate.py              # --estimate：加總各代理的呼叫計畫，不呼叫模型即估算呼叫數、token 與花費
 │   │   ├── model_check.py           # --check-models：正式執行前對每個代理用到的模型送一次短請求，逐一回報能不能用
 │   │   ├── gate.py                  # 品質閘門：證據缺口、判定與建議（純函式）
@@ -227,6 +228,7 @@ MultiAgentGama/
 │   │   ├── js_lex.py                # JS/TS/JSX 無相依純詞法原語：清空註解與字面值（mask_js_source）、括號配對（match_delim）
 │   │   ├── jscoverage.py            # JS/TS 行涵蓋率：Node 涵蓋率旗標、lcov 解析、跨模組聯集
 │   │   ├── mutation.py              # 選用的突變測試（Python）
+│   │   ├── quotes.py                # 強化建議票的引文檢查：空白正規化後逐字比對允許的出處，至少 20 個非空白字元（docs/adr/0003）
 │   │   ├── sanitize.py              # 信任邊界：去隱形字元、遮蔽密鑰、不受信任程式碼／模型輸出通道、報告消毒
 │   │   ├── _sandbox_docker.py       # Docker 容器沙盒實作（由 sandbox.py 公開再匯出）
 │   │   ├── _sandbox_node.py         # Node（JS/TS）本機／Docker 沙盒與執行環境偵測（由 sandbox.py 公開再匯出）
@@ -256,7 +258,7 @@ MultiAgentGama/
 │   │       ├── __init__.py
 │   │       ├── threat_modeler.py    # STRIDE／OWASP API／LLM 威脅建模引擎（含 ATLAS 對應）
 │   │       ├── scenario_builder.py  # 威脅轉化可執行攻擊腳本
-│   │       └── hardening.py         # 黑箱失敗的強化建議分類：驗證者過半數投 hardening 才不算資安突破（docs/adr/0001）
+│   │       └── hardening.py         # 黑箱失敗的強化建議分類：底線以外過半數、底線上全數以攻擊者模型不成立投 hardening，引文都要通過（docs/adr/0001、0003）
 │   ├── runners/
 │   │   ├── __init__.py
 │   │   ├── attribution.py           # 結果歸因：JUnit 報告 → 每個測試的狀態、資安突破與重現 PoC（不碰沙盒，除了 log 之外沒有 I/O）
@@ -323,7 +325,7 @@ MultiAgentGama/
 │   ├── test_golden.py                  # golden diff：正規化、比對、情境決定性、--against 的清除路徑（沒有 scripts/golden/ 時略過）
 │   ├── test_guard_discard.py           # .claude/ 的 guard_discard hook：擋下會丟掉未 commit 改動的 git 指令（沒有 .claude/ 時略過）
 │   ├── test_guard_pr_placeholder.py    # .claude/ 的 guard_pr_placeholder hook：PR 標題、內文或合併訊息還有佔位符時擋下 gh pr create／edit／new／merge（沒有 .claude/ 時略過）
-│   ├── test_hardening_recommendation.py # 強化建議：在 clean_live_run 上，多數 hardening 票讓判定成為 NEEDS_FIXES，其他票維持資安突破
+│   ├── test_hardening_recommendation.py # 強化建議：在 clean_live_run 上，多數 hardening 票讓判定成為 NEEDS_FIXES，其他票維持資安突破；依據、引文、底線全數同意、宣告文件與攻擊者模型檢查的報告（#431）
 │   ├── test_harness_components.py      # 各元件於 mock 模式下的整合測試
 │   ├── test_i18n.py                    # 雙語工具、報告／console／CLI 字串、雙語的 docstring 與註解
 │   ├── test_i18n_output.py             # 提示詞維持英文、雙語的規則標題、執行器原因與 PoC
@@ -345,6 +347,7 @@ MultiAgentGama/
 │   ├── test_python_paths.py            # 經過 harness 的 global.python_paths：稽核前的檢查（在目標內、是存在的目錄）、接到執行器、runner 遮蔽檢查（#374）
 │   ├── test_quality_fixes.py           # 打包、模型輸出健壯性、執行與 SARIF 修正的回歸測試
 │   ├── test_quality_gate.py            # 透過 evaluate() 測試品質閘門：各級判定、每種證據缺口代碼、缺口順序、基準拆分、建議；另有一個 pipeline 接線測試
+│   ├── test_quote_check.py             # 引文檢查（#431）：空白正規化、20 個非空白字元、允許的出處、轉述不算
 │   ├── test_r2_cli_gateway.py          # 第二輪審查：未驗證時已確認數為 null、安裝不完整時 exit 5、保留鍵、呼叫紀錄順序、--target 預設、--init-config、設定檔探索
 │   ├── test_r2_executor_sandbox.py     # 目標載入失敗的歸因、單檔大小上限、不可 dump 的開關、JS 分批預算、同模組輔助函式的斷言、Windows 假家目錄
 │   ├── test_r2_extractor_scanner.py    # JS/TS lexer 的遞迴與時間上限、JSX 掃描預算、VH-AI-006 argv 程式解析、根路由／萬用路由比對
@@ -496,11 +499,11 @@ vibeharness --target path/to/your/project --mode mock               # 從 PyPI �
 
 `--target`（`-t`，預設 `.`，即目前目錄）可為目錄或單一檔案（原始碼或設定類的單一檔案也套用和目錄裡的檔案相同的 `--include`／`--exclude`／`--changed-since` 篩選）；`--output`（`-o`）預設 `vibe_harness_report.md`。`--desc`（`-d`）可提供系統的高階描述供威脅建模參考；`--config`（`-c`）指定其他設定檔（沒指定時依序使用目前目錄的 `./vibeharness.yaml`、`./.vibeharness.yaml`，都沒有才用套件內建的預設設定；實際使用的檔案會印在 stderr），`vibeharness --init-config [PATH]` 則把內建預設設定複製一份供編輯（預設 `./vibeharness.yaml`；已存在的檔案不會被覆寫，除非加 `--force`；符號連結、目錄或其他不是一般檔案的目標即使加 `--force` 也拒絕）；`--verbose`（`-v`）開啟除錯日誌（未加 `-v` 時 `litellm` 僅保留 WARNING 以上訊息並停用其回報橫幅，且經由 VibeHarness 的格式器輸出；加 `-v` 時與 VibeHarness 一併開啟 DEBUG／INFO 日誌）。長旗標必須寫完整：`--conf` 這類縮寫是用法錯誤（exit 5），所以繞不過 GitHub Action 對 `--config` 的偵測。黑箱測試預設以 in-process 方式直接 import 目標呼叫；只有明確指定 `--base-url`（`-u`，例如 `--base-url http://localhost:8000`；只接受含主機名的 `http://`／`https://`，其他 scheme 為用法錯誤）且該位址有服務回應時，才會改發真實 HTTP 請求。不會自動探測任何預設位址，以免攻擊腳本打到本機上無關的服務；live HTTP 模式下，攻擊程式碼若指向 `--base-url` 以外的主機，或同一主機的其他連接埠，會被靜態拒絕。範例輸出見 [`docs/sample_report.md`](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/sample_report.md)。
 
-> ⚠️ **稽核不受信任的 checkout 時，請明確指定 `--config`。** 沒指定時會自動載入目前目錄的 `vibeharness.yaml`／`.vibeharness.yaml`，而它可能來自 PR。自動發現的設定檔若是符號連結、非一般檔案（如 FIFO）或超過 1 MB（`DEFAULT_MAX_FILE_BYTES`），或設定了安全敏感的鍵，一律以 exit 5 拒絕並提示改用 `--config`：可執行檔路徑（`docker_bin`、`node_bin` 等任何 `*_bin`，啟動時就會執行）、`docker_*`／`node_*` 與 `sandbox_provider`／`sandbox_node_provider`（只允許 `local_subprocess` 或 `docker`）、`cache_dir`（預先放好的快取會被當成 live 回答），內建設定沒有的模型別名、新的 `whitebox_reviewer_*` agent 或自訂審查者的 `name`／`focus`，以及模型的 `model`／`fallback_model`／`api_base`／`base_url`／`api_key_env`／`aws_*`／`extra_params`，除非與內建設定中同一個別名的值相同，或是先前版本內建設定的同一別名值（金鑰因此不能被接到別的供應商）；與套件內建預設相同的值不算，所以 `--init-config` 的覆本（舊版寫出的也一樣）照樣可用（拒絕訊息也會建議以 `vibeharness --init-config <PATH> --force` 重新產生）。花費與資源相關的設定只能調緊或維持內建值：`execution_mode` 只能是 `hybrid` 或 `mock`，`mutation_testing` 不得設為 `true`、`mutation_min_score` 不得低於內建值，`sandbox_memory_mb` 不得設為 `0`（停用記憶體上限）或高於內建值，且 `max_model_calls`、`max_concurrent_calls`、`max_output_tokens`（含每個模型的）、`retry_invalid_output`、`max_retries`、`max_files`、`max_file_bytes`、`timeout_seconds`、`sandbox_timeout_seconds`、`per_test_timeout_seconds`、`mutation_max_mutants`、`mutation_max_copy_mb` 都不能高於內建設定。自動發現的設定檔以 `include`／`exclude` 實際排除檔案時（未經 CLI `--include`／`--exclude` 覆蓋）會列為證據缺口，不會得到 `READY_TO_SHIP`；agent 指派（在內建的別名之間）與其他設定仍可由自動發現的設定檔改變，所以不受信任的 checkout 一律帶 `--config`。即使以 `--config` 指定，相對路徑的 `*_bin`（例如 `./node`）也會印出警告：請用絕對路徑或 PATH 上的名稱。GitHub Action 一律會帶 `--config`（`extra-args` 沒指定時用套件內建的設定），所以在 Action 裡工作區的設定檔絕不會被自動載入。
+> ⚠️ **稽核不受信任的 checkout 時，請明確指定 `--config`。** 沒指定時會自動載入目前目錄的 `vibeharness.yaml`／`.vibeharness.yaml`，而它可能來自 PR。自動發現的設定檔若是符號連結、非一般檔案（如 FIFO）或超過 1 MB（`DEFAULT_MAX_FILE_BYTES`），或設定了安全敏感的鍵，一律以 exit 5 拒絕並提示改用 `--config`：可執行檔路徑（`docker_bin`、`node_bin` 等任何 `*_bin`，啟動時就會執行）、`docker_*`／`node_*` 與 `sandbox_provider`／`sandbox_node_provider`（只允許 `local_subprocess` 或 `docker`）、`cache_dir`（預先放好的快取會被當成 live 回答）、`trust_boundary_docs`（哪些文件算目標宣告的信任邊界，是操作者的決定，#431），內建設定沒有的模型別名、新的 `whitebox_reviewer_*` agent 或自訂審查者的 `name`／`focus`，以及模型的 `model`／`fallback_model`／`api_base`／`base_url`／`api_key_env`／`aws_*`／`extra_params`，除非與內建設定中同一個別名的值相同，或是先前版本內建設定的同一別名值（金鑰因此不能被接到別的供應商）；與套件內建預設相同的值不算，所以 `--init-config` 的覆本（舊版寫出的也一樣）照樣可用（拒絕訊息也會建議以 `vibeharness --init-config <PATH> --force` 重新產生）。花費與資源相關的設定只能調緊或維持內建值：`execution_mode` 只能是 `hybrid` 或 `mock`，`mutation_testing` 不得設為 `true`、`mutation_min_score` 不得低於內建值，`sandbox_memory_mb` 不得設為 `0`（停用記憶體上限）或高於內建值，且 `max_model_calls`、`max_concurrent_calls`、`max_output_tokens`（含每個模型的）、`retry_invalid_output`、`max_retries`、`max_files`、`max_file_bytes`、`timeout_seconds`、`sandbox_timeout_seconds`、`per_test_timeout_seconds`、`mutation_max_mutants`、`mutation_max_copy_mb` 都不能高於內建設定。自動發現的設定檔以 `include`／`exclude` 實際排除檔案時（未經 CLI `--include`／`--exclude` 覆蓋）會列為證據缺口，不會得到 `READY_TO_SHIP`；agent 指派（在內建的別名之間）與其他設定仍可由自動發現的設定檔改變，所以不受信任的 checkout 一律帶 `--config`。即使以 `--config` 指定，相對路徑的 `*_bin`（例如 `./node`）也會印出警告：請用絕對路徑或 PATH 上的名稱。GitHub Action 一律會帶 `--config`（`extra-args` 沒指定時用套件內建的設定），所以在 Action 裡工作區的設定檔絕不會被自動載入。
 >
 > `local_subprocess` 沙盒不是安全邊界：harness 在啟動本機沙盒前會把自己設成不可 dump，生成的測試讀不到它的 `/proc/<pid>/environ`，但從持有金鑰的 shell 啟動時，那個 shell（harness 的父行程）的 environ 仍然可讀。在這種 shell 裡請用 `exec vibeharness ...`（讓 harness 取代 shell），不受信任的目標請用 Docker 沙盒；GitHub Action 已經以 `exec` 啟動稽核。
 
-執行前可先用 `--estimate` 看規模：它只跑第 1 階段的符號擷取（不跑確定性規則，也不呼叫模型），印出每個 agent 與每個模型的預期呼叫數（審查者與威脅建模的次數是精確值，驗證、測試生成與攻擊合成依「每批發現數」等假設列為情境值，另給含重問與自癒修復的最大值；強化建議分類每位驗證者一列，依「攻擊測試失敗的比例」與「失敗中不在底線上的比例」兩個假設列為情境值）、估計的 prompt／輸出 token，以及設定了 `price_per_million_*` 的模型的估計花費；`--format json` 時寫到 `--output`，exit code 為 0（`--changed-since` 的 ref 無法解析（或是空的、以 `-` 開頭，或 `git diff`／`git ls-files` 失敗）或 `--output` 寫不進去時為 5）。規模與成本上限可從 CLI 直接覆蓋設定檔：`--max-files`（單次分析的檔案數上限，預設 50，須 ≥ 1；其餘檔案列為 skipped 並記為證據缺口）與 `--max-model-calls`（單次執行的模型呼叫數上限，預設不限制，`0` 亦表示不限制，負數為用法錯誤；litellm 的重試與 fallback 不另計次，但無法使用的回答每重問一次都算一次；用完時 hybrid 退回模擬並列為證據缺口、live 直接失敗）。檔案篩選：`--include GLOB`／`--exclude GLOB`（可重複，比對相對於 `--target` 的路徑或檔名，例如 `--exclude 'tests/*' --exclude '*.min.js'`；會覆蓋設定檔的 `include`／`exclude`），以及 `--changed-since <git ref>`（只分析相對該 ref 有變更的檔案，含未暫存與未追蹤，適合 PR 檢查：`--changed-since origin/main`）。超過 `max_file_bytes`（預設 1 MB）的檔案不分析並列為證據缺口。模型回應無法使用時會先重問一次（`retry_invalid_output`）再記為 `invalid`。`--output`／`--sarif`／`--summary-json` 的位置不可寫時在任何模型呼叫前就以 exit 5 結束；執行中途崩潰或被 Ctrl-C 中斷時，已完成的階段（模型呼叫紀錄、發現、測試結果、威脅）會寫到 `<output>.partial.json`。`--cache-dir DIR` 開啟回應快取：可用的 live 回應存在 DIR，之後相同提示直接取用、不呼叫供應商也不扣預算（適合重跑或切換報告格式）；重問後才可用的回答也會存在原始提示的 key 下，重跑時第一次嘗試就能命中。`--cache-only` 只從回應快取取用（需要 `--cache-dir` 或 `global.cache_dir`，否則 exit 5）：絕不呼叫供應商、不扣預算、不重問；快取沒有的呼叫列為證據缺口，hybrid 改用模擬（判定不會是 `READY_TO_SHIP`），live 以 exit 4 中止。`--estimate` 加上 `--cache-only` 時照樣列出呼叫數，並註明不會呼叫供應商、沒有花費。詳見 [`docs/configuration.md`](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/configuration.md)。 完整報告、SARIF、JSON 摘要與保留的部分報告路徑須指向不同檔案；路徑衝突會在稽核開始前以結束碼 5 結束，包括在不區分大小寫的卷宗上僅大小寫不同的新檔名。
+執行前可先用 `--estimate` 看規模：它只跑第 1 階段的符號擷取（不跑確定性規則，也不呼叫模型），印出每個 agent 與每個模型的預期呼叫數（審查者與威脅建模的次數是精確值，驗證、測試生成與攻擊合成依「每批發現數」等假設列為情境值，另給含重問與自癒修復的最大值；強化建議分類每位驗證者一列，依「攻擊測試失敗的比例」列為情境值；可問的驗證者少於 2 位時底線上的失敗不送去分類，再乘上「失敗中不在底線上的比例」）、估計的 prompt／輸出 token，以及設定了 `price_per_million_*` 的模型的估計花費；`--format json` 時寫到 `--output`，exit code 為 0（`--changed-since` 的 ref 無法解析（或是空的、以 `-` 開頭，或 `git diff`／`git ls-files` 失敗）或 `--output` 寫不進去時為 5）。規模與成本上限可從 CLI 直接覆蓋設定檔：`--max-files`（單次分析的檔案數上限，預設 50，須 ≥ 1；其餘檔案列為 skipped 並記為證據缺口）與 `--max-model-calls`（單次執行的模型呼叫數上限，預設不限制，`0` 亦表示不限制，負數為用法錯誤；litellm 的重試與 fallback 不另計次，但無法使用的回答每重問一次都算一次；用完時 hybrid 退回模擬並列為證據缺口、live 直接失敗）。檔案篩選：`--include GLOB`／`--exclude GLOB`（可重複，比對相對於 `--target` 的路徑或檔名，例如 `--exclude 'tests/*' --exclude '*.min.js'`；會覆蓋設定檔的 `include`／`exclude`），以及 `--changed-since <git ref>`（只分析相對該 ref 有變更的檔案，含未暫存與未追蹤，適合 PR 檢查：`--changed-since origin/main`）。超過 `max_file_bytes`（預設 1 MB）的檔案不分析並列為證據缺口。模型回應無法使用時會先重問一次（`retry_invalid_output`）再記為 `invalid`。`--output`／`--sarif`／`--summary-json` 的位置不可寫時在任何模型呼叫前就以 exit 5 結束；執行中途崩潰或被 Ctrl-C 中斷時，已完成的階段（模型呼叫紀錄、發現、測試結果、威脅）會寫到 `<output>.partial.json`。`--cache-dir DIR` 開啟回應快取：可用的 live 回應存在 DIR，之後相同提示直接取用、不呼叫供應商也不扣預算（適合重跑或切換報告格式）；重問後才可用的回答也會存在原始提示的 key 下，重跑時第一次嘗試就能命中。`--cache-only` 只從回應快取取用（需要 `--cache-dir` 或 `global.cache_dir`，否則 exit 5）：絕不呼叫供應商、不扣預算、不重問；快取沒有的呼叫列為證據缺口，hybrid 改用模擬（判定不會是 `READY_TO_SHIP`），live 以 exit 4 中止。`--estimate` 加上 `--cache-only` 時照樣列出呼叫數，並註明不會呼叫供應商、沒有花費。詳見 [`docs/configuration.md`](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/configuration.md)。 完整報告、SARIF、JSON 摘要與保留的部分報告路徑須指向不同檔案；路徑衝突會在稽核開始前以結束碼 5 結束，包括在不區分大小寫的卷宗上僅大小寫不同的新檔名。
 
 正式執行前可以用 `--check-models` 確認模型能不能用：它對每個代理用到的模型（主要模型與 `fallback_model` 各一次）送一個短請求，參數和正式執行對那個代理送的一樣（temperature、逾時、`max_tokens`、端點、憑證與過濾後的 `extra_params`；同一個別名被幾個參數不同的代理用到時，每組參數各檢查一次）。每次檢查印一行：別名、模型、用到它的代理，接著是正常（附 `finish_reason` 與 prompt／completion／reasoning token）或失敗（例外類別與它的第一行，憑證已遮蔽，並附帶依設定 `num_retries + 1` 計算的嘗試上限；空白回答；或 `finish_reason: length`）。它不跑任何階段、不讀目標檔案、不需要沙盒、不寫報告、不用回應快取，也不計入 `--max-model-calls`。全部正常 exit 0，任一失敗 exit 5；只能在 live 模式執行（`-m live`，或設定檔的 `execution_mode: live`），也不能和 `--cache-only` 或 `--estimate` 一起用，否則以 exit 5 結束、不送任何請求。
 
@@ -587,7 +590,7 @@ Exit code（依序判定）：
 
 | Code | 意義 | 條件 |
 | :--- | :--- | :--- |
-| `2` | BLOCKED_CRITICAL_RISK | 至少一個黑箱攻擊測試確認防禦被突破 |
+| `2` | BLOCKED_CRITICAL_RISK | 至少一個黑箱攻擊測試確認防禦被突破（驗證者沒有把它降為強化建議） |
 | `1` | NEEDS_FIXES | 至少一個白箱測試失敗（暴露缺陷），或確定性 AI 安全規則有 HIGH 以上的命中，或有強化建議（黑箱測試要求的防禦經跨模型驗證認為目標沒有承諾，見 `docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）；此碼專屬於此判定，harness 自身的錯誤不會使用它 |
 | `3` | INCONCLUSIVE | 無失敗，但有證據缺口：使用模擬引擎、模型輸出無效或批次崩潰、`max_model_calls` 用盡、`--cache-only` 執行時快取答不出的呼叫、沒有審查者或審查者少於兩個不同的模型、驗證者少於兩個不同的模型或非模擬發現缺乏有效跨模型裁決、找不到可分析的符號、`max_files` 略過了檔案、檔案超過 `max_file_bytes`、自動發現的設定檔以 `include`／`exclude` 排除了檔案、檔案解析失敗、確定性規則未能完整掃描某些檔案（超過單檔時間上限或出錯）、不支援語言的原始碼檔案、設定類檔案沒有完整做密鑰掃描（超過 200 個的上限、`max_file_bytes` 或時間上限）、確定性規則單檔命中超限而略過其餘命中（`static_hits_capped`）、目標中植入了對 AI 審查者的指令或隱形字元（`VH-AI-008`／`009`）、測試錯誤／未執行、沒有執行任何白箱測試、確認的發現沒有模型生成的測試、JS/TS 程式碼沒有生成任何 JS/TS 測試或測試無法執行（沒有可用的 Node）、TypeScript 測試未執行（Node 低於 22.6）、突變測試的缺口（只在 `--mutation` 時：分數低於 `mutation_min_score`、變異體被 `mutation_max_mutants` 截斷，或沒有結論）、威脅建模沒有產生任何威脅、威脅未測試、黑箱測試失敗但未分類為 exploit 等；未知的判定字串也以此碼 fail closed |
 | `0` | READY_TO_SHIP | 以上皆無；成功的 `--estimate`、`--check-models`（每次檢查都正常）、`--init-config`、`--help` 或 `--version` 也以 0 結束（沒有稽核，也沒有判定） |

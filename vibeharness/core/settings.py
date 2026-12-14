@@ -308,6 +308,9 @@ def load_config_file(path: str, *, untrusted: bool = False) -> Dict[str, Any]:
 # (pre-planted cache entries would be served as live answers). Unless the value equals the bundled default
 _DISCOVERED_SENSITIVE_GLOBAL_KEYS = frozenset({
     "sandbox_provider", "sandbox_node_provider", "cache_dir",
+    # 採信哪些宣告文件是操作者的決定，不是目標的（#431，docs/adr/0003）
+    # Which declaration documents count is the operator's decision, not the target's (#431, docs/adr/0003)
+    "trust_boundary_docs",
 })
 _DISCOVERED_SENSITIVE_GLOBAL_PREFIXES = ("docker_", "node_")
 # 套件內的預設設定沒寫、但 harness 有內建預設值的鍵 ／ keys the bundled config omits but the harness defaults
@@ -575,7 +578,7 @@ KNOWN_GLOBAL_KEYS = frozenset({
     "mutation_min_score", "mutation_testing", "mutation_timeout_seconds", "node_bin", "per_test_timeout_seconds",
     "python_paths", "retry_invalid_output", "sandbox_max_copy_mb", "sandbox_memory_mb", "sandbox_node_provider", "sandbox_provider",
     "sandbox_timeout_seconds",
-    "timeout_seconds",
+    "timeout_seconds", "trust_boundary_docs",
 })
 KNOWN_MODEL_KEYS = frozenset({
     "model", "fallback_model", "provider", "api_key_env", "api_base", "base_url", "aws_profile_name", "aws_region_name",
@@ -818,6 +821,10 @@ class MutationSettings:
     max_copy_mb: int
 
 
+# global.trust_boundary_docs 的預設（#431） ／ The default global.trust_boundary_docs (#431)
+DEFAULT_TRUST_BOUNDARY_DOCS: Tuple[str, ...] = ("SECURITY.md",)
+
+
 @dataclass(frozen=True)
 class ScopeSettings:
     max_files: int
@@ -829,6 +836,10 @@ class ScopeSettings:
     # Filter patterns from a discovered config not overridden on the CLI; recorded as an evidence gap when they exclude files
     untrusted_include: bool = False
     untrusted_exclude: bool = False
+    # global.trust_boundary_docs（#431，docs/adr/0003）：操作者指定的宣告文件，相對於目標、以 / 分隔正規化
+    # global.trust_boundary_docs (#431, docs/adr/0003): the declaration documents the operator names, relative to the
+    # target and normalized with / separators
+    trust_boundary_docs: Tuple[str, ...] = DEFAULT_TRUST_BOUNDARY_DOCS
 
     def trusted_baseline(self) -> Optional[Tuple[Tuple[str, ...], Tuple[str, ...]]]:
         """有來自自動發現設定檔且未經 CLI 覆寫的篩選樣式時，回傳受信任的 (include, exclude) 基準；否則為 None。
@@ -885,6 +896,8 @@ def load_settings(path: str, *, origin: Origin, overrides: Optional[Overrides] =
         max_file_bytes=positive_int(g.get("max_file_bytes"), "max_file_bytes") or DEFAULT_MAX_FILE_BYTES,
         include=_pattern_list(g.get("include"), "include"),
         exclude=_pattern_list(g.get("exclude"), "exclude"),
+        trust_boundary_docs=(DEFAULT_TRUST_BOUNDARY_DOCS if "trust_boundary_docs" not in g
+                             else _trust_boundary_docs(g.get("trust_boundary_docs"))),
     )
 
     # 覆寫值在檔案的值都驗證之後才套用，順序與 CLI 過去在建構之後設定的順序相同。CLI 已經檢查過自己的旗標，
@@ -1234,6 +1247,21 @@ def _mutation_settings(g: Mapping[str, Any], per_test: int) -> MutationSettings:
                             max_copy_mb=max_copy_mb)
 
 
+def normalize_relative_path(raw: str) -> str:
+    """設定與引文出處共用的相對路徑寫法（#374、#431）：去掉頭尾空白，`\\` 換成 `/`，再以 posixpath.normpath 正規化；
+    開頭的 `/` 與磁碟代號（`C:`）都保留，讓呼叫端拒絕絕對路徑。
+    The relative-path form settings and quote sources share (#374, #431): surrounding whitespace stripped, `\\` turned
+    into `/`, then normalized with posixpath.normpath; a leading `/` and a drive letter (`C:`) are kept, so the caller
+    can refuse absolute paths."""
+    return posixpath.normpath(raw.strip().replace("\\", "/"))
+
+
+def _is_absolute(path: str) -> bool:
+    """`normalize_relative_path` 的結果是絕對路徑（`/` 開頭或有磁碟代號）。
+    A `normalize_relative_path` result is absolute (it starts with `/` or has a drive letter)."""
+    return path.startswith("/") or bool(re.match(r"^[A-Za-z]:", path))
+
+
 def _python_paths(value: Any) -> Tuple[str, ...]:
     """global.python_paths（#374）：非空字串的清單，每一項都是相對路徑（`/` 與 `\\` 都接受），以 `/` 分隔正規化後不得重複。
     global.python_paths (#374): a list of non-empty strings, each a relative path (`/` and `\\` both accepted), with no two
@@ -1245,14 +1273,38 @@ def _python_paths(value: Any) -> Tuple[str, ...]:
                              f"global.python_paths must be a list of directories relative to the target, got {value!r}"))
     normalized: List[str] = []
     for raw in value:
-        slashed = raw.strip().replace("\\", "/")
-        if slashed.startswith("/") or re.match(r"^[A-Za-z]:", slashed):
+        path = normalize_relative_path(raw)
+        if _is_absolute(path):
             raise ConfigError(bi(f"global.python_paths 的項目必須是相對於目標的路徑，實際得到 {raw!r}",
                                  f"global.python_paths entries must be relative to the target, got {raw!r}"))
-        path = posixpath.normpath(slashed)
         if path in normalized:
             raise ConfigError(bi(f"global.python_paths 重複列出同一個目錄：{path!r}",
                                  f"global.python_paths lists the same directory twice: {path!r}"))
+        normalized.append(path)
+    return tuple(normalized)
+
+
+def _trust_boundary_docs(value: Any) -> Tuple[str, ...]:
+    """global.trust_boundary_docs（#431）：非空字串的清單，每一項都是目標內的相對路徑（`/` 與 `\\` 都接受），以 `/`
+    分隔正規化；正規化後跑出目標（以 `..` 開頭）的路徑與重複列出的檔案都不接受。null 表示不讀任何宣告文件。
+    global.trust_boundary_docs (#431): a list of non-empty strings, each a relative path inside the target (`/` and
+    `\\` both accepted), normalized with `/` separators; a path that leaves the target once normalized (starts with
+    `..`) is refused, and so is the same file listed twice. null reads no declaration document."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ConfigError(bi(f"global.trust_boundary_docs 必須是相對於目標的檔案清單，實際得到 {value!r}",
+                             f"global.trust_boundary_docs must be a list of files relative to the target, got {value!r}"))
+    normalized: List[str] = []
+    for raw in value:
+        path = normalize_relative_path(raw)
+        if _is_absolute(path) or path == ".." or path.startswith("../"):
+            raise ConfigError(bi(f"global.trust_boundary_docs 的項目必須是目標內的相對路徑，實際得到 {raw!r}",
+                                 f"global.trust_boundary_docs entries must be relative paths inside the target, "
+                                 f"got {raw!r}"))
+        if path in normalized:
+            raise ConfigError(bi(f"global.trust_boundary_docs 重複列出同一個檔案：{path!r}",
+                                 f"global.trust_boundary_docs lists the same file twice: {path!r}"))
         normalized.append(path)
     return tuple(normalized)
 

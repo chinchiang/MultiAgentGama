@@ -166,12 +166,11 @@ def test_cli_estimate_calls_no_model_and_exits_zero(monkeypatch, tmp_path, capsy
     assert all("kinds" not in row for row in payload["by_agent"]), payload["by_agent"][0]
 
 
-def test_the_estimate_lists_the_hardening_classification_calls_off_the_floor():
-    """--estimate（#234）：每位強化建議分類的驗證者一列情境呼叫，失敗數 = 威脅數 × failed_share × off_floor_share
-    （底線上的失敗不送去分類），依據欄寫出這兩個假設；`estimate_lines` 印出這幾列。
-    --estimate (#234): one scenario row per Hardening classification verifier, with failures = threats ×
-    failed_share × off_floor_share (failures on the floor are never classified), the basis naming both assumptions;
-    `estimate_lines` prints the rows."""
+def test_the_estimate_lists_the_hardening_classification_calls():
+    """--estimate（#234）：每位強化建議分類的驗證者一列情境呼叫；內建設定有 2 位可問的驗證者，所以失敗數算進底線上的
+    （#431），依據欄寫出這件事；`estimate_lines` 印出這幾列。
+    --estimate (#234): one scenario row per Hardening classification verifier; the bundled config has 2 verifiers to
+    ask, so the failures include those on the floor (#431), as the basis says; `estimate_lines` prints the rows."""
     from vibeharness.agents.blackbox.hardening import HardeningClassifier
 
     commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
@@ -180,19 +179,25 @@ def test_the_estimate_lists_the_hardening_classification_calls_off_the_floor():
     rows = [c for c in est.by_agent if c.kinds == {CallKind.HARDENING}]
     verifiers = HardeningClassifier(commander.gateway, commander.debater.verifiers).verifiers
     assert sorted((c.agent, c.model_alias) for c in rows) == sorted(verifiers.items()), [c.agent for c in est.by_agent]
-    assert all(c.calls_exact is None and c.calls_typical == 1 and "off the floor" in c.basis for c in rows), rows
+    assert all(c.calls_exact is None and c.calls_typical == 1 and "the floor included" in c.basis for c in rows), rows
     printed = "\n".join(estimate_lines(est))
     assert printed.count("Hardening classification") == len(rows)
 
 
-def test_the_classified_failures_leave_out_the_floor_and_follow_both_assumptions():
-    """--estimate（#234）：送去分類的失敗數是威脅數 × failed_share × off_floor_share；底線上的失敗（1 - off_floor_share）
-    不算，兩個假設改了，依據欄寫的失敗數跟著改。
-    --estimate (#234): the failures sent to classification are threats × failed_share × off_floor_share; those on the
-    floor (1 - off_floor_share) are left out, and changing either assumption changes the count the basis states."""
-    commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
+def test_the_classified_failures_include_the_floor_with_two_verifiers_and_leave_it_out_with_one(tmp_path):
+    """--estimate（#234、#431）：可問的驗證者至少 2 位時，底線上的失敗也送去分類，失敗數是威脅數 × failed_share，
+    off_floor_share 不影響它；只剩 1 位時底線上的不送，失敗數是威脅數 × failed_share × off_floor_share。
+    --estimate (#234, #431): with at least 2 verifiers to ask, failures on the floor are classified too, so the count
+    is threats × failed_share and off_floor_share does not change it; with only 1 the floor is left out, and the
+    count is threats × failed_share × off_floor_share."""
+    from config_files import load_config, write_config
 
-    def stated(**shares):
+    commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
+    cfg = load_config()
+    del cfg["agents"]["whitebox_verifier_gemini"]
+    one = VibeHarnessCommander(config_path=write_config(tmp_path, cfg), execution_mode="mock")
+
+    def stated(commander=commander, **shares):
         est = estimate_run(commander, EXAMPLES, **shares)
         threats = math.ceil(est.assumptions["threats_per_batch"] * est.threat_batches)
         bases = {c.basis for c in est.by_agent if c.kinds == {CallKind.HARDENING}}
@@ -200,6 +205,10 @@ def test_the_classified_failures_leave_out_the_floor_and_follow_both_assumptions
         return threats, bases.pop()
 
     threats, basis = stated()
-    assert f"~{threats * 0.3 * 0.5:.1f} failure(s) off the floor" in basis, f"the floor is not left out: {basis}"
-    _, everything = stated(failed_share=1.0, off_floor_share=1.0)
-    assert f"~{threats:.1f} failure(s) off the floor" in everything, everything
+    assert f"~{threats * 0.3:.1f} failure(s), the floor included" in basis, f"the floor is left out: {basis}"
+    _, same = stated(off_floor_share=0.1)
+    assert same == basis
+    _, everything = stated(failed_share=1.0)
+    assert f"~{threats:.1f} failure(s), the floor included" in everything, everything
+    _, alone = stated(one)
+    assert f"~{threats * 0.3 * 0.5:.1f} failure(s) off the floor" in alone, f"the floor is not left out: {alone}"

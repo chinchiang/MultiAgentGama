@@ -218,16 +218,25 @@ def estimate_run(
         f"~{threats} 個威脅 × 1 次呼叫，+ 修復（典型 {bb_heal_typical}，每個測試最多 {bb_heal.max_per_call}）",
         f"~{threats} threat(s) × 1 call, + heals (typical {bb_heal_typical}, max {bb_heal.max_per_call} per test)")))
 
-    # 6. 強化建議分類（#234）：攻擊測試以自己的斷言失敗的比例，再扣掉底線上的（它們不送去分類）
+    # 6. 強化建議分類（#234）：攻擊測試以自己的斷言失敗的比例；底線上的威脅不送去分類時（可問的驗證者不夠，#431）
+    # 再扣掉它們
     # 6. Hardening classification (#234): the share of attack tests failing on their own assertion, less those on the
-    # floor (they are never classified)
-    failures = threats * failed_share * off_floor_share
-    for plan in commander.hardening_classifier().plan(failures):
+    # floor when floor threats are not classified (too few verifiers to ask, #431)
+    classifier = commander.hardening_classifier()
+    if classifier.classifies_the_floor():
+        failures = threats * failed_share
+        zh_count = f"~{failures:.1f} 支失敗，含底線上的（{threats} 個威脅 × failed_share {failed_share:g}）"
+        en_count = f"~{failures:.1f} failure(s), the floor included ({threats} threat(s) × failed_share {failed_share:g})"
+    else:
+        failures = threats * failed_share * off_floor_share
+        zh_count = (f"~{failures:.1f} 支底線以外的失敗（{threats} 個威脅 × failed_share {failed_share:g} × "
+                    f"off_floor_share {off_floor_share:g}）")
+        en_count = (f"~{failures:.1f} failure(s) off the floor ({threats} threat(s) × failed_share {failed_share:g} × "
+                    f"off_floor_share {off_floor_share:g})")
+    for plan in classifier.plan(failures):
         est.by_agent.append(_row(plan.agent_id, plan.model_alias, [plan], reask, heal_rate, bi(
-            f"強化建議分類：~{failures:.1f} 支底線以外的失敗（{threats} 個威脅 × failed_share {failed_share:g} × "
-            f"off_floor_share {off_floor_share:g}）/ 每次呼叫 {plan.per_call} 支",
-            f"Hardening classification: ~{failures:.1f} failure(s) off the floor ({threats} threat(s) × failed_share "
-            f"{failed_share:g} × off_floor_share {off_floor_share:g}) / {plan.per_call} per call")))
+            f"強化建議分類：{zh_count} / 每次呼叫 {plan.per_call} 支",
+            f"Hardening classification: {en_count} / {plan.per_call} per call")))
 
     est.calls_exact = sum(c.calls_exact or 0 for c in est.by_agent)
     est.calls_typical = sum(c.calls_typical for c in est.by_agent)

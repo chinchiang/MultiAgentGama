@@ -563,3 +563,41 @@ def test_an_invalid_port_message_is_bilingual():
         with pytest.raises(ValueError) as info:
             validate_base_url(url)
         assert "連接埠" in str(info.value) and "invalid port" in str(info.value)
+
+
+# --- 宣告的信任邊界文件（#431，docs/adr/0003） ／ Declared trust boundary documents (#431, docs/adr/0003) -----------
+
+def test_trust_boundary_docs_default_to_security_md(tmp_path):
+    """#431：沒寫這個鍵、或沿用內建設定檔時，宣告文件是 SECURITY.md；空清單表示不讀任何宣告文件。
+    #431: with the key omitted, or the bundled config as is, the declaration document is SECURITY.md; an empty list
+    reads none."""
+    assert load_settings(_write(tmp_path, _config()), origin="explicit").scope.trust_boundary_docs == ("SECURITY.md",)
+    omitted = _write(tmp_path, _config(global_={"trust_boundary_docs": ...}), "omitted.yaml")
+    assert load_settings(omitted, origin="explicit").scope.trust_boundary_docs == ("SECURITY.md",)
+    empty = _write(tmp_path, _config(global_={"trust_boundary_docs": []}), "empty.yaml")
+    assert load_settings(empty, origin="explicit").scope.trust_boundary_docs == ()
+
+
+def test_trust_boundary_docs_are_relative_paths_inside_the_target(tmp_path):
+    """#431：每一項都是目標內的相對路徑，以 / 分隔正規化；絕對路徑、跑出目標的路徑、重複列出的檔案、不是字串清單都是 ConfigError。
+    #431: each entry is a relative path inside the target, normalized with / separators; an absolute path, a path
+    leaving the target, a file listed twice, or anything but a list of strings is a ConfigError."""
+    ok = _write(tmp_path, _config(global_={"trust_boundary_docs": ["SECURITY.md", "docs\\spec.md", "./a/../b.md"]}))
+    assert load_settings(ok, origin="explicit").scope.trust_boundary_docs == ("SECURITY.md", "docs/spec.md", "b.md")
+    for bad in ("SECURITY.md", ["/etc/passwd"], ["C:/x.md"], ["../outside.md"], ["a/../../x.md"], [""], [3], ["a.md", "./a.md"]):
+        path = _write(tmp_path, _config(global_={"trust_boundary_docs": bad}), "bad.yaml")
+        with pytest.raises(ConfigError, match="global.trust_boundary_docs"):
+            load_settings(path, origin="explicit")
+
+
+def test_a_discovered_config_may_not_name_other_trust_boundary_docs(tmp_path):
+    """#431（docs/adr/0003）：採信哪些文件是操作者的決定，所以探索到的設定檔只能沿用內建值；設成別的就是 exit 5 的
+    ConfigError，同一個檔案以 --config 指定則接受。
+    #431 (docs/adr/0003): which documents count is the operator's decision, so a discovered config may only keep the
+    bundled value; anything else is a ConfigError (exit 5), while the same file passed with --config is accepted."""
+    path = _write(tmp_path, _config(global_={"trust_boundary_docs": ["docs/spec.md"]}), "vibeharness.yaml")
+    with pytest.raises(ConfigError, match=r"security-sensitive key\(s\): global.trust_boundary_docs"):
+        load_settings(path, origin="discovered")
+    assert load_settings(path, origin="explicit").scope.trust_boundary_docs == ("docs/spec.md",)
+    kept = _write(tmp_path, _config(global_={"trust_boundary_docs": ["SECURITY.md"]}), "kept.yaml")
+    assert load_settings(kept, origin="discovered").scope.trust_boundary_docs == ("SECURITY.md",)

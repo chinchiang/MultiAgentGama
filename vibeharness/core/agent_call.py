@@ -53,11 +53,15 @@ class Content(Enum):
     REVIEWER_FINDING = "reviewer_finding"
     THREAT_ITEM = "threat_item"
     GENERATED_TEST = "generated_test"
+    # 操作者指定的宣告文件（#431）：內容是目標寫的，所以和目標程式碼走同一個通道
+    # The declaration documents the operator names (#431): the target wrote them, so they travel with the target code
+    DECLARATION = "declaration"
 
 
 _CHANNEL_OF = {
     Content.TARGET_CODE: Channel.TARGET_CODE,
     Content.REVIEWER_FINDING: Channel.TARGET_CODE,
+    Content.DECLARATION: Channel.TARGET_CODE,
     Content.THREAT_ITEM: Channel.MODEL_OUTPUT,
     Content.GENERATED_TEST: Channel.MODEL_OUTPUT,
 }

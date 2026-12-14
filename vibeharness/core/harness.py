@@ -36,6 +36,7 @@ from vibeharness.core.settings import (
 )
 from vibeharness.core.transport import ModelTransport
 from vibeharness.core.tally import tally_evidence
+from vibeharness.core.declarations import Declarations, load_declarations
 from vibeharness.core.verdict import Verdict
 from vibeharness.core.mutation import run_mutation_testing
 from vibeharness.core.i18n import bi
@@ -157,7 +158,7 @@ class VibeHarnessCommander:
         """強化建議的分類者：白箱驗證者中排除攻擊合成模型的那些。第 5 階段用它分類，`--estimate` 用它的呼叫計畫（#234）。
         The Hardening classifier: the white-box verifiers minus the attack synthesizer's model. Phase 5 classifies with
         it and `--estimate` reads its call plan (#234)."""
-        return HardeningClassifier(self.gateway, self.debater.verifiers)
+        return HardeningClassifier(self.gateway, self.debater.verifiers, self.settings.scope.max_file_bytes)
 
     @staticmethod
     def work_dir_for(target_dir: str) -> str:
@@ -361,11 +362,16 @@ class VibeHarnessCommander:
             wb_generated, wb_tests, wb_suite, wb_results, cov_pct, js_cov_pct, wb_passed, mutation_report = (
                 self._phase3_whitebox(debate_result, symbols, work_dir, progress)
             )
+            # 操作者指定的宣告文件讀一次，威脅建模、分類與報告共用（#431，docs/adr/0003）
+            # The declaration documents the operator names are read once, for threat modeling, classification and the
+            # report (#431, docs/adr/0003)
+            declarations = load_declarations(work_dir, self.settings.scope.trust_boundary_docs,
+                                             self.settings.scope.max_file_bytes)
             threat_report = self._phase4_threat_model(
-                target_dir, system_description, routes, symbols, work_dir, ai_components, progress
+                target_dir, system_description, routes, symbols, work_dir, ai_components, declarations, progress
             )
             bb_tests, bb_suite, bb_results, bb_passed = self._phase5_blackbox(
-                threat_report, base_url, symbols, work_dir, progress
+                threat_report, base_url, symbols, work_dir, declarations, progress
             )
             return self._phase6_report(
                 target_dir=target_dir,
@@ -398,6 +404,7 @@ class VibeHarnessCommander:
                 bb_suite=bb_suite,
                 bb_results=bb_results,
                 bb_passed=bb_passed,
+                declarations=declarations,
             )
         except (Exception, KeyboardInterrupt) as exc:
             self._write_partial_report(output_report_path, target_dir, progress, exc)
@@ -578,6 +585,7 @@ class VibeHarnessCommander:
         symbols: List[Any],
         work_dir: str,
         ai_components: List[str],
+        declarations: Declarations,
         progress: Dict[str, Any],
     ) -> ThreatModelReport:
         """第 4 階段：強制黑箱威脅建模（STRIDE 與 OWASP）。
@@ -592,7 +600,8 @@ class VibeHarnessCommander:
             detected_routes=routes,
             symbols=symbols,
             root_dir=work_dir,
-            ai_components=ai_components
+            ai_components=ai_components,
+            declarations=declarations,
         )
         n_threats = len(threat_report.threats)
         self.console.print(f"[+] {bi('STRIDE 矩陣已建構', 'STRIDE Matrix Constructed')}: [bold yellow]{n_threats}[/bold yellow] {bi('個攻擊情境已識別。', 'attack scenarios identified.')}")
@@ -607,6 +616,7 @@ class VibeHarnessCommander:
         base_url: Optional[str],
         symbols: List[Any],
         work_dir: str,
+        declarations: Declarations,
         progress: Dict[str, Any],
     ) -> Tuple[List[Any], Any, List[Any], int]:
         """第 5 階段：威脅衍生的黑箱動態測試執行與強化建議分類。
@@ -628,7 +638,7 @@ class VibeHarnessCommander:
         # The failures that would be Breaches go to the verifiers; those a strict majority votes hardening become
         # Hardening recommendations (docs/adr/0001)
         bb_results = self.hardening_classifier().classify(
-            bb_suite.results, bb_tests, threat_report.threats, symbols, work_dir
+            bb_suite.results, bb_tests, threat_report.threats, symbols, work_dir, declarations
         )
         bb_passed = sum(1 for r in bb_results if r.status == TestStatus.PASSED)
         progress.update(blackbox_results=bb_results)
@@ -687,6 +697,7 @@ class VibeHarnessCommander:
         bb_suite: Any,
         bb_results: List[Any],
         bb_passed: int,
+        declarations: Declarations,
     ) -> VibeHarnessSummary:
         """第 6 階段：品質閘門綜合判定、摘要組裝與報告／SARIF 輸出。
         Phase 6: Quality Gate synthesis, summary assembly, and report / SARIF output."""
@@ -798,6 +809,7 @@ class VibeHarnessCommander:
             node_runtime=node_runtime.label if node_runtime else None,
             mutation_enabled=self.mutation_testing,
             mutation_source=self.mutation_source,
+            declarations=declarations.report(),
         )
         calls_snapshot = self.gateway.snapshot_call_log()
         live_usage_calls = [c for c in calls_snapshot if not c.cached]

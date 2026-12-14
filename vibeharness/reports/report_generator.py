@@ -8,6 +8,7 @@ import re
 import urllib.parse
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
+from vibeharness.core.declarations import DECLARATION_TOKENS
 from vibeharness.core.models import (
     CodeSymbol,
     KnownProblemKind,
@@ -195,6 +196,7 @@ HEADING_MUTANTS = "### 🧬 " + bi("突變測試：存活的變異體", "Mutatio
 HEADING_POCS = "### 🚨 " + bi("已確認弱點的概念驗證（PoC）", "Confirmed Vulnerability Proof of Concepts (PoCs)")
 HEADING_UNTESTED_THREATS = "### ⚪ " + bi("未測試的威脅", "Threats Not Tested")
 HEADING_HARDENING = "### 🛡️ " + bi("強化建議（不是資安突破）", "Hardening Recommendations (not Breaches)")
+HEADING_ATTACKER_CHECK = "### 🧭 " + bi("攻擊者模型檢查", "Attacker-model check")
 METRIC_TABLE_HEADER = f"| {bi('指標', 'Metric')} | {bi('數值', 'Value')} | {bi('目標', 'Target')} |"
 PROVENANCE_TABLE_HEADER = (f"| {bi('代理', 'Agent')} | {bi('模型', 'Model')} | {bi('模式', 'Mode')} | "
                            f"{bi('呼叫數', 'Calls')} | {bi('原因', 'Reason')} |")
@@ -516,6 +518,7 @@ class ReportGenerator:
                     fence = self._fence(poc_text)
                     md.append(f"{fence}{self._fence_lang(p.language)}\n{poc_text}\n{fence}")
             md.extend(self._hardening_section(blackbox_results, threat_model))
+            md.extend(self._attacker_check_section(blackbox_results, threat_model, summary))
         else:
             md.append(bi("未執行任何黑箱測試。", "No black-box tests executed."))
 
@@ -1124,6 +1127,48 @@ class ReportGenerator:
             for vote in r.hardening_votes:
                 md.append(f"  - {self._code_span(vote.model_alias)} {self._code_span(vote.verdict)}: "
                           f"{self._inline(vote.reason) or '-'}")
+        return md
+
+    def _attacker_check_section(self, blackbox_results: List[TestExecutionResult], threat_model: ThreatModelReport,
+                                summary: VibeHarnessSummary) -> List[str]:
+        """攻擊者模型檢查段落（#431，docs/adr/0003）：宣告文件讀到、略過與截斷的情形，以及每一個本來會算資安突破的失敗
+        假設的攻擊者、檢查結果與沒通過檢查的票（驗證者、聲稱的出處與原因）。模型寫的文字都經過 `_inline`／`_code_span`。
+        沒有這樣的失敗、也沒有宣告文件的紀錄時是空的。
+        The Attacker-model check section (#431, docs/adr/0003): which declaration documents were read, skipped and cut,
+        and for every failure that would be a Breach the attacker it assumed, the check's result and each vote that
+        failed the check (the verifier, the claimed source and the reason). Model-written text goes through `_inline` /
+        `_code_span`. Empty when there is no such failure and no record of the declaration documents."""
+        items = [r for r in blackbox_results if r.attacker_check]
+        declared = summary.run.declarations if summary.run else None
+        if not items and not declared:
+            return []
+        md = [f"\n{HEADING_ATTACKER_CHECK}",
+              bi("每一個本來會算資安突破的失敗：測試假設的攻擊者，與它在操作者指定的宣告文件與目標程式碼下的檢查結果。",
+                 "Every failure that would be a Breach: the attacker the test assumed, and the check's result against "
+                 "the declaration documents the operator names and the target's code.")]
+        if declared:
+            def spans(paths: List[str]) -> str:
+                return ", ".join(self._code_span(p) for p in paths) or "-"
+            md.append(f"- {bi('讀到的宣告文件', 'Declaration documents read')}: {spans(declared.read)}")
+            for skip in declared.skipped:
+                md.append(f"- {bi('略過', 'Skipped')} {self._code_span(skip.path)}: {self._inline(skip.reason)}")
+            for cut in declared.truncated:
+                md.append(f"- {bi('送進提示時截斷', 'Cut in prompts')} {self._code_span(cut.path)}: "
+                          + bi(f"約 {cut.tokens} 個 token，截掉約 {cut.tokens - DECLARATION_TOKENS} 個（上限 {DECLARATION_TOKENS}）",
+                             f"about {cut.tokens} tokens, about {cut.tokens - DECLARATION_TOKENS} cut "
+                             f"(cap {DECLARATION_TOKENS})"))
+        threats_by_id = _threats_by_id(threat_model)
+        for r in items:
+            threat = threats_by_id.get(r.source_ref or "")
+            title = f": {self._inline(threat.title)}" if threat else ""
+            md.append(f"- {self._code_span(r.test_id)} ({bi('威脅', 'threat')} {self._code_span(r.source_ref)}{title})")
+            attacker = threat.assumed_attacker if threat else ""
+            md.append(f"  - {bi('假設的攻擊者', 'Assumed attacker')}: {self._inline(attacker) or '-'}")
+            md.append(f"  - {bi('結果', 'Result')}: {self._inline(r.attacker_check)}")
+            for vote in r.hardening_votes:
+                if vote.check_failure:
+                    md.append(f"  - {self._code_span(vote.model_alias)} {bi('聲稱的出處', 'claimed source')} "
+                              f"{self._code_span(vote.source)}: {self._inline(vote.check_failure)}")
         return md
 
     def _static_section(self, findings: List[StaticFinding]) -> List[str]:

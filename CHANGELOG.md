@@ -8,7 +8,21 @@
 
 ### 新增
 
+- `global.trust_boundary_docs`（預設 `["SECURITY.md"]`）列出目標宣告信任邊界的文件，路徑相對於目標（#431，`docs/adr/0003-attacker-model-check-before-a-breach.md`）。威脅建模與強化建議分類以不可信內容讀它們，每份送進提示時最多 4,000 token。不存在、讀不了或要經過符號連結才讀得到的略過。絕對路徑、跑出目標的路徑或重複列出的檔案是 `ConfigError`（exit 5）。這是安全敏感鍵：探索到的設定檔把它設成內建值以外的值會 exit 5。
+
+- 每個建出的威脅帶著 `assumed_attacker`，也就是它假設的攻擊者；威脅建模只標註，不會因為宣告而少建威脅（#431）。
+
+- Markdown 報告新增「攻擊者模型檢查」段落，`report.json` 也帶著同樣的資料：每個本來會算資安突破的黑箱失敗都有 `attacker_check`，寫出它假設的攻擊者與檢查結果（已降級、維持資安突破，或沒有檢查與原因）；依據或引文沒通過的票寫出驗證者、聲稱的 `source` 與 `check_failure`；`summary.run.declarations` 列出讀到的、略過的（附原因）與送進提示時截斷的文件（附估計的 token 數）（#431）。
+
 - `models.<alias>.send_temperature`：設成 `false` 時，這個別名的呼叫（主模型與 `fallback_model`，正式執行與 `--check-models`）不帶 `temperature`。`claude-sonnet-5-5` 在 Anthropic API 與 Bedrock 上都拒絕它，Bedrock 上的 Haiku 5.5 也一樣（「`temperature` is deprecated for this model」），litellm 的 `drop_params` 也不會拿掉它，所以這些模型原本無法使用。內建的 `claude` 別名（`claude-sonnet-5-5`）現在設為 `send_temperature: false`；原本每次呼叫都失敗，改由 fallback `claude-haiku-4-5-20251001` 回答。`true`／`false` 以外的值是 `ConfigError`（exit 5）；`send_temperature: false` 又在 `extra_params` 設了 `temperature`（會把它加回去）也是。仍會送出 `temperature` 的請求，快取鍵不變（#429）。
+
+### 變更
+
+- `hardening` 票現在要寫出依據（`never_promised` 或 `attacker_model`），並從目標程式碼檔或 `trust_boundary_docs` 的文件引用至少 20 個非空白字元、附上那個檔案的路徑。空白正規化後引文必須逐字出現；依據或引文沒通過的票算 `unsure`（#431）。沒有這些的票以前會算數，現在不算。
+
+- 落在確定性底線上的威脅，在可問的驗證者至少 2 位時現在也送去分類，只有每一位都以 `attacker_model` 投 `hardening`、引文都通過時才降級；判定結果此時是 `NEEDS_FIXES`，不會放行。找不到對應威脅的失敗，以及可問的驗證者少於 2 位的底線威脅，仍然不送去分類（#431）。MultiAgentZeta 的真實執行中，18 個資安突破有 10 個在底線上，驗證者從沒被問到。
+
+- 可問的驗證者至少 2 位時，`--estimate` 的強化建議分類列把底線上的失敗算進去：威脅數 × `failed_share`，不再乘 `off_floor_share`（#431）。那一列的依據欄英文半，例如 `Hardening classification: ~1.2 failure(s) off the floor (8 threat(s) × failed_share 0.3 × off_floor_share 0.5) / 15 per call`，此時改為 `Hardening classification: ~2.4 failure(s), the floor included (8 threat(s) × failed_share 0.3) / 15 per call`；驗證者少於 2 位時維持原本的寫法。
 
 ### 修正
 

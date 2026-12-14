@@ -53,12 +53,15 @@ def votes_schema(count: int, vocabulary: Tuple[str, ...], requirement: str) -> O
     )})
 
 
-def map_votes(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tuple[int, VerificationVote]]:
+def map_votes(items: List[Mapping[str, Any]], ctx: CallContext,
+              extra: Optional[Callable[[Mapping[str, Any]], Mapping[str, str]]] = None) -> List[Tuple[int, VerificationVote]]:
     """把一次投票呼叫的可用票對應成 (項目的索引, 票)：context 是 (模型別名, 這次列出的項目索引)；同一個 index 只算第一張；
-    模擬輸出的票一律略過（樣板判斷不了針對目標的項目）。
+    模擬輸出的票一律略過（樣板判斷不了針對目標的項目）。有給 `extra` 時，它從一張票取出更多 VerificationVote 的欄位
+    （強化建議分類的依據、出處與引文，#431）。
     Maps one voting call's usable votes to (item index, vote): the context is (model alias, the indices of the items
     listed in this call); only the first vote on an index counts, and Simulated output's votes are always ignored (a
-    template cannot judge target-specific items)."""
+    template cannot judge target-specific items). `extra`, when given, returns more VerificationVote fields from an item
+    (the Hardening classifier's basis, source and quote, #431)."""
     if ctx.simulated:
         return []
     alias, idxs = ctx.context
@@ -71,20 +74,23 @@ def map_votes(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tuple[in
         seen.add(local)
         votes.append((idxs[local], VerificationVote(
             model_alias=alias, model_name=ctx.model_name, verdict=str(item.get("verdict", "")).strip().lower(),
-            reason=str(item.get("reason") or ""),
+            reason=str(item.get("reason") or ""), **(extra(item) if extra else {}),
         )))
     return votes
 
 
 def voting_call(count: int, vocabulary: Tuple[str, ...], requirement: Callable[[int], str],
-                channels: Tuple[Channel, ...], kind: CallKind, logger: logging.Logger) -> AgentCall:
+                channels: Tuple[Channel, ...], kind: CallKind, logger: logging.Logger,
+                extra: Optional[Callable[[Mapping[str, Any]], Mapping[str, str]]] = None) -> AgentCall:
     """一次投票呼叫的宣告：schema 的 index 範圍取決於這次列出幾項，所以每次呼叫各建一份；mapper 是 `map_votes`；模擬輸出
-    沒有票。詞彙、依列出項目數寫出的說明、通道、種類與 logger 由代理提供。
+    沒有票。詞彙、依列出項目數寫出的說明、通道、種類與 logger 由代理提供，`extra` 也是（見 `map_votes`）。
     The declaration of one voting call: the schema's index range depends on how many items this call lists, so each
     call builds its own; the mapper is `map_votes`; Simulated output holds no votes. The vocabulary, the requirement
-    for a given item count, the channels, the kind and the logger come from the agent."""
+    for a given item count, the channels, the kind and the logger come from the agent, and so does `extra` (see
+    `map_votes`)."""
     return AgentCall(
-        schema=votes_schema(count, vocabulary, requirement(count)), mapper=map_votes, channels=channels, logger=logger,
+        schema=votes_schema(count, vocabulary, requirement(count)),
+        mapper=lambda items, ctx: map_votes(items, ctx, extra), channels=channels, logger=logger,
         kind=kind,
         simulated=lambda agent_id, alias: {"verdicts": []},
     )
