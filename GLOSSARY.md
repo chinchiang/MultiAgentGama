@@ -44,11 +44,11 @@ _Avoid_: hardening breach, soft breach, low-severity breach
 **攻擊者模型 ／ Attacker model**:
 攻擊測試假設的攻擊者：他是誰、能碰到哪些輸入、原本已經掌握什麼；若目標宣告的信任邊界把這樣的攻擊者排在外面，或他要得到的東西本來就在手上，攻擊者模型就不成立。
 The attacker an attack test assumes: who they are, which inputs they can reach and what they already hold; it does not hold when the target's Declared trust boundary rules such an attacker out, or when they already hold what the attack would gain.
-_Avoid_: threat actor (the threat model's wording), attacker profile
+_Avoid_: attacker profile
 
 **宣告的信任邊界 ／ Declared trust boundary**:
-目標在自己的程式碼、docstring 或操作者指定的文件裡，寫明它信任誰、防誰；它是目標寫的內容，只能讓一個已失敗的測試降到強化建議，不能讓判定結果放行。
-What the target states, in its own code, docstrings or the documents the operator names, about whom it trusts and whom it defends against; it is the target's own text, so it can only move a failed test down to a Hardening recommendation, never let the Verdict pass.
+目標在自己的程式碼、docstring、型別註記或操作者指定的文件裡，寫明它信任誰、防誰；它是目標寫的內容，只能讓一個已失敗的測試降到強化建議，不能讓判定結果放行。它不是威脅的 `trust_boundary_crossed` 欄位：那是威脅建模的模型寫的、這個攻擊跨越哪條邊界。
+What the target states, in its own code, docstrings, type hints or the documents the operator names, about whom it trusts and whom it defends against; it is the target's own text, so it can only move a failed test down to a Hardening recommendation, never let the Verdict pass. It is not a threat's `trust_boundary_crossed` field, which the threat-modeling model writes to say which boundary the attack crosses.
 _Avoid_: security policy, scope (alone)
 
 **未分類失敗 ／ Unclassified failure**:
