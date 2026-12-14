@@ -264,3 +264,31 @@ def test_library_callers_cannot_use_a_cache_dir_inside_the_target(tmp_path):
     commander.gateway.set_cache_dir(str(target / "cache"))
     with pytest.raises(ConfigError, match="is inside the target"):
         commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
+
+
+# master（`ec215c4`）上這個請求的快取鍵，獨立算好寫成字面值 ／ This request's cache key on master (`ec215c4`), computed apart
+_SEND_INFO = {"model": "bedrock/global.anthropic.claude-sonnet-5-5",
+              "fallback_model": "bedrock/global.anthropic.claude-haiku-5-5",
+              "aws_profile_name": "p", "aws_region_name": "r"}
+_MASTER_KEY = "6e7ea8118fa274aad307de7479faf12660c59d1cb7072a2828d7efa45c90bad8"
+
+
+@pytest.mark.parametrize("send", ["unset", True])
+def test_a_request_that_sends_temperature_keeps_the_key_it_had_before_send_temperature(send):
+    """`send_temperature` 沒設或為 true 時，快取鍵和加入這個設定之前（master）完全相同，既有的快取照樣命中（#429）。
+    With `send_temperature` unset or true the cache key is exactly what it was before the setting existed (master),
+    so existing cache entries still hit (#429)."""
+    info = dict(_SEND_INFO) if send == "unset" else dict(_SEND_INFO, send_temperature=True)
+    assert ResponseCache.key("claude", info, 0.7, 1024, "s", "u") == _MASTER_KEY
+
+
+def test_a_request_sent_without_temperature_has_its_own_key_whatever_the_agent_temperature():
+    """`send_temperature: false` 的請求不帶 temperature，所以它的鍵和帶 temperature 的同一個請求不同（不會互相取用
+    回答），而且不隨代理的 temperature 改變：那個值根本沒送出去（#429）。
+    A request with `send_temperature: false` carries no temperature, so its key differs from the same request with
+    temperature (neither is served the other's answer) and does not change with the agent's temperature, which is
+    never sent (#429)."""
+    info = dict(_SEND_INFO, send_temperature=False)
+    without = ResponseCache.key("claude", info, 0.7, 1024, "s", "u")
+    assert without != _MASTER_KEY
+    assert ResponseCache.key("claude", info, 0.2, 1024, "s", "u") == without

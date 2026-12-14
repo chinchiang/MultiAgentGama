@@ -579,7 +579,7 @@ KNOWN_GLOBAL_KEYS = frozenset({
 })
 KNOWN_MODEL_KEYS = frozenset({
     "model", "fallback_model", "provider", "api_key_env", "api_base", "base_url", "aws_profile_name", "aws_region_name",
-    "extra_params", "max_output_tokens", "price_per_million_input", "price_per_million_output",
+    "extra_params", "max_output_tokens", "price_per_million_input", "price_per_million_output", "send_temperature",
 })
 KNOWN_AGENT_KEYS = frozenset({"model_alias", "name", "focus", "role", "temperature"})
 
@@ -1029,6 +1029,12 @@ def _validate_models_and_agents(models: Dict[str, Any], agents: Dict[str, Any], 
                                  f"models.{alias}.base_url is not read; use models.{alias}.api_base for a custom endpoint"))
         if info.get("max_output_tokens") is not None:
             number(info["max_output_tokens"], f"models.{alias}.max_output_tokens", minimum=1, integer=True)
+        # send_temperature 只能是 true／false：呼叫時用 `is False` 判斷，其他值（"no"、0、null）不能悄悄算成「送」（#429）
+        # send_temperature is true / false only: calls test it with `is False`, so any other value ("no", 0, null)
+        # must not pass silently as "send" (#429)
+        if "send_temperature" in info and not isinstance(info["send_temperature"], bool):
+            raise ConfigError(bi(f"models.{alias}.send_temperature 必須是 true 或 false，目前為 {info['send_temperature']!r}",
+                                 f"models.{alias}.send_temperature must be true or false, got {info['send_temperature']!r}"))
         # 端點與憑證欄位在呼叫時才被讀：型別錯誤（例如 list）過去要到第一次呼叫才失敗，aws_profile_name 只要是 truthy
         # 就讓 live 以為已設定
         # The endpoint and credential fields are read at call time: a wrong type (e.g. a list) used to fail only at

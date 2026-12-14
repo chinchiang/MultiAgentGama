@@ -105,6 +105,29 @@ def test_a_check_sends_the_params_the_run_sends_for_the_same_agent(scripted, tmp
     assert differing == {}, differing
 
 
+def test_a_check_sends_no_temperature_for_an_alias_set_not_to_send_it(scripted, tmp_path):
+    """`send_temperature: false` 的別名，檢查送給主模型與 fallback 的請求都不帶 temperature，和正式執行一樣；其他別名照舊
+    帶著（#429）。不然檢查會因為 `claude-sonnet-5-5` 拒絕 temperature 而失敗，正式執行卻能成功。
+    For an alias with `send_temperature: false`, the check's requests to the primary and the fallback carry no
+    temperature, as in the run; other aliases still carry it (#429). Otherwise the check would fail on
+    `claude-sonnet-5-5` rejecting temperature while the run succeeds."""
+    from vibeharness.core.llm_gateway import LLMGateway
+    from vibeharness.core.model_check import check_models
+    from vibeharness.core.settings import Overrides, load_settings
+
+    cfg = load_config()
+    cfg["models"]["claude"]["send_temperature"] = False
+    cfg["models"]["gemini"].pop("send_temperature", None)
+    settings = load_settings(write_config(tmp_path, cfg), origin="explicit", overrides=Overrides(execution_mode="live"))
+    transport = scripted({"*": "OK"})
+    check_models(LLMGateway(settings=settings, transport=transport))
+    claude = [r for r in transport.requests if r.model_alias == "claude"]
+    gemini = [r for r in transport.requests if r.model_alias == "gemini"]
+    assert {r.model for r in claude} == {cfg["models"]["claude"]["model"], cfg["models"]["claude"]["fallback_model"]}
+    assert all("temperature" not in r.params for r in claude), [r.params for r in claude]
+    assert gemini and all("temperature" in r.params for r in gemini), [r.params for r in gemini]
+
+
 class _RepliesByModel:
     """依 `model` 給出 (回答文字, finish_reason) 的 litellm 替身；沒列出的模型回答 ("OK", "stop")；`calls` 記下每次呼叫。
     A litellm stand-in giving (text, finish_reason) by `model`; a model not listed answers ("OK", "stop"); `calls`

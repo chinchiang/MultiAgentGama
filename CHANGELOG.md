@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `models.<alias>.send_temperature`：設成 `false` 時，這個別名的呼叫（主模型與 `fallback_model`，正式執行與 `--check-models`）不帶 `temperature`。`claude-sonnet-5-5` 在 Anthropic API 與 Bedrock 上都拒絕它，Bedrock 上的 Haiku 5.5 也一樣（「`temperature` is deprecated for this model」），litellm 的 `drop_params` 也不會拿掉它，所以這些模型原本無法使用。內建的 `claude` 別名（`claude-sonnet-5-5`）現在設為 `send_temperature: false`；原本每次呼叫都失敗，改由 fallback `claude-haiku-4-5-20251001` 回答。`true`／`false` 以外的值是 `ConfigError`（exit 5）。仍會送出 `temperature` 的請求，快取鍵不變（#429）。
+
 ### 修正
 
 - 產生的 Python 測試的執行前檢查，不再把從未被使用的 `pytest.raises`、`warns`、`deprecated_call` 呼叫，以及任何 `pytest.approx`，算成斷言。單獨的 `pytest.raises(ValueError)` 只建出一個從未進入的 context manager，所以什麼都沒檢查的測試也能通過檢查、以 PASSED 執行，被當成已防禦的邊界。這三個現在只有指向 pytest（`import pytest`、`import pytest as x` 或 `import pytest.<子模組>` 底下的 `pytest.<名稱>`，或從 pytest 匯入的名稱，有沒有用 `as` 改名都算，master 不算改名的），而且當成 `with` 的 context 或交給它一個 callable（`pytest.raises(ValueError, f, 1)`）時才算；先存進變數再拿去 `with` 的 `pytest.raises`，或經由 `ExitStack.enter_context` 進入的，也會被拒。`pytest.approx` 只透過比較它的那個 `assert` 算數（`self.assertEqual` 與 mock 的斷言方法不算）；名為 `fail` 的呼叫照舊算數，不論是哪個物件的方法。這樣的測試現在會以沒有斷言被拒，並回報為無法執行（#403）。
