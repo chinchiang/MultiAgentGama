@@ -584,6 +584,14 @@ KNOWN_MODEL_KEYS = frozenset({
 KNOWN_AGENT_KEYS = frozenset({"model_alias", "name", "focus", "role", "temperature"})
 
 
+def sends_temperature(model_info: Mapping[str, Any]) -> bool:
+    """這個別名的呼叫會不會帶 temperature：只有 `send_temperature: false` 不帶（#429）。請求參數、快取鍵與啟動時的
+    檢查都用這一個判斷，三處不會各說各話。
+    Whether this alias's calls carry temperature: only `send_temperature: false` leaves it out (#429). The request
+    params, the cache key and the start-up check all use this one test, so they cannot disagree."""
+    return model_info.get("send_temperature") is not False
+
+
 def unknown_key_warnings(config: Mapping[str, Any]) -> List[str]:
     """設定檔中 harness 不認得的鍵（最上層、global、每個 models.<alias> 與 agents.<id>），每個一則警告，依路徑排序。
     One warning per key the harness does not know (top level, global, each models.<alias> and agents.<id>), sorted
@@ -1029,12 +1037,20 @@ def _validate_models_and_agents(models: Dict[str, Any], agents: Dict[str, Any], 
                                  f"models.{alias}.base_url is not read; use models.{alias}.api_base for a custom endpoint"))
         if info.get("max_output_tokens") is not None:
             number(info["max_output_tokens"], f"models.{alias}.max_output_tokens", minimum=1, integer=True)
-        # send_temperature 只能是 true／false：呼叫時用 `is False` 判斷，其他值（"no"、0、null）不能悄悄算成「送」（#429）
-        # send_temperature is true / false only: calls test it with `is False`, so any other value ("no", 0, null)
+        # send_temperature 只能是 true／false：sends_temperature 用 `is not False` 判斷，其他值（"no"、0、null）不能悄悄算成「送」（#429）
+        # send_temperature is true / false only: sends_temperature tests `is not False`, so any other value ("no", 0, null)
         # must not pass silently as "send" (#429)
         if "send_temperature" in info and not isinstance(info["send_temperature"], bool):
             raise ConfigError(bi(f"models.{alias}.send_temperature 必須是 true 或 false，目前為 {info['send_temperature']!r}",
                                  f"models.{alias}.send_temperature must be true or false, got {info['send_temperature']!r}"))
+        # extra_params 在不送 temperature 之後才併入請求，裡面的 temperature 會把它加回去：兩個設定互相矛盾（#429 審查）
+        # extra_params is merged into the request after temperature is left out, so a temperature there would put it
+        # back: the two settings contradict each other (#429 review)
+        extra = info.get("extra_params")
+        if not sends_temperature(info) and isinstance(extra, Mapping) and "temperature" in extra:
+            raise ConfigError(bi(f"models.{alias}.send_temperature 是 false，extra_params 卻設了 temperature；請刪掉其中一個",
+                                 f"models.{alias}.send_temperature is false but extra_params sets temperature; "
+                                 "remove one of them"))
         # 端點與憑證欄位在呼叫時才被讀：型別錯誤（例如 list）過去要到第一次呼叫才失敗，aws_profile_name 只要是 truthy
         # 就讓 live 以為已設定
         # The endpoint and credential fields are read at call time: a wrong type (e.g. a list) used to fail only at

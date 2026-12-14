@@ -306,6 +306,17 @@ def test_a_send_temperature_that_is_not_a_boolean_is_a_config_error(tmp_path, va
         LLMGateway(_config_file(tmp_path, models={"m": entry}, agents={}))
 
 
+def test_send_temperature_false_with_a_temperature_in_extra_params_is_a_config_error(tmp_path):
+    """`send_temperature: false` 又在 `extra_params` 寫了 temperature，兩個設定互相矛盾：extra_params 在之後才併入，會把
+    temperature 加回去，所以啟動時就是 ConfigError，不會悄悄以其中一個為準（#429 審查）。
+    `send_temperature: false` with a temperature in `extra_params` contradicts itself: extra_params is merged later and
+    would put temperature back, so it is a ConfigError at start-up rather than one of them silently winning (#429
+    review)."""
+    entry = {"model": "openai/x", "api_key_env": "X", "send_temperature": False, "extra_params": {"temperature": 1}}
+    with pytest.raises(ConfigError, match="models.m.send_temperature"):
+        LLMGateway(_config_file(tmp_path, models={"m": entry}, agents={}))
+
+
 @pytest.mark.parametrize("value", [True, False])
 def test_a_discovered_config_may_set_send_temperature(value):
     """自動發現的 `vibeharness.yaml` 可以設 `send_temperature`：它只會少送一個參數，不改端點、憑證或花費，所以不算

@@ -30,7 +30,7 @@ from vibeharness.core.settings import (  # noqa: F401
     Overrides, RESERVED_EXTRA_PARAMS,
     Settings, UNCONFIGURED_ALIAS,
     is_reserved_extra_param,
-    load_settings,
+    load_settings, sends_temperature,
     prepare_cache_dir,
 )
 from vibeharness.core.i18n import bi, en_only, zh_only
@@ -74,10 +74,10 @@ class ResponseCache:
         # A request with send_temperature: false carries no temperature (#429): the key holds a fixed tag instead,
         # apart from requests with temperature and unchanged by the agent temperature that is never sent; every other
         # request keeps its key, so existing cache entries still hit
-        sent = "temperature=not sent" if model_info.get("send_temperature") is False else repr(float(temperature))
+        temperature_part = "temperature=not sent" if not sends_temperature(model_info) else repr(float(temperature))
         items = [
             model_alias, str(model_info.get("model")), str(model_info.get("fallback_model")),
-            sent, str(max_output_tokens),
+            temperature_part, str(max_output_tokens),
             json.dumps(model_info.get("extra_params") or {}, sort_keys=True, default=str), endpoint,
             system_prompt, user_prompt,
         ]
@@ -681,12 +681,12 @@ class LLMGateway:
             "num_retries": self.settings.max_retries,
             "max_tokens": self._max_output_tokens(model_info),
         }
-        # litellm 不知道的模型也會拒絕 temperature（`claude-sonnet-5-5`：「`temperature` is deprecated for this model」），
+        # 有些模型拒絕 temperature（`claude-sonnet-5-5`：「`temperature` is deprecated for this model」），litellm 卻不知道，
         # drop_params 拿不掉它：send_temperature: false 時主模型與 fallback 都不送（#429）
-        # Models litellm does not know about reject temperature too (`claude-sonnet-5-5`: "`temperature` is deprecated for this
-        # model"), which drop_params cannot remove: with send_temperature: false neither the primary nor the fallback
+        # Some models reject temperature (`claude-sonnet-5-5`: "`temperature` is deprecated for this model") and litellm
+        # does not know it, so drop_params cannot remove it: with send_temperature: false neither the primary nor the fallback
         # gets it (#429)
-        if model_info.get("send_temperature") is False:
+        if not sends_temperature(model_info):
             del kwargs["temperature"]
         if env_var:
             kwargs["api_key"] = os.getenv(env_var)

@@ -266,7 +266,7 @@ def test_library_callers_cannot_use_a_cache_dir_inside_the_target(tmp_path):
         commander.run_full_pipeline(str(target), output_report_path=str(tmp_path / "r.md"))
 
 
-# master（`ec215c4`）上這個請求的快取鍵，獨立算好寫成字面值 ／ This request's cache key on master (`ec215c4`), computed apart
+# master（`ec215c4`）上這個請求的快取鍵，獨立算好寫成字面值 ／ This request's cache key on master (`ec215c4`), computed apart and written as a literal
 _SEND_INFO = {"model": "bedrock/global.anthropic.claude-sonnet-5-5",
               "fallback_model": "bedrock/global.anthropic.claude-haiku-5-5",
               "aws_profile_name": "p", "aws_region_name": "r"}

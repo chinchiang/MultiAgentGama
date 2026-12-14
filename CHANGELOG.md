@@ -8,7 +8,7 @@
 
 ### 新增
 
-- `models.<alias>.send_temperature`：設成 `false` 時，這個別名的呼叫（主模型與 `fallback_model`，正式執行與 `--check-models`）不帶 `temperature`。`claude-sonnet-5-5` 在 Anthropic API 與 Bedrock 上都拒絕它，Bedrock 上的 Haiku 5.5 也一樣（「`temperature` is deprecated for this model」），litellm 的 `drop_params` 也不會拿掉它，所以這些模型原本無法使用。內建的 `claude` 別名（`claude-sonnet-5-5`）現在設為 `send_temperature: false`；原本每次呼叫都失敗，改由 fallback `claude-haiku-4-5-20251001` 回答。`true`／`false` 以外的值是 `ConfigError`（exit 5）。仍會送出 `temperature` 的請求，快取鍵不變（#429）。
+- `models.<alias>.send_temperature`：設成 `false` 時，這個別名的呼叫（主模型與 `fallback_model`，正式執行與 `--check-models`）不帶 `temperature`。`claude-sonnet-5-5` 在 Anthropic API 與 Bedrock 上都拒絕它，Bedrock 上的 Haiku 5.5 也一樣（「`temperature` is deprecated for this model」），litellm 的 `drop_params` 也不會拿掉它，所以這些模型原本無法使用。內建的 `claude` 別名（`claude-sonnet-5-5`）現在設為 `send_temperature: false`；原本每次呼叫都失敗，改由 fallback `claude-haiku-4-5-20251001` 回答。`true`／`false` 以外的值是 `ConfigError`（exit 5）；`send_temperature: false` 又在 `extra_params` 設了 `temperature`（會把它加回去）也是。仍會送出 `temperature` 的請求，快取鍵不變（#429）。
 
 ### 修正
 
