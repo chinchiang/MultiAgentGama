@@ -437,6 +437,7 @@ def test_upload_sarif_examples_and_design_16_4_match_the_codeql_workflow_pin():
     ("README.md", "README.en.md"),
     ("docs/design.md", "docs/design.en.md"),
     ("docs/configuration.md", "docs/configuration.en.md"),
+    ("docs/checks.md", "docs/checks.en.md"),
     ("CHANGELOG.md", "CHANGELOG.en.md"),
     ("CODING_STANDARDS.md", "CODING_STANDARDS.en.md"),
 ])

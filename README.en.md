@@ -273,6 +273,8 @@ MultiAgentGama/
 │   ├── configuration.en.md      # Configuration reference (English)
 │   ├── design.md                # Design document: architecture, data flow, gate verdicts, sandbox security model (Traditional Chinese)
 │   ├── design.en.md             # Design document (English)
+│   ├── checks.md                # How red-on-base and check_reversions run and how to read them (Traditional Chinese)
+│   ├── checks.en.md             # red-on-base and check_reversions (English)
 │   ├── adr/                     # Architecture decision records (ADRs)
 │   │   ├── 0001-hardening-recommendations-stop-at-needs-fixes.md # A Hardening recommendation goes no lower than NEEDS_FIXES
 │   │   └── 0002-js-extraction-and-governance-boundaries.md       # JS/TS lexical extraction and repository governance boundaries (#303)

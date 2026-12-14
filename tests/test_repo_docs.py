@@ -289,7 +289,8 @@ def test_stale_tree_paths_skips_repo_only_and_pruned_entries_in_sdist(tmp_path):
 # --- 規則文件點名的名稱與路徑 ----------------------------------------------------------------------------
 # --- Names and paths cited by the rule documents -----------------------------------------------------------
 
-RULE_DOCS = ("CODING_STANDARDS.md", "CODING_STANDARDS.en.md", "CONTRIBUTING.md", "AGENTS.md")
+RULE_DOCS = ("CODING_STANDARDS.md", "CODING_STANDARDS.en.md", "CONTRIBUTING.md", "AGENTS.md", "docs/checks.md",
+             "docs/checks.en.md")
 _SPAN_RE = re.compile(r"`([^`\n]+)`")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:\(\))?$")
 _FILE_RE = re.compile(r"^[\w.*/-]+\.(?:py|ya?ml|md|toml|in|txt|lock|json|cfg|Dockerfile)$")

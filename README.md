@@ -273,6 +273,8 @@ MultiAgentGama/
 │   ├── configuration.en.md      # Configuration reference (English)
 │   ├── design.md                # 設計文件：架構、資料流、閘門判定、沙盒安全模型（正體中文）
 │   ├── design.en.md             # Design document (English)
+│   ├── checks.md                # red-on-base 與 check_reversions 怎麼跑、結果怎麼讀（正體中文）
+│   ├── checks.en.md             # red-on-base and check_reversions (English)
 │   ├── adr/                     # 架構決策紀錄（ADR）
 │   │   ├── 0001-hardening-recommendations-stop-at-needs-fixes.md # 強化建議最多只降到 NEEDS_FIXES
 │   │   └── 0002-js-extraction-and-governance-boundaries.md       # JS／TS 詞法擷取與儲存庫治理邊界（#303）
