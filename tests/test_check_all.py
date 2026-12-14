@@ -730,10 +730,14 @@ def test_stdout_or_stderr_on_the_check_s_own_log_stops_before_any_step(tmp_path,
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
 def test_stdout_or_stderr_on_another_file_runs_every_step(tmp_path, monkeypatch, stream):
     """stdout 或 stderr 導到另一個檔案（`> scratch/checks-<sha>.stdout 2>&1`）時照常跑完每一步：防護只比對自己的兩個
-    log，不會把不相干的檔案當成衝突（#427）。
+    log，不會把不相干的檔案當成衝突（#427）。兩個 log 都是前一次執行留下的、已經存在，比對才會走到它們。
     With stdout or stderr sent to another file (`> scratch/checks-<sha>.stdout 2>&1`), every step runs as before: the
-    guard compares only its own two logs and does not take an unrelated file for a clash (#427)."""
+    guard compares only its own two logs and does not take an unrelated file for a clash (#427). Both logs already
+    exist from an earlier run, so the comparison reaches them."""
     log = tmp_path / "checks.log"
+    for old in (log, tmp_path / "checks.full.log"):
+        old.write_text("an earlier run\n", encoding="utf-8")
+        assert old.is_file()
     run, called = _fake_runner({})
     assert _main_with_stream_on(tmp_path / "checks.stdout", stream, monkeypatch, log, run) == 0
     assert called == list(tool.STEP_NAMES), called
