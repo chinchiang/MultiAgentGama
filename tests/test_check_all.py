@@ -751,3 +751,35 @@ def test_a_stdout_with_no_file_descriptor_runs_every_step(tmp_path, monkeypatch)
     run, called = _fake_runner({})
     assert tool.main(["--log", str(log)], repo=str(tmp_path), run=run) == 0
     assert called == list(tool.STEP_NAMES), called
+
+
+def test_the_summary_names_the_step_that_is_running(tmp_path):
+    """#426：每一步開始跑之前，摘要 log 先寫一行 `running <step>`，所以跑到一半時，最後一行就是正在跑的步驟。
+    #426: before each step runs, the summary log gets a `running <step>` line, so mid-run its last line names the step
+    in progress."""
+    log = tmp_path / "checks.log"
+    seen = {}
+
+    def run(cmd, cwd, timeout):
+        name = next(n for n, c in tool.steps(sys.executable, "master") if c == list(cmd))
+        seen[name] = log.read_text(encoding="utf-8").splitlines()[-1]
+        return 0, "ok\n"
+
+    assert tool.main(["--log", str(log)], repo=str(tmp_path), run=run) == 0
+    assert seen == {name: f"running {name}" for name in tool.STEP_NAMES}, seen
+
+
+def test_a_skipped_step_gets_no_running_line_and_the_log_still_ends_with_the_verdict(tmp_path):
+    """#426：`--skip` 的步驟沒有 `running` 行；跑完的 log 仍以判定與 `exit=<code>` 結尾，`running` 行留在 log 裡，
+    沒有一行以 `exit=` 開頭。
+    #426: a `--skip` step gets no `running` line; the finished log still ends with the verdict and `exit=<code>`, the
+    `running` lines stay in it, and none of them starts with `exit=`."""
+    log = tmp_path / "checks.log"
+    run, _ = _fake_runner({})
+    assert tool.main(["--log", str(log), "--skip", "golden"], repo=str(tmp_path), run=run) == 0
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert "running golden" not in lines and "golden skipped (--skip)" in lines
+    assert [line for line in lines if line.startswith("running ")] == [
+        f"running {name}" for name in tool.STEP_NAMES if name != "golden"]
+    assert lines[-2:] == ["== all steps exited 0", "exit=0"]
+    assert [line for line in lines if line.startswith("exit=")] == ["exit=0"]

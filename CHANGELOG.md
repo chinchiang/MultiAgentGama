@@ -40,6 +40,7 @@
 
 ### 工程
 
+- `scripts/check_all.py` 在每一步開始跑之前，先在摘要 log 寫一行 `running <步驟>`，跑到一半時最後一行就是正在跑的步驟；`--skip` 的步驟沒有這一行，log 仍以結論行與 `exit=<結束碼>` 結尾（#426）。
 - `scripts/check_all.py` 在 stdout 或 stderr 就是自己的摘要 log 或 `.full.log` 時（例如 `> scratch/checks-<sha>.log 2>&1`）一步都不跑，在 stderr 說明並以結束碼 2 結束。原本兩個寫入者會互相覆蓋：摘要比 stdout 短時，最後的 `exit=` 行被蓋掉，`grep '^exit='` 會把跑完的檢查讀成還在跑；正常執行時中間的關鍵行被截斷（#427）。
 - `scripts/recite_design_refs.py --check` 不再在將近四分之一的引用（兩份設計文件 2736 個裡的 634 個，現在是 529 個）只檢查「行號落在檔案內」時，說每個引用都落在它所指的程式碼上。通過時的訊息現在分開列出兩種計數：「N references land on the code they name; M are checked by line range only」，計數的判準與 `--check` 實際套用的相同。括號裡、前面沒有緊鄰名稱的行號，現在綁定同一對括號裡排在它前面的最後一個反引號名稱（不含已關閉的內層括號裡的名稱），括號裡沒有時綁定緊接在左括號前的名稱；反引號裡的 `NAME = 值` 算作名稱 NAME。像 `REASON_CALL_CRASHED`（「…」，`:255`）這種指到 docstring 卻一直通過的引用，現在會對照它的名稱檢查。`docs/design.md` 有綁定名稱的引用比例從 80% 提高到 85%，守護它的測試也改成要求超過 85%（#417）。
 

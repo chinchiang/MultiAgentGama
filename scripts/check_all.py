@@ -6,7 +6,8 @@
 `scripts/check_new_tests_red_on_base.py --against <rev>`，全部用執行這個 script 的 Python 跑。mypy 與 pytest 覆蓋率
 的參數要和 `.github/workflows/tests.yml` 相同（`tests/test_repo_docs.py` 會檢查）。
 
-摘要 log（預設 `scratch/checks-<HEAD 短 SHA>.log`）在每一步跑完就寫入：結束碼，加上該步的關鍵行（pytest 的
+摘要 log（預設 `scratch/checks-<HEAD 短 SHA>.log`）在每一步開始跑之前寫一行 `running <步驟>`，所以跑到一半時最後一行就是
+正在跑的步驟（#426；`--skip` 的步驟沒有這一行）；每一步跑完再寫入：結束碼，加上該步的關鍵行（pytest 的
 `TOTAL` 覆蓋率與通過數、golden 的差異數與每一種差異、red-on-base 的 `red=N green=M skipped=K hang=H` 與每一行結果，
 不截斷）；某一步失敗卻沒有任何關鍵行時，留它的最後 20 行。摘要的倒數第二行是結論行，最後一行是 `exit=<結束碼>`：
 `grep '^exit='` 就知道跑完了沒，中斷時沒有這一行（步驟輸出裡以 `exit=` 開頭的行，摘要裡前面加兩個空白）。
@@ -44,10 +45,11 @@ coverage, ruff, mypy, pip-audit, `scripts/test_sdist.py`, `scripts/check_bi_engl
 `scripts/check_new_tests_red_on_base.py --against <rev>`, all run with the Python running this script. The mypy and
 pytest coverage arguments must equal those in `.github/workflows/tests.yml` (`tests/test_repo_docs.py` checks).
 
-The summary log (default `scratch/checks-<short HEAD SHA>.log`) is written as each step finishes: the exit code plus
-the step's key lines (pytest's `TOTAL` coverage and counts, golden's difference count and each difference,
-red-on-base's `red=N green=M skipped=K hang=H` and every result line, never cut); a failed step with no key line keeps its
-last 20 lines. The summary's last line but one is the verdict and its last line is `exit=<exit code>`, so
+The summary log (default `scratch/checks-<short HEAD SHA>.log`) gets a `running <step>` line before each step runs,
+so mid-run its last line names the step in progress (#426; a `--skip` step gets none); as each step finishes it gets
+the exit code plus the step's key lines (pytest's `TOTAL` coverage and counts, golden's difference count and each
+difference, red-on-base's `red=N green=M skipped=K hang=H` and every result line, never cut); a failed step with no key
+line keeps its last 20 lines. The summary's last line but one is the verdict and its last line is `exit=<exit code>`, so
 `grep '^exit='` tells whether the run is over; an interrupted run has no such line (a line of step output starting
 with `exit=` is indented by two spaces in the summary). Each step's full output goes to
 the `.full.log` of the same name. Send stdout and stderr to another file (for example
@@ -386,6 +388,11 @@ def main(argv: Optional[List[str]] = None, repo: str = _REPO, run: Runner = run_
                 if name in args.skip:
                     lines = [f"{name} skipped (--skip)"]
                 else:
+                    # 跑之前先寫一行：跑到一半時 log 的最後一行就是正在跑的步驟（#426）；不以 `exit=` 開頭
+                    # A line before the step runs: mid-run the log's last line names the step in progress (#426); it
+                    # never starts with `exit=`
+                    summary.write(f"running {name}\n")
+                    summary.flush()
                     code, out = run(cmd, repo, args.timeout)
                     status = f"timeout after {args.timeout:g}s" if code is None else f"exit={code}"
                     if code != 0:
