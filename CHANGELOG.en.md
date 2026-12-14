@@ -22,6 +22,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- `scripts/check_all.py` runs no step when stdout or stderr is its own summary log or `.full.log` (`> scratch/checks-<sha>.log 2>&1`, say): it says so on stderr and exits 2. The two writers used to overwrite each other: when the summary was shorter than stdout its final `exit=` line was lost, so `grep '^exit='` read a finished run as still going, and in normal runs key lines in the middle came out truncated (#427).
 - `scripts/recite_design_refs.py --check` no longer says every reference lands on the code it names when nearly a quarter of them (634 of the two design documents' 2736) were checked only for lying inside the file; 529 are now. Its success line now gives both counts, "N references land on the code they name; M are checked by line range only", counted by the same test `--check` applies. A line number in a parenthesis that has no name right before it now binds to the last backticked name before it in that parenthesis (not one inside an inner parenthesis already closed), or, when the parenthesis holds none, to the name right before the opening parenthesis, and a backticked `NAME = value` counts as the name NAME; so a reference such as `REASON_CALL_CRASHED` ("…", `:255`), which pointed at a docstring line and kept passing, is now checked against its name. The share of named references in `docs/design.md` went from 80% to 85%, and the test that guards it now requires more than 85% (#417).
 
 ## [0.18.0] - 2026-12-11
