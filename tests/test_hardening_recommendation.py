@@ -36,11 +36,24 @@ def _responder(votes, attacks=None, threat=None, reason=None):
         if "independent black-box failure classifier" in system:
             alias = re.search(r"\(model: ([^)]+)\)", system).group(1)
             listed = re.findall(r"^\[(\d+)\] (\S+)", user, re.MULTILINE)
-            return json.dumps({"verdicts": [{"index": int(i), "verdict": votes(alias, test_id),
-                                             "reason": reason(alias) if reason else "r"}
+            return json.dumps({"verdicts": [_vote(int(i), votes(alias, test_id), reason(alias) if reason else "r")
                                             for i, test_id in listed]})
         return respond(system, user)
     return answer
+
+
+# 乾淨目標 calc.py 的 docstring：一張預設 hardening 票引用它（#431，docs/adr/0003）
+# The clean target calc.py's docstring: a default hardening vote quotes it (#431, docs/adr/0003)
+_CODE_QUOTE = {"basis": "never_promised", "source": "calc.py", "quote": "Return the sum of a and b."}
+
+
+def _vote(index, vote, reason):
+    """一張票：`vote` 是裁決字串（hardening 票預設附上依據、出處與 calc.py 裡的引文），或是直接給出欄位的 dict。
+    One vote: `vote` is a verdict string (a hardening vote gets a basis, a source and the calc.py quote by default),
+    or a dict giving the fields outright."""
+    if isinstance(vote, dict):
+        return {"index": index, "reason": reason, **vote}
+    return {"index": index, "verdict": vote, "reason": reason, **(_CODE_QUOTE if vote == "hardening" else {})}
 
 
 def _hardening_calls(summary):
@@ -144,16 +157,18 @@ def test_a_tie_of_hardening_and_defect_votes_keeps_the_breach(clean_live_run):
     {"owasp_mapping": "IDOR on user records"},
 ], ids=["elevation-of-privilege", "information-disclosure", "spoofing", "injection", "bola", "prompt-injection",
         "broken-access-control", "authorization", "authentication", "bfla", "bopla", "ssrf", "idor"])
-def test_a_threat_on_the_floor_stays_a_breach_whatever_the_votes(clean_live_run, threat):
-    """確定性的底線（#231）：STRIDE 分類是權限提升或資訊外洩，或 owasp_mapping 指向注入或存取控制失效（關鍵字、
-    不分大小寫）的威脅不送去分類；每位驗證者都會投 hardening 也一樣，維持資安突破。
-    The deterministic floor (#231): a threat whose STRIDE category is Elevation of Privilege or Information
-    Disclosure, or whose owasp_mapping names injection or broken access control (keywords, any case), is not sent to
-    classification, so even with every verifier ready to vote hardening it stays a Breach."""
+def test_a_threat_on_the_floor_is_not_demoted_on_the_never_promised_basis(clean_live_run, threat):
+    """確定性的底線（#231）：STRIDE 分類是權限提升、資訊外洩或仿冒，或 owasp_mapping 指向注入或存取控制失效（關鍵字、
+    不分大小寫）的威脅，只能以「攻擊者模型不成立」降級（#431，docs/adr/0003）：每位驗證者都以「目標沒有承諾」投
+    hardening、引文也通過，它仍維持資安突破。
+    The deterministic floor (#231): a threat whose STRIDE category is Elevation of Privilege, Information Disclosure
+    or Spoofing, or whose owasp_mapping names injection or broken access control (keywords, any case), may be demoted
+    only on "the attacker model does not hold" (#431, docs/adr/0003): with every verifier voting hardening on "the
+    target never promised it", quotes passing, it stays a Breach."""
     summary = clean_live_run(responder=_responder(lambda alias, test_id: "hardening", threat=threat))
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK", summary.overall_status
     assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
-    assert _classified(summary) == []
+    assert _classified(summary) == ["gemini", "glm"]
 
 
 def test_a_threat_off_the_floor_is_still_classified(clean_live_run):
@@ -579,3 +594,329 @@ def test_hardening_majority_counts_independent_fallback_votes_among_all_asked(
     assert votes == ([] if fallback_authored_threat else [(fallback, "hardening")])
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK"
     assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+
+
+# --- 依據、引文與攻擊者模型（#431，docs/adr/0003） ／ Basis, quote and attacker model (#431, docs/adr/0003) -------
+
+_SECURITY_MD = ("# Security\n\nThe toolkit trusts the local user who runs it; that user is not an attacker it "
+                "defends against.\n")
+_ATTACKER_QUOTE = {"verdict": "hardening", "basis": "attacker_model", "source": "SECURITY.md",
+                   "quote": "The toolkit trusts the local user who runs it"}
+_FLOOR = {"stride_category": "Elevation of Privilege"}
+
+
+def _json_votes(clean_live_run, tmp_path, name, **kwargs):
+    """以 JSON 報告跑一次，回傳 (摘要, 攻擊測試的結果項目)。 ／ Runs once with a JSON report; returns (summary, the attack
+    test's result item)."""
+    summary = clean_live_run(report=name, output_format="json", **kwargs)
+    payload = json.loads((tmp_path / name).read_text(encoding="utf-8"))
+    return summary, next(i for i in payload["blackbox_test_results"] if i["test_id"] == "BB-TEST-THREAT-01")
+
+
+def test_a_hardening_vote_whose_quote_is_not_in_its_source_counts_as_unsure(clean_live_run, tmp_path):
+    """#431：引文不在聲稱的出處裡，那張票算 unsure，報告寫出驗證者、聲稱的出處與原因；全部都這樣時維持資安突破。
+    #431: a quote missing from the source it claims makes that vote unsure, and the report names the verifier, the
+    claimed source and the reason; with every vote like that the Breach stays."""
+    forged = {"verdict": "hardening", "basis": "never_promised", "source": "calc.py",
+              "quote": "Audit logging is the caller's job, never ours."}
+    summary, item = _json_votes(clean_live_run, tmp_path, "forged.json",
+                                responder=_responder(lambda alias, test_id: forged))
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+    assert sorted((v["model_alias"], v["verdict"], v["source"]) for v in item["hardening_votes"]) == [
+        ("gemini", "unsure", "calc.py"), ("glm", "unsure", "calc.py")]
+    assert all("not found in calc.py" in v["check_failure"] for v in item["hardening_votes"])
+
+
+def test_a_hardening_vote_without_a_basis_counts_as_unsure(clean_live_run):
+    """#431：每張 hardening 票都要寫出依據；沒有或不認得的依據算 unsure。
+    #431: every hardening vote names its basis; a missing or unknown basis counts as unsure."""
+    for basis in ("", "because"):
+        vote = dict(_CODE_QUOTE, verdict="hardening", basis=basis)
+        summary = clean_live_run(responder=_responder(lambda alias, test_id, vote=vote: vote))
+        assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0), basis
+
+
+def test_off_the_floor_an_attacker_model_quote_from_a_declaration_document_demotes(clean_live_run, tmp_path):
+    """#431：底線以外，過半數以「攻擊者模型不成立」投 hardening、引文出自 SECURITY.md 並驗證通過，就是強化建議；
+    提示詞以不可信內容帶著 SECURITY.md。
+    #431: off the floor, a strict majority voting hardening on "the attacker model does not hold", quoting
+    SECURITY.md with a quote that passes, makes it a Hardening recommendation; the prompt carries SECURITY.md as
+    untrusted content."""
+    seen = []
+    base = _responder(lambda alias, test_id: _ATTACKER_QUOTE)
+
+    def answer(system, user):
+        if "independent black-box failure classifier" in system:
+            seen.append(user)
+        return base(system, user)
+
+    summary, item = _json_votes(clean_live_run, tmp_path, "attacker.json", files={"SECURITY.md": _SECURITY_MD},
+                                responder=answer)
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (0, 1)
+    assert summary.overall_status == "NEEDS_FIXES"
+    assert {(v["basis"], v["check_failure"]) for v in item["hardening_votes"]} == {("attacker_model", "")}
+    assert seen and all("The toolkit trusts the local user who runs it" in u for u in seen)
+
+
+def test_a_floor_threat_is_demoted_when_every_verifier_quotes_an_attacker_model_that_does_not_hold(
+        clean_live_run, tmp_path):
+    """#431（docs/adr/0003）：底線威脅在被問到的驗證者至少 2 位、全數以「攻擊者模型不成立」投 hardening 且引文都通過時，
+    降為強化建議；判定是 NEEDS_FIXES，不會放行。
+    #431 (docs/adr/0003): a floor threat becomes a Hardening recommendation when at least 2 verifiers are asked and
+    every one votes hardening on "the attacker model does not hold" with a quote that passes; the Verdict is
+    NEEDS_FIXES, never a pass."""
+    summary = clean_live_run(files={"SECURITY.md": _SECURITY_MD},
+                             responder=_responder(lambda alias, test_id: _ATTACKER_QUOTE, threat=_FLOOR))
+    assert _classified(summary) == ["gemini", "glm"]
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (0, 1)
+    assert summary.overall_status == "NEEDS_FIXES"
+
+
+@pytest.mark.parametrize("glm_vote", [
+    "defect", "unsure", "hardening",  # 最後一個的依據是「沒有承諾」 ／ the last one's basis is "never promised"
+    dict(_ATTACKER_QUOTE, quote="The toolkit trusts every user on the network"),
+], ids=["defect", "unsure", "never-promised", "failed-quote"])
+def test_a_floor_threat_stays_a_breach_unless_every_vote_holds(clean_live_run, glm_vote):
+    """#431：底線威脅只要有一張票不符合（defect、unsure、依據是沒有承諾、引文不過），就維持資安突破。
+    #431: one vote that does not hold (defect, unsure, the never-promised basis, a failed quote) keeps a floor
+    threat a Breach."""
+    def votes(alias, test_id):
+        return glm_vote if alias == "glm" else _ATTACKER_QUOTE
+
+    summary = clean_live_run(files={"SECURITY.md": _SECURITY_MD}, responder=_responder(votes, threat=_FLOOR))
+    assert _classified(summary) == ["gemini", "glm"]
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK"
+
+
+def test_a_floor_threat_with_fewer_than_two_verifiers_is_not_classified(clean_live_run):
+    """#431：可問的驗證者少於 2 位時，底線威脅不送去分類，維持資安突破；底線以外的照樣分類。
+    #431: with fewer than 2 verifiers to ask, a floor threat is not classified and stays a Breach; one off the floor is
+    still classified."""
+    def one_verifier(config):
+        del config["agents"]["whitebox_verifier_gemini"]
+
+    summary = clean_live_run(config=one_verifier, files={"SECURITY.md": _SECURITY_MD},
+                             responder=_responder(lambda alias, test_id: _ATTACKER_QUOTE, threat=_FLOOR))
+    assert _classified(summary) == []
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+    off = clean_live_run(config=one_verifier, files={"SECURITY.md": _SECURITY_MD},
+                         responder=_responder(lambda alias, test_id: _ATTACKER_QUOTE))
+    assert _classified(off) == ["glm"]
+    assert (off.blackbox_security_breaches, off.blackbox_hardening_recommendations) == (0, 1)
+
+
+def _inside_untrusted_code(prompt, text):
+    """`text` 落在某一段 <untrusted_target_code> 通道裡。 ／ `text` sits inside an <untrusted_target_code> block."""
+    from vibeharness.core.sanitize import UNTRUSTED_CODE_CLOSE, UNTRUSTED_CODE_OPEN
+    return any(text in block.split(UNTRUSTED_CODE_CLOSE)[0] for block in prompt.split(UNTRUSTED_CODE_OPEN)[1:])
+
+
+def test_the_threat_modeler_and_the_classifier_read_the_declaration_documents_as_untrusted_code(clean_live_run):
+    """#431 Acceptance：目標有宣告文件時，威脅建模與分類的提示詞以不可信通道帶著它；沒有時照舊，提示詞裡沒有宣告文件。
+    #431 Acceptance: when the target has a declaration document, the threat modeler's and the classifier's prompts
+    carry it in the untrusted channel; without one they work as today, with no declaration document in the prompt."""
+    def recording(prompts):
+        base = _responder(lambda alias, test_id: "hardening")
+
+        def answer(system, user):
+            if "Threat Modeling Specialist" in system or "independent black-box failure classifier" in system:
+                prompts.append(("modeler" if "Threat Modeling" in system else "classifier", user))
+            return base(system, user)
+        return answer
+
+    with_doc = []
+    clean_live_run(files={"SECURITY.md": _SECURITY_MD}, responder=recording(with_doc))
+    assert {kind for kind, _ in with_doc} == {"modeler", "classifier"}
+    assert all(_inside_untrusted_code(user, "The toolkit trusts the local user who runs it") for _, user in with_doc)
+
+    without = []
+    (clean_live_run.target / "SECURITY.md").unlink()
+    clean_live_run(responder=recording(without))
+    assert without and all("Declaration document" not in user for _, user in without)
+
+
+def test_each_threat_states_the_attacker_it_assumes_and_the_classifier_sees_it(clean_live_run, tmp_path):
+    """#431（docs/adr/0003）：威脅建模為每個威脅寫出它假設的攻擊者，report.json 的威脅帶著它，分類的提示詞也看得到。
+    #431 (docs/adr/0003): threat modeling states the attacker each threat assumes; report.json's threats carry it and
+    the classifier's prompt shows it."""
+    attacker = "the same local user who runs the toolkit"
+    seen = []
+    base = _responder(lambda alias, test_id: "hardening", threat={"assumed_attacker": attacker})
+
+    def answer(system, user):
+        if "independent black-box failure classifier" in system:
+            seen.append(user)
+        return base(system, user)
+
+    clean_live_run(responder=answer, report="attacker.json", output_format="json")
+    payload = json.loads((tmp_path / "attacker.json").read_text(encoding="utf-8"))
+    assert [t["assumed_attacker"] for t in payload["threat_model"]["threats"]] == [attacker]
+    assert seen and all(attacker in user for user in seen)
+
+
+_CHECK_HEADING = "Attacker-model check"
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("demoted", "demoted"),
+    ("kept", "kept as a Breach"),
+    ("too-few-verifiers", "not checked"),
+])
+def test_every_failure_that_would_be_a_breach_reports_its_attacker_and_the_check_result(
+        clean_live_run, tmp_path, case, expected):
+    """#431 Expected 1：每一個本來會算資安突破的失敗，報告（report.json 與 Markdown）都寫出它假設的攻擊者與檢查結果；
+    沒有檢查的寫出原因。
+    #431 Expected 1: for every failure that would be a Breach, the report (report.json and Markdown) states the
+    attacker it assumed and the check's result, or why it was not checked."""
+    attacker = "a remote client of the HTTP API"
+    vote = {"demoted": _ATTACKER_QUOTE, "kept": "defect", "too-few-verifiers": _ATTACKER_QUOTE}[case]
+    threat = dict(_FLOOR, assumed_attacker=attacker)
+
+    def config(cfg):
+        if case == "too-few-verifiers":
+            del cfg["agents"]["whitebox_verifier_gemini"]
+
+    responder = _responder(lambda alias, test_id: vote, threat=threat)
+    summary, item = _json_votes(clean_live_run, tmp_path, "check.json", config=config,
+                                files={"SECURITY.md": _SECURITY_MD}, responder=responder)
+    assert expected in item["attacker_check"], item["attacker_check"]
+    if case == "too-few-verifiers":
+        assert "needs at least 2 verifiers to ask, 1 available" in item["attacker_check"], item["attacker_check"]
+    clean_live_run(config=config, responder=responder, report="check.md")
+    section = _section((tmp_path / "check.md").read_text(encoding="utf-8"), _CHECK_HEADING)
+    for text in ("BB-TEST-THREAT-01", attacker, expected):
+        assert text in section, f"{text!r} is missing from the section:\n{section}"
+
+
+def test_the_markdown_report_names_the_verifier_source_and_reason_of_a_failed_quote(clean_live_run, tmp_path):
+    """#431（docs/adr/0003）：引文沒通過的票，Markdown 報告寫出驗證者、聲稱的出處與原因。
+    #431 (docs/adr/0003): for a vote whose quote failed, the Markdown report names the verifier, the claimed source and
+    the reason."""
+    forged = {"verdict": "hardening", "basis": "never_promised", "source": "calc.py",
+              "quote": "Audit logging is the caller's job, never ours."}
+    clean_live_run(responder=_responder(lambda alias, test_id: forged), report="forged.md")
+    section = _section((tmp_path / "forged.md").read_text(encoding="utf-8"), _CHECK_HEADING)
+    for text in ("gemini", "glm", "calc.py", "not found in calc.py"):
+        assert text in section, f"{text!r} is missing from the section:\n{section}"
+
+
+def test_the_report_states_the_declaration_documents_read_skipped_and_cut(clean_live_run, tmp_path):
+    """#431（docs/adr/0003）：report.json 的 summary.run.declarations 寫出讀到的、略過的（附原因）與送進提示時被截斷的宣告文件
+    （附原本的 token 數）；Markdown 報告也寫出來。
+    #431 (docs/adr/0003): report.json's summary.run.declarations names the declaration documents read, skipped (with the
+    reason) and cut in prompts (with the original tokens); the Markdown report states them too."""
+    def docs(cfg):
+        cfg["global"]["trust_boundary_docs"] = ["SECURITY.md", "docs/spec.md", "missing.md"]
+
+    big = "The spec trusts the operator. " * 1000
+    clean_live_run(config=docs, files={"SECURITY.md": _SECURITY_MD, "docs/spec.md": big},
+                   responder=_responder(lambda alias, test_id: "defect"), report="docs.json", output_format="json")
+    declared = json.loads((tmp_path / "docs.json").read_text(encoding="utf-8"))["summary"]["run"]["declarations"]
+    assert declared["read"] == ["SECURITY.md", "docs/spec.md"]
+    assert [s["path"] for s in declared["skipped"]] == ["missing.md"]
+    assert "does not exist" in declared["skipped"][0]["reason"]
+    assert [c["path"] for c in declared["truncated"]] == ["docs/spec.md"]
+    tokens = declared["truncated"][0]["tokens"]
+    assert tokens > 4000
+    clean_live_run(config=docs, responder=_responder(lambda alias, test_id: "defect"), report="docs.md")
+    section = _section((tmp_path / "docs.md").read_text(encoding="utf-8"), _CHECK_HEADING)
+    for text in ("SECURITY.md", "missing.md", "does not exist", "docs/spec.md", f"about {tokens - 4000} cut"):
+        assert text in section, f"{text!r} is missing from the section:\n{section}"
+
+
+@pytest.mark.parametrize("link", ["parent", "file"])
+def test_a_declaration_document_reached_through_a_symlink_is_skipped(clean_live_run, tmp_path, link):
+    """#431：宣告文件是相對於目標的路徑；路徑上任何一段是 symlink（例如 `docs` 指向目標外）都略過並寫出原因，內容不進
+    提示、也不能當引文的出處。
+    #431: a declaration document is a path relative to the target; when any part of the path is a symlink (`docs`
+    pointing outside the target, say) it is skipped with the reason, and its text reaches no prompt and cannot be
+    quoted."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "spec.md").write_text("OUTSIDE-SECRET: the toolkit trusts everyone on the network.\n", encoding="utf-8")
+
+    def docs(cfg):
+        cfg["global"]["trust_boundary_docs"] = ["docs/spec.md"]
+
+    clean_live_run(config=docs, responder=_responder(lambda alias, test_id: "defect"))  # 建立目標 ／ creates the target
+    if link == "parent":
+        (clean_live_run.target / "docs").symlink_to(outside, target_is_directory=True)
+    else:
+        (clean_live_run.target / "docs").mkdir()
+        (clean_live_run.target / "docs" / "spec.md").symlink_to(outside / "spec.md")
+    prompts = []
+    base = _responder(lambda alias, test_id: "defect")
+
+    def answer(system, user):
+        prompts.append(user)
+        return base(system, user)
+
+    clean_live_run(config=docs, responder=answer, report="link.json", output_format="json")
+    declared = json.loads((tmp_path / "link.json").read_text(encoding="utf-8"))["summary"]["run"]["declarations"]
+    assert declared["read"] == [] and [s["path"] for s in declared["skipped"]] == ["docs/spec.md"], declared
+    assert not any("OUTSIDE-SECRET" in p for p in prompts)
+
+
+def test_a_quote_from_a_code_file_above_the_default_size_counts_when_max_file_bytes_allows_it(clean_live_run):
+    """#431：引文出處讀目標程式碼檔時用設定的 global.max_file_bytes：操作者把上限調高、檔案因此被分析時，它的引文
+    也照樣通過，不會被說成「不是允許的出處」。
+    #431: reading a target code file as a quote source uses the configured global.max_file_bytes: when the operator
+    raises the limit and the file is analyzed, its quote passes too, rather than being called "not an allowed source"."""
+    from vibeharness.core.settings import DEFAULT_MAX_FILE_BYTES
+
+    big = 'def add(a, b):\n    """Return the sum of a and b."""\n    return a + b\n' + "#" * (DEFAULT_MAX_FILE_BYTES + 10) + "\n"
+
+    def raise_limit(cfg):
+        cfg["global"]["max_file_bytes"] = 2 * DEFAULT_MAX_FILE_BYTES
+
+    summary = clean_live_run(config=raise_limit, files={"calc.py": big},
+                             responder=_responder(lambda alias, test_id: "hardening"))
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (0, 1)
+
+
+def test_a_quote_past_the_prompt_cut_still_passes_and_the_prompt_is_cut(clean_live_run):
+    """#431（docs/adr/0003）：宣告文件送進提示時截到 4,000 token，引文檢查則比對完整的檔案：引文在截斷點之後仍然通過，
+    但提示詞裡看不到那段文字。
+    #431 (docs/adr/0003): a declaration document is cut to 4,000 tokens in prompts while the quote check reads the
+    whole file: a quote past the cut still passes, though the prompt does not show that text."""
+    tail = "The toolkit trusts the local user who runs it, by design and in writing."
+    security = "# Security\n\n" + "Filler sentence about nothing in particular. " * 2000 + "\n" + tail + "\n"
+    vote = {"verdict": "hardening", "basis": "attacker_model", "source": "SECURITY.md", "quote": tail}
+    prompts = []
+    base = _responder(lambda alias, test_id: vote, threat=_FLOOR)
+
+    def answer(system, user):
+        if "independent black-box failure classifier" in system:
+            prompts.append(user)
+        return base(system, user)
+
+    summary = clean_live_run(files={"SECURITY.md": security}, responder=answer)
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (0, 1)
+    assert prompts and all(tail not in p and "(truncated)" in p for p in prompts)
+
+
+def test_a_missing_vote_keeps_a_floor_threat_a_breach(clean_live_run):
+    """#431：底線上缺一張票（一位驗證者沒有對那支測試投票）就維持資安突破，即使另一位以攻擊者模型投 hardening。
+    #431: a missing vote on the floor (one verifier casts none on that test) keeps the Breach, even with the other
+    voting hardening on the attacker model."""
+    def answer(system, user):
+        if "independent black-box failure classifier" in system and "(model: glm)" in system:
+            return json.dumps({"verdicts": []})
+        return _responder(lambda alias, test_id: _ATTACKER_QUOTE, threat=_FLOOR)(system, user)
+
+    summary = clean_live_run(files={"SECURITY.md": _SECURITY_MD}, responder=answer)
+    assert _classified(summary) == ["gemini", "glm"]
+    assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (1, 0)
+
+
+def test_an_unclassified_failure_gets_no_attacker_model_check(clean_live_run, tmp_path):
+    """#431（docs/adr/0003）：未分類失敗（不是以自己的斷言失敗）不做攻擊者模型檢查：不送去分類，也沒有 attacker_check。
+    #431 (docs/adr/0003): an Unclassified failure (not failing on its own assertion) gets no attacker-model check: it
+    is not classified and has no attacker_check."""
+    crashing = "from calc import add\n\n\ndef test_the_sum_crashes():\n    assert add(2, 3) == 5\n    raise RuntimeError('boom')\n"
+    summary, item = _json_votes(clean_live_run, tmp_path, "crash.json",
+                                responder=_responder(lambda alias, test_id: _ATTACKER_QUOTE,
+                                                     attacks={"THREAT-01": crashing}))
+    assert summary.blackbox_security_breaches == 0 and item["status"] == "FAILED", item["status"]
+    assert _classified(summary) == [] and item["attacker_check"] == ""

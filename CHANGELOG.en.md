@@ -8,7 +8,21 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
+- `global.trust_boundary_docs` (default `["SECURITY.md"]`) names the documents in which the target declares its trust boundaries, as paths relative to the target (#431, `docs/adr/0003-attacker-model-check-before-a-breach.md`). Threat modeling and Hardening classification read them as untrusted content, each capped at 4,000 tokens in a prompt. A missing or unreadable one, or one reached through a symlink, is skipped. An absolute path, a path leaving the target or a file listed twice is a `ConfigError` (exit 5). It is a security-sensitive key: a discovered config that sets it to anything but the bundled value exits 5.
+
+- Each modeled threat carries `assumed_attacker`, the attacker it assumes; the threat model only annotates it and never leaves a threat out for a declaration (#431).
+
+- The Markdown report has an "Attacker-model check" section, and `report.json` carries the same data: each black-box failure that would be a Breach has `attacker_check`, the attacker it assumed and the check's result (demoted, kept as a Breach, or not checked and why); a vote whose basis or quote failed shows the verifier, the claimed `source` and `check_failure`; `summary.run.declarations` lists the documents read, skipped (with the reason) and cut in prompts (with their estimated tokens) (#431).
+
 - `models.<alias>.send_temperature`: with `false`, the alias's calls (primary and `fallback_model`, in a run and in `--check-models`) carry no `temperature`. `claude-sonnet-5-5` rejects it on the Anthropic API and on Bedrock, and so does Haiku 5.5 on Bedrock ("`temperature` is deprecated for this model"), and litellm's `drop_params` does not drop it, so these models could not be used. The bundled `claude` alias (`claude-sonnet-5-5`) now sets `send_temperature: false`; it used to fail on every call and answer through its `claude-haiku-4-5-20251001` fallback. Anything but `true` / `false` is a `ConfigError` (exit 5), and so is `send_temperature: false` with a `temperature` in `extra_params`, which would put it back. Cache keys of requests that still send `temperature` are unchanged (#429).
+
+### Changed
+
+- A `hardening` vote now names its basis, `never_promised` or `attacker_model`, and quotes at least 20 non-whitespace characters from a target code file or a `trust_boundary_docs` document, with that file's path. The quote must appear verbatim once whitespace is normalized; a vote whose basis or quote fails counts as `unsure` (#431). A vote without them, which used to count, no longer does.
+
+- A threat on the deterministic floor is now sent to classification when at least 2 verifiers can be asked, and is demoted only when every one votes `hardening` on `attacker_model` with a quote that passes; the Verdict is then `NEEDS_FIXES`, never a pass. A failure with no matching threat, or a floor threat with fewer than 2 verifiers, is still never classified (#431). In MultiAgentZeta's live run, 10 of the 18 Breaches were on the floor and no verifier was asked.
+
+- `--estimate` counts the floor's failures in the Hardening classification rows when at least 2 verifiers can be asked: threats × `failed_share`, without `off_floor_share` (#431). The row's basis, for example `Hardening classification: ~1.2 failure(s) off the floor (8 threat(s) × failed_share 0.3 × off_floor_share 0.5) / 15 per call`, then reads `Hardening classification: ~2.4 failure(s), the floor included (8 threat(s) × failed_share 0.3) / 15 per call`; with fewer than 2 verifiers it keeps the old wording.
 
 ### Fixed
 

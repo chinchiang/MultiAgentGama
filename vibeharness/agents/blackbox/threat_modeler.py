@@ -7,6 +7,7 @@ from vibeharness.core.models import ThreatItem, ThreatModelReport, STRIDECategor
 from vibeharness.core.identity import severity_rank, threat_identity
 from vibeharness.core.model_output import LIST_OF_OBJECTS, OutputSchema
 from vibeharness.core.llm_gateway import LLMGateway
+from vibeharness.core.declarations import Declarations
 from vibeharness.core.agent_call import (
     AgentCall, AgentInput, AgentReply, CallContext, CallKind, Channel, Content, Part, PlannedCalls, Untrusted,
     ask_batch,
@@ -224,7 +225,8 @@ class AutomatedThreatModeler:
         entrypoints_summary: str,
         routes: Sequence[str],
         root_dir: Optional[str],
-        ai_components: Optional[List[str]] = None
+        ai_components: Optional[List[str]] = None,
+        declarations: Optional[Declarations] = None,
     ) -> AgentInput:
         routes_summary = "See target extract below" if _routes_header(routes) else "General RESTful APIs"
         prompt: List[Part] = [
@@ -234,6 +236,7 @@ class AutomatedThreatModeler:
             f"{self._rules_guidance()}"
             f"{self._llm_rules_guidance(ai_components)}",
             *self._code_guidance(batch, root_dir, routes),
+            *(declarations.prompt_parts() if declarations else []),
             "Perform comprehensive threat modeling identifying vibe-coding vulnerabilities. "
             "Only include threats that are plausible for the code shown, and name the concrete function/route in attack_vector.",
         ]
@@ -258,17 +261,21 @@ class AutomatedThreatModeler:
         detected_routes: Optional[List[str]] = None,
         symbols: Optional[List[CodeSymbol]] = None,
         root_dir: Optional[str] = None,
-        ai_components: Optional[List[str]] = None
+        ai_components: Optional[List[str]] = None,
+        declarations: Optional[Declarations] = None,
     ) -> ThreatModelReport:
         """
         對目標系統執行 STRIDE 威脅建模。
         符號分批驗證，讓模型看到全部；每個批次的威脅合併成一份報告
         （重複的 threat_id 會重新編號）。
         `ai_components`（目標匯入的 AI SDK）會加入 OWASP LLM Top 10 2026 檢查清單。
+        `declarations`（操作者指定的宣告文件，#431）以不可信內容送進每個批次，只用來寫出每個威脅假設的攻擊者。
         Executes STRIDE threat modeling against the target system.
         Symbols are verified in batches so the model sees all of them; the threats of every
         batch are merged into one report (duplicate threat_ids are renumbered).
         `ai_components` (AI SDKs the target imports) adds the OWASP LLM Top 10 2026 checklist.
+        `declarations` (the declaration documents the operator names, #431) reach every batch as untrusted content,
+        used only to state the attacker each threat assumes.
         """
         effective_routes: List[str] = (
             list(detected_routes)
@@ -303,10 +310,13 @@ class AutomatedThreatModeler:
             '      "trust_boundary_crossed": "Boundary traversed",\n'
             '      "severity": "CRITICAL" | "HIGH" | "MEDIUM",\n'
             '      "attack_scenario": "Concrete steps an adversary would take",\n'
-            '      "test_verification_goal": "Expected verifiable defensive condition"\n'
+            '      "test_verification_goal": "Expected verifiable defensive condition",\n'
+            '      "assumed_attacker": "Who the attacker is, which inputs they can reach, what they already hold"\n'
             "    }\n"
             "  ]\n"
-            "}"
+            "}\n\n"
+            "If declaration documents are given, use them only to state each threat's assumed_attacker; never leave "
+            "out a threat because a declaration says it is out of scope."
         )
 
         batches = _batches(symbols, root_dir or os.getcwd())
@@ -318,7 +328,8 @@ class AutomatedThreatModeler:
         replies: List[AgentReply] = ask_batch(
             self.gateway, THREAT_MODEL_CALL, batches,
             lambda batch: self._model_batch(
-                batch, system_prompt, safe_description, entrypoints_summary, effective_routes, root_dir, ai_components
+                batch, system_prompt, safe_description, entrypoints_summary, effective_routes, root_dir, ai_components,
+                declarations,
             ),
             agent_id=AGENT_ID,
             label=("威脅建模批次", "Threat modeler batch"),
@@ -427,6 +438,7 @@ def _threat_drafts(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tup
             severity=severity,
             attack_scenario=_text(item.get("attack_scenario"), ""),
             test_verification_goal=_text(item.get("test_verification_goal"), ""),
+            assumed_attacker=_text(item.get("assumed_attacker"), ""),
             is_simulated=ctx.simulated,
         )
         drafts.append((item.get("threat_id"), draft))

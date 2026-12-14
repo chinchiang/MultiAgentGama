@@ -9,6 +9,7 @@ import pytest
 
 from config_files import load_config, write_config
 from vibeharness.agents.blackbox import hardening, scenario_builder, threat_modeler
+from vibeharness.core.declarations import Declarations
 from vibeharness.agents.blackbox.hardening import HardeningClassifier
 from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
 from vibeharness.agents.blackbox.threat_modeler import AutomatedThreatModeler
@@ -264,12 +265,12 @@ def _failure(i, threat_id):
                                is_security_exploit_confirmed=True, source_ref=threat_id)
 
 
-def test_hardening_plan_is_one_call_per_verifier_and_batch_of_failures_off_the_floor(scripted):
-    """強化建議分類的計畫（#234）：每位驗證者（排除攻擊合成的模型）每 TESTS_PER_CALL 支失敗一次呼叫；底線上的失敗
-    不送出，所以計畫只算底線以外的失敗。計畫的呼叫數等於 classify 實際送出的。
+def test_hardening_plan_is_one_call_per_verifier_and_batch_of_failures(scripted):
+    """強化建議分類的計畫（#234）：每位驗證者（排除攻擊合成的模型）每 TESTS_PER_CALL 支失敗一次呼叫；可問的驗證者至少
+    2 位時，底線上的失敗也送出（#431），所以計畫算的是全部的失敗。計畫的呼叫數等於 classify 實際送出的。
     The Hardening classification plan (#234): one call per verifier (the synthesizer's model left out) per
-    TESTS_PER_CALL failures; failures on the floor are never sent, so the plan counts only those off the floor. The
-    planned calls equal those classify actually sends."""
+    TESTS_PER_CALL failures; with at least 2 verifiers to ask, failures on the floor are sent too (#431), so the plan
+    counts every failure. The planned calls equal those classify actually sends."""
     transport = scripted({"whitebox_verifier_*": _defect_votes})
     gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
     classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
@@ -277,21 +278,23 @@ def test_hardening_plan_is_one_call_per_verifier_and_batch_of_failures_off_the_f
     # among the classifiers
     assert gateway.settings.alias_for(hardening.SYNTHESIZER_AGENT) == "deepseek"
     assert "deepseek" not in classifier.verifiers.values() and len(classifier.verifiers) >= 2, classifier.verifiers
-    off_floor = hardening.TESTS_PER_CALL + 2  # 每位驗證者兩次呼叫 ／ two calls per verifier
+    # 加上底線上的 3 支，每位驗證者兩次呼叫 ／ With the 3 on the floor, two calls per verifier
+    off_floor = hardening.TESTS_PER_CALL - 1
     threats = [_threat(i) for i in range(off_floor)] + [
         _threat(f"F{i}").model_copy(update={"stride_category": STRIDECategory.INFORMATION_DISCLOSURE}) for i in range(3)]
     results = [_failure(i, t.threat_id) for i, t in enumerate(threats)]
     assert sum(hardening.on_the_floor(t) for t in threats) == 3  # 前提 ／ premise
-    plans = classifier.plan(off_floor)
+    plans = classifier.plan(len(results))
     classifier.classify(results, [], threats, [], None)
     assert _planned(plans) == _actual(transport) == Counter({(a, m): 2 for a, m in classifier.verifiers.items()})
     assert not any(p.exact for p in plans)
-    assert {(p.kind, p.assigned, p.per_call) for p in plans} == {(CallKind.HARDENING, off_floor, hardening.TESTS_PER_CALL)}
-    # 實際列給每位驗證者的失敗數就是底線以外的那些 ／ The failures actually listed to each verifier are those off the floor
+    assert {(p.kind, p.assigned, p.per_call) for p in plans} == {
+        (CallKind.HARDENING, len(results), hardening.TESTS_PER_CALL)}
+    # 實際列給每位驗證者的失敗數就是全部的失敗 ／ The failures actually listed to each verifier are all of them
     listed = Counter()
     for r in transport.requests:
         listed[r.model_alias] += len(_LISTED_RE.findall(r.messages[1]["content"]))
-    assert set(listed.values()) == {off_floor}
+    assert set(listed.values()) == {len(results)}
     assert set(_planned(classifier.plan(0)).values()) == {0}
 
 
@@ -314,13 +317,17 @@ def test_the_hardening_classifier_accepts_quoted_indices_and_rejects_booleans(sc
     不會被讀成 1 而對第二支測試投票。
     The classifiers parse a vote's index like the verifiers do (#249, core/votes.py): a quoted " 0 " is a vote on the
     first test, and True is not an index, so it is not read as 1 and does not vote on the second test."""
-    answer = {"verdicts": [{"index": " 0 ", "verdict": "Hardening ", "reason": "r"},
-                           {"index": True, "verdict": "hardening", "reason": "r"}]}
+    # 票附上依據與宣告文件裡的引文，這樣它們通過檢查（#431），這裡測的只是索引 ／ The votes carry a basis and a quote
+    # from a declaration document so they pass the check (#431); what this tests is the index alone
+    quote = {"basis": "attacker_model", "source": "SECURITY.md", "quote": "The caller is trusted with its own data."}
+    answer = {"verdicts": [{"index": " 0 ", "verdict": "Hardening ", "reason": "r", **quote},
+                           {"index": True, "verdict": "hardening", "reason": "r", **quote}]}
     gateway = LLMGateway(CONFIG, execution_mode="live", transport=scripted({"whitebox_verifier_*": answer}))
     classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
     threats = [_threat(0), _threat(1)]
     assert not any(hardening.on_the_floor(t) for t in threats)  # 前提：兩支都送去分類 ／ premise: both are classified
-    first, second = classifier.classify([_failure(0, "T0"), _failure(1, "T1")], [], threats, [], None)
+    declarations = Declarations(texts={"SECURITY.md": "The caller is trusted with its own data."})
+    first, second = classifier.classify([_failure(0, "T0"), _failure(1, "T1")], [], threats, [], None, declarations)
     assert first.is_hardening_recommendation and {v.verdict for v in first.hardening_votes} == {"hardening"}, first
     assert not second.is_hardening_recommendation and not second.hardening_votes, second
 

@@ -65,6 +65,15 @@ class VerificationVote(BaseModel):
     model_name: Optional[str] = None
     verdict: str
     reason: str = ""
+    # 強化建議分類的 hardening 票（#431，docs/adr/0003）：依據（"never_promised" 或 "attacker_model"）、聲稱的出處（相對於
+    # 目標的路徑）與引文；`check_failure` 不為空時，依據或引文沒通過檢查，這張票已改記為 unsure
+    # A Hardening classification's hardening vote (#431, docs/adr/0003): its basis ("never_promised" or
+    # "attacker_model"), the source it claims (a path relative to the target) and its quote; a non-empty
+    # `check_failure` means the basis or the quote failed the check, and the vote now counts as unsure
+    basis: str = ""
+    source: str = ""
+    quote: str = ""
+    check_failure: str = ""
 
 
 class ReviewFinding(BaseModel):
@@ -127,6 +136,12 @@ class ThreatItem(BaseModel):
     severity: FindingSeverity
     attack_scenario: str
     test_verification_goal: str
+    # 這個威脅假設的攻擊者：他是誰、能碰到哪些輸入、原本已經掌握什麼（GLOSSARY：Attacker model；#431）。威脅建模只標註，
+    # 不因宣告的信任邊界而少建威脅；模型沒寫時是空字串
+    # The attacker this threat assumes: who they are, which inputs they reach and what they already hold (GLOSSARY:
+    # Attacker model; #431). Threat modeling only annotates it and never models fewer threats for a declared trust
+    # boundary; empty when the model wrote none
+    assumed_attacker: str = ""
     # 由離線模擬引擎產生時為 True：其標題／攻擊向量是 `bi()` 雙語字串，進指紋時只取英文半
     # True when produced by the offline simulation engine: its title / attack vector are bilingual `bi()` strings
     # and contribute their English half to fingerprints
@@ -208,6 +223,11 @@ class TestExecutionResult(BaseModel):
     # 驗證者對這個失敗的分類票（defect／hardening／unsure）；沒有分類過時是空的
     # The verifiers' classification votes on this failure (defect / hardening / unsure); empty when it was not classified
     hardening_votes: List[VerificationVote] = Field(default_factory=list)
+    # 本來會算資安突破的失敗，攻擊者模型檢查的結果（雙語；#431 Expected 1）：已降級、維持資安突破或沒有檢查，附上原因；
+    # 其他結果是空字串
+    # For a failure that would be a Breach, the result of the attacker-model check (bilingual; #431 Expected 1):
+    # demoted, kept as a Breach or not checked, with the reason; empty on other results
+    attacker_check: str = ""
     reproduction_poc: Optional[str] = None
     source_ref: Optional[str] = None
     language: str = "python"
@@ -324,6 +344,28 @@ class StaticFinding(BaseModel):
     affects_review_integrity: bool = False
 
 
+class DeclarationSkip(BaseModel):
+    """略過的宣告文件與原因（雙語；#431）。 ／ A skipped declaration document and why (bilingual; #431)."""
+    path: str
+    reason: str
+
+
+class DeclarationCut(BaseModel):
+    """送進提示時被截斷的宣告文件與它原本估計的 token 數（#431）；上限是 core/declarations.py 的 DECLARATION_TOKENS。
+    A declaration document cut in prompts, with its original estimated tokens (#431); the cap is DECLARATION_TOKENS
+    in core/declarations.py."""
+    path: str
+    tokens: int
+
+
+class DeclarationReport(BaseModel):
+    """這次執行讀到、略過與截斷的宣告文件（global.trust_boundary_docs；#431，docs/adr/0003）。
+    The declaration documents this run read, skipped and cut (global.trust_boundary_docs; #431, docs/adr/0003)."""
+    read: List[str] = Field(default_factory=list)
+    skipped: List[DeclarationSkip] = Field(default_factory=list)
+    truncated: List[DeclarationCut] = Field(default_factory=list)
+
+
 class RunMetadata(BaseModel):
     """產生這份報告的是什麼：日後讀取報告時，需要靠它把判定對應回 harness 版本、
     模式與目標的修訂版本（稽核軌跡）。
@@ -341,6 +383,8 @@ class RunMetadata(BaseModel):
     mutation_enabled: Optional[bool] = None  # 突變測試最終是否開啟 ／ whether mutation testing ended up on
     mutation_source: Optional[str] = None  # 開關的來源：cli／config／default ／ where the switch came from: cli / config / default
     node_runtime: Optional[str] = None  # 例如 JS/TS 測試有執行時為 "node v22.22.0"，否則為 None ／ e.g. "node v22.22.0" when JS/TS tests ran, else None
+    # 宣告文件的讀取情形（#431）；沒有載入過時是 None ／ How the declaration documents were read (#431); None when never loaded
+    declarations: Optional[DeclarationReport] = None
 
 
 class MutantResult(BaseModel):
