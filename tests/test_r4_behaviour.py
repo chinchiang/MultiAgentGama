@@ -243,6 +243,43 @@ def test_null_temperature_uses_the_default_and_never_sends_none(tmp_path, fake_l
     assert fake.calls[0]["temperature"] == DEFAULT_TEMPERATURE == 0.2
 
 
+@pytest.mark.parametrize("send, expected", [(False, None), (True, 0.7), ("unset", 0.7)])
+def test_send_temperature_false_leaves_temperature_out_of_the_call(tmp_path, fake_live, send, expected):
+    """`models.<alias>.send_temperature: false` 讓那個別名的呼叫不帶 temperature（`claude-sonnet-5-5` 拒絕它，#429）；
+    true 或沒設時照舊送出代理的 temperature。
+    `models.<alias>.send_temperature: false` leaves temperature out of that alias's calls (`claude-sonnet-5-5`
+    rejects it, #429); true or unset still sends the agent's temperature."""
+    fake = fake_live(lambda system, user: '{"ok": true}')
+    model = {"model": "bedrock/global.anthropic.claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY"}
+    if send != "unset":
+        model["send_temperature"] = send
+    gateway = LLMGateway(_config_file(tmp_path, {"execution_mode": "live"}, models={"claude": model},
+                                      agents={"a": {"model_alias": "claude", "temperature": 0.7}}))
+    gateway.generate("a", "s", "u", schema=OutputSchema(required={"ok": ANY}))
+    assert fake.calls[0].get("temperature") == expected, fake.calls[0]
+
+
+def test_send_temperature_false_leaves_temperature_out_of_the_fallback_call_too(tmp_path, fake_live):
+    """主模型失敗、改試 fallback_model 時，那次呼叫一樣不帶 temperature（#429）。
+    When the primary fails and fallback_model is tried, that call leaves temperature out too (#429)."""
+    attempts = []
+
+    def responder(system, user):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("primary down")
+        return '{"ok": true}'
+
+    fake = fake_live(responder)
+    model = {"model": "bedrock/global.anthropic.claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY",
+             "fallback_model": "bedrock/global.anthropic.claude-haiku-5-5", "send_temperature": False}
+    gateway = LLMGateway(_config_file(tmp_path, {"execution_mode": "live"}, models={"claude": model},
+                                      agents={"a": {"model_alias": "claude", "temperature": 0.7}}))
+    gateway.generate("a", "s", "u", schema=OutputSchema(required={"ok": ANY}))
+    assert [c["model"] for c in fake.calls] == [model["model"], model["fallback_model"]], fake.calls
+    assert all("temperature" not in c for c in fake.calls), fake.calls
+
+
 # --- 5. 啟動時檢查模型定義 ---------------------------------------------------------------------------------
 # --- 5. Model definitions are checked at start-up ----------------------------------------------------------
 
@@ -256,6 +293,51 @@ def test_bad_model_entries_are_config_errors(tmp_path, entry, needle):
     never-read base_url are a ConfigError at start-up."""
     with pytest.raises(ConfigError, match=needle):
         LLMGateway(_config_file(tmp_path, models={"m": entry}, agents={}))
+
+
+@pytest.mark.parametrize("value", ["no", 0, None, "false"])
+def test_a_send_temperature_that_is_not_a_boolean_is_a_config_error(tmp_path, value):
+    """`send_temperature` 只能是 true 或 false：字串、數字與 null 在啟動時就是 ConfigError，不會到呼叫時才被當成
+    「送」或「不送」（#429）。
+    `send_temperature` is true or false only: a string, a number or null is a ConfigError at start-up rather than
+    being read as "send" or "do not send" at call time (#429)."""
+    entry = {"model": "openai/x", "api_key_env": "X", "send_temperature": value}
+    with pytest.raises(ConfigError, match="models.m.send_temperature"):
+        LLMGateway(_config_file(tmp_path, models={"m": entry}, agents={}))
+
+
+def test_send_temperature_false_with_a_temperature_in_extra_params_is_a_config_error(tmp_path):
+    """`send_temperature: false` 又在 `extra_params` 寫了 temperature，兩個設定互相矛盾：extra_params 在之後才併入，會把
+    temperature 加回去，所以啟動時就是 ConfigError，不會悄悄以其中一個為準（#429 審查）。
+    `send_temperature: false` with a temperature in `extra_params` contradicts itself: extra_params is merged later and
+    would put temperature back, so it is a ConfigError at start-up rather than one of them silently winning (#429
+    review)."""
+    entry = {"model": "openai/x", "api_key_env": "X", "send_temperature": False, "extra_params": {"temperature": 1}}
+    with pytest.raises(ConfigError, match="models.m.send_temperature"):
+        LLMGateway(_config_file(tmp_path, models={"m": entry}, agents={}))
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_discovered_config_may_set_send_temperature(value):
+    """自動發現的 `vibeharness.yaml` 可以設 `send_temperature`：它只會少送一個參數，不改端點、憑證或花費，所以不算
+    安全敏感鍵（#429）。
+    A discovered `vibeharness.yaml` may set `send_temperature`: it only leaves a parameter out and changes no endpoint,
+    credential or spend, so it is no security-sensitive key (#429)."""
+    reference = load_config_file(DEFAULT_CONFIG_PATH)
+    config = yaml.safe_load(yaml.safe_dump(reference))
+    for alias in ("claude", "gemini"):
+        config["models"][alias]["send_temperature"] = value
+    assert discovered_config_violations(config, reference) == []
+
+
+def test_the_bundled_claude_alias_does_not_send_temperature():
+    """內建設定的 claude 別名（`claude-sonnet-5-5`）拒絕 temperature，所以設成 `send_temperature: false`；其他別名沒有
+    設這個鍵，照舊送出（#429）。
+    The bundled config's claude alias (`claude-sonnet-5-5`) rejects temperature, so it is set to
+    `send_temperature: false`; no other alias sets the key, so they still send it (#429)."""
+    models = load_config_file(DEFAULT_CONFIG_PATH)["models"]
+    assert models["claude"]["send_temperature"] is False
+    assert {alias for alias, info in models.items() if "send_temperature" in info} == {"claude"}
 
 
 def test_a_model_entry_without_a_model_exits_5_from_the_cli(monkeypatch, tmp_path):

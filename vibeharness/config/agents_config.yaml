@@ -89,6 +89,11 @@ models:
     api_key_env: "ANTHROPIC_API_KEY"
     fallback_model: "claude-haiku-4-5-20251001"
     provider: "anthropic"
+    # claude-sonnet-5-5 拒絕 temperature（「`temperature` is deprecated for this model」），所以不送；
+    # 主模型與 fallback 都適用（#429）
+    # claude-sonnet-5-5 rejects temperature ("`temperature` is deprecated for this model"), so it is not sent;
+    # this applies to the primary and the fallback alike (#429)
+    send_temperature: false
 
   glm:
     # 智譜 AI／Z.AI 的 GLM，經 litellm 的 zai provider ／ Zhipu AI / Z.AI GLM via litellm's zai provider

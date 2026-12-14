@@ -30,7 +30,7 @@ from vibeharness.core.settings import (  # noqa: F401
     Overrides, RESERVED_EXTRA_PARAMS,
     Settings, UNCONFIGURED_ALIAS,
     is_reserved_extra_param,
-    load_settings,
+    load_settings, sends_temperature,
     prepare_cache_dir,
 )
 from vibeharness.core.i18n import bi, en_only, zh_only
@@ -69,9 +69,15 @@ class ResponseCache:
         # The endpoint identity (api_base, AWS region / profile, key env var) is part of the key: the same
         # model string pointed at another endpoint or account must not be served the previous endpoint's answer
         endpoint = json.dumps({k: model_info.get(k) for k in _ENDPOINT_IDENTITY_KEYS}, sort_keys=True, default=str)
+        # send_temperature: false 的請求不帶 temperature（#429）：鍵裡換成固定的標記，和帶 temperature 的請求分開，
+        # 也不隨沒送出的代理 temperature 改變；其他請求的鍵維持原樣，既有快取照樣命中
+        # A request with send_temperature: false carries no temperature (#429): the key holds a fixed tag instead,
+        # apart from requests with temperature and unchanged by the agent temperature that is never sent; every other
+        # request keeps its key, so existing cache entries still hit
+        temperature_part = "temperature=not sent" if not sends_temperature(model_info) else repr(float(temperature))
         items = [
             model_alias, str(model_info.get("model")), str(model_info.get("fallback_model")),
-            repr(float(temperature)), str(max_output_tokens),
+            temperature_part, str(max_output_tokens),
             json.dumps(model_info.get("extra_params") or {}, sort_keys=True, default=str), endpoint,
             system_prompt, user_prompt,
         ]
@@ -675,6 +681,13 @@ class LLMGateway:
             "num_retries": self.settings.max_retries,
             "max_tokens": self._max_output_tokens(model_info),
         }
+        # 有些模型拒絕 temperature（`claude-sonnet-5-5`：「`temperature` is deprecated for this model」），litellm 卻不知道，
+        # drop_params 拿不掉它：send_temperature: false 時主模型與 fallback 都不送（#429）
+        # Some models reject temperature (`claude-sonnet-5-5`: "`temperature` is deprecated for this model") and litellm
+        # does not know it, so drop_params cannot remove it: with send_temperature: false neither the primary nor the fallback
+        # gets it (#429)
+        if not sends_temperature(model_info):
+            del kwargs["temperature"]
         if env_var:
             kwargs["api_key"] = os.getenv(env_var)
         if aws_profile:

@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- `models.<alias>.send_temperature`: with `false`, the alias's calls (primary and `fallback_model`, in a run and in `--check-models`) carry no `temperature`. `claude-sonnet-5-5` rejects it on the Anthropic API and on Bedrock, and so does Haiku 5.5 on Bedrock ("`temperature` is deprecated for this model"), and litellm's `drop_params` does not drop it, so these models could not be used. The bundled `claude` alias (`claude-sonnet-5-5`) now sets `send_temperature: false`; it used to fail on every call and answer through its `claude-haiku-4-5-20251001` fallback. Anything but `true` / `false` is a `ConfigError` (exit 5), and so is `send_temperature: false` with a `temperature` in `extra_params`, which would put it back. Cache keys of requests that still send `temperature` are unchanged (#429).
+
 ### Fixed
 
 - The pre-run check for generated Python tests no longer counts a call to `pytest.raises`, `warns` or `deprecated_call` that is never used, nor any `pytest.approx`, as an assertion. A bare `pytest.raises(ValueError)` only builds a context manager that is never entered, so a test that checked nothing passed the check and ran as PASSED, read as a defended boundary. These three now count only when they refer to pytest (`pytest.<name>` under `import pytest`, `import pytest as x` or `import pytest.<sub>`, or a name imported from pytest, renamed with `as` or not, which master did not count) and are the context of a `with` item or are given a callable (`pytest.raises(ValueError, f, 1)`); a `pytest.raises` stored in a variable before its `with`, or entered through `ExitStack.enter_context`, is refused too. `pytest.approx` counts only through the `assert` that compares it (`self.assertEqual` and mock assertions do not count); a call named `fail` counts as before, on any object. Such a test is now refused as having no assertion and reported as not executable (#403).
