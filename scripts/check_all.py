@@ -10,7 +10,9 @@
 `TOTAL` 覆蓋率與通過數、golden 的差異數與每一種差異、red-on-base 的 `red=N green=M skipped=K hang=H` 與每一行結果，
 不截斷）；某一步失敗卻沒有任何關鍵行時，留它的最後 20 行。摘要的倒數第二行是結論行，最後一行是 `exit=<結束碼>`：
 `grep '^exit='` 就知道跑完了沒，中斷時沒有這一行（步驟輸出裡以 `exit=` 開頭的行，摘要裡前面加兩個空白）。
-每一步的完整輸出寫在同名的 `.full.log`。
+每一步的完整輸出寫在同名的 `.full.log`。stdout 與 stderr 要導到別的檔案（例如
+`> scratch/checks-<sha>.stdout 2>&1`）：導到摘要 log 或 `.full.log` 本身時，兩個寫入者會互相覆蓋，連最後的 `exit=`
+行都可能被蓋掉，所以 script 在開檔之前就拒絕，一步都不跑（#427）。
 
 golden、test_sdist 與 red-on-base 都讀工作目錄，跑的時候不要改檔案。每一個有跑的步驟跑完，都比對 HEAD、
 `git diff HEAD` 與未追蹤檔案的清單和內容（git 忽略的不算，例如 `scratch/` 裡的 log；script 自己寫的 log 放在哪裡
@@ -27,7 +29,7 @@ while listing untracked files: <git 的警告>」。git 的警告每一行各算
 
 結束碼：0 每一個有跑的步驟都是 0；1 有步驟不是 0 或逾時（red-on-base 有綠燈或略過的測試時也是 1，要讀 log 判斷
 那些是不是預期中的守護）；2 無法檢查：跑的期間工作目錄、HEAD、`--against` 的 ref 或 `origin/master` 變了，或開始時
-就有讀不到的未追蹤檔案、或 git 列出未追蹤檔案時有警告。
+就有讀不到的未追蹤檔案、或 git 列出未追蹤檔案時有警告，或 stdout／stderr 就是自己的摘要 log 或 `.full.log`。
 
 用法：
     python scripts/check_all.py [--against master] [--skip STEP ...] [--timeout 1800] [--log PATH]
@@ -48,7 +50,9 @@ red-on-base's `red=N green=M skipped=K hang=H` and every result line, never cut)
 last 20 lines. The summary's last line but one is the verdict and its last line is `exit=<exit code>`, so
 `grep '^exit='` tells whether the run is over; an interrupted run has no such line (a line of step output starting
 with `exit=` is indented by two spaces in the summary). Each step's full output goes to
-the `.full.log` of the same name.
+the `.full.log` of the same name. Send stdout and stderr to another file (for example
+`> scratch/checks-<sha>.stdout 2>&1`): sent to the summary log or the `.full.log` itself, the two writers overwrite
+each other, the final `exit=` line included, so the script refuses before opening either log and runs no step (#427).
 
 golden, test_sdist and red-on-base read the working tree: change no file while they run. After each step that
 runs, the script compares HEAD, `git diff HEAD` and the list and content of untracked files (not those git ignores,
@@ -70,7 +74,7 @@ git printed them; when there is more than one, the first is named and "(+N more)
 Exit code: 0 every step that ran exited 0; 1 some step did not or timed out (red-on-base also exits 1 when a test is
 green or skipped, so read the log to judge whether those are expected guards); 2 it could not check: the working
 tree, HEAD, the `--against` ref or `origin/master` changed during the run, or at the start an untracked file could
-not be read or git warned while listing the untracked files.
+not be read or git warned while listing the untracked files, or stdout / stderr is its own summary log or `.full.log`.
 
 Usage:
     python scripts/check_all.py [--against master] [--skip STEP ...] [--timeout 1800] [--log PATH]
@@ -303,6 +307,30 @@ def _ref_state(repo: str, ref: str) -> str:
     return f"{done.returncode}\0{done.stdout}\0{done.stderr}"
 
 
+def _stream_on(paths: Sequence[str]) -> str:
+    """stdout 或 stderr 開著的就是 `paths` 裡某個檔案時，回傳「<stdout|stderr> is <path>」，否則回傳空字串（#427）。
+    比對裝置與 inode（`os.path.samestat`）。沒有作業系統 fd 的串流（例如 pytest 的 CaptureIO）或已經關閉的 fd 不可能是
+    那個檔案，所以略過；`os.stat` 讀不到的路徑（例如還不存在）也略過：不存在的路徑不可能是它，其他 stat 錯誤在接下來
+    開檔時就會出現。
+    "<stdout|stderr> is <path>" when stdout or stderr has one of `paths` open, else an empty string (#427), compared by
+    device and inode (`os.path.samestat`). A stream with no OS file descriptor (pytest's CaptureIO, say) or a closed
+    descriptor cannot be that file, so it is passed over; so is a path `os.stat` cannot read (one that does not exist
+    yet, say): a missing path cannot be that file, and any other stat error shows up when the log is opened next."""
+    for name in ("stdout", "stderr"):
+        try:
+            opened = os.fstat(getattr(sys, name).fileno())
+        except (AttributeError, OSError, ValueError):
+            continue
+        for path in paths:
+            try:
+                on_disk = os.stat(path)
+            except OSError:
+                continue
+            if os.path.samestat(opened, on_disk):
+                return f"{name} is {path}"
+    return ""
+
+
 def main(argv: Optional[List[str]] = None, repo: str = _REPO, run: Runner = run_command) -> int:
     """命令列進入點，回傳結束碼。
     Command-line entry point; returns the exit code."""
@@ -318,6 +346,15 @@ def main(argv: Optional[List[str]] = None, repo: str = _REPO, run: Runner = run_
     head = _short_head(repo)
     log = args.log or os.path.join(repo, "scratch", f"checks-{head}.log")
     full = os.path.splitext(log)[0] + ".full.log"
+    # stdout／stderr 就是自己的 log 時（`> scratch/checks-<sha>.log 2>&1`），兩個寫入者會互相覆蓋，連最後的 `exit=`
+    # 行都可能被蓋掉：在開檔（清空）之前就停下（#427）
+    # When stdout / stderr is one of its own logs (`> scratch/checks-<sha>.log 2>&1`), the two writers overwrite each
+    # other, the final `exit=` line included: stop before either log is opened (and truncated) (#427)
+    clash = _stream_on((log, full))
+    if clash:
+        print(f"could not check: {clash}; send stdout and stderr to another file "
+              f"(for example `> scratch/checks-<sha>.stdout 2>&1`) or pass --log", file=sys.stderr, flush=True)
+        return 2
     os.makedirs(os.path.dirname(os.path.abspath(log)), exist_ok=True)
     header = f"== HEAD {head} against {args.against}" + (" (uncommitted changes in the working tree)"
                                                           if _dirty(repo) else "")

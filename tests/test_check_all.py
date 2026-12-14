@@ -3,6 +3,7 @@
 names failures, timeouts and skipped steps."""
 
 import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -688,3 +689,65 @@ def test_a_log_at_a_tracked_file_in_the_repo_is_no_change(git_repo, tmp_path):
     assert _verdict(summary) == "== all steps exited 0", summary
     assert called == list(tool.STEP_NAMES), called
     assert code == 0, summary
+
+
+# --- stdout／stderr 導到檢查自己的 log（#427） ---------------------------------------------------------------
+# --- stdout / stderr sent to the check's own log (#427) ------------------------------------------------------
+
+def _main_with_stream_on(path, stream, monkeypatch, log, run):
+    """以開著 `path` 的檔案物件當 `sys.<stream>` 跑 `main()`，像 shell 的 `> path 2>&1`；回傳結束碼。
+    Runs `main()` with a file object open on `path` as `sys.<stream>`, like the shell's `> path 2>&1`; returns the
+    exit code."""
+    with open(path, "w", encoding="utf-8") as target, monkeypatch.context() as patch:
+        patch.setattr(sys, stream, target)
+        return tool.main(["--log", str(log)], repo=str(path.parent), run=run)
+
+
+@pytest.mark.parametrize("stream, target", [("stdout", "checks.log"), ("stderr", "checks.log"),
+                                            ("stdout", "checks.full.log"), ("stderr", "checks.full.log")])
+def test_stdout_or_stderr_on_the_check_s_own_log_stops_before_any_step(tmp_path, monkeypatch, stream, target):
+    """stdout 或 stderr 就是摘要 log（或 `.full.log`）時，兩個寫入者會互相覆蓋，摘要最後的 `exit=` 行可能被蓋掉
+    （`> scratch/checks-<sha>.log 2>&1` 就是這樣，#427）：一步都不跑，結束碼 2，那個檔案裡只有拒絕的說明（或什麼都沒有）。
+    When stdout or stderr is the summary log (or the `.full.log`), the two writers overwrite each other and the
+    summary's final `exit=` line can be lost (as `> scratch/checks-<sha>.log 2>&1` does, #427): no step runs, the exit
+    code is 2, and that file holds only the refusal (or nothing)."""
+    log = tmp_path / "checks.log"
+    path = tmp_path / target
+    run, called = _fake_runner({})
+    code = _main_with_stream_on(path, stream, monkeypatch, log, run)
+    text = path.read_text(encoding="utf-8")
+    assert called == [], called
+    assert code == 2, text
+    if stream == "stderr":
+        assert text.startswith("could not check: stderr is ") and str(path) in text, text
+    else:
+        assert text == "", text
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_stdout_or_stderr_on_another_file_runs_every_step(tmp_path, monkeypatch, stream):
+    """stdout 或 stderr 導到另一個檔案（`> scratch/checks-<sha>.stdout 2>&1`）時照常跑完每一步：防護只比對自己的兩個
+    log，不會把不相干的檔案當成衝突（#427）。兩個 log 都是前一次執行留下的、已經存在，比對才會走到它們。
+    With stdout or stderr sent to another file (`> scratch/checks-<sha>.stdout 2>&1`), every step runs as before: the
+    guard compares only its own two logs and does not take an unrelated file for a clash (#427). Both logs already
+    exist from an earlier run, so the comparison reaches them."""
+    log = tmp_path / "checks.log"
+    for old in (log, tmp_path / "checks.full.log"):
+        old.write_text("an earlier run\n", encoding="utf-8")
+        assert old.is_file()
+    run, called = _fake_runner({})
+    assert _main_with_stream_on(tmp_path / "checks.stdout", stream, monkeypatch, log, run) == 0
+    assert called == list(tool.STEP_NAMES), called
+    assert log.read_text(encoding="utf-8").splitlines()[-1] == "exit=0"
+
+
+def test_a_stdout_with_no_file_descriptor_runs_every_step(tmp_path, monkeypatch):
+    """沒有作業系統 fd 的 stdout（例如 `io.StringIO`、pytest 的 CaptureIO）不可能是摘要檔，照常跑完；`fileno()` 丟出的
+    `io.UnsupportedOperation` 不算衝突（#427）。
+    A stdout with no OS file descriptor (an `io.StringIO`, pytest's CaptureIO) cannot be the summary file, so the run
+    goes on; the `io.UnsupportedOperation` that `fileno()` raises is no clash (#427)."""
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    log = tmp_path / "checks.log"
+    run, called = _fake_runner({})
+    assert tool.main(["--log", str(log)], repo=str(tmp_path), run=run) == 0
+    assert called == list(tool.STEP_NAMES), called
