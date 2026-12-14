@@ -8,7 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Added
 
-- `global.trust_boundary_docs` (default `["SECURITY.md"]`) names the documents in which the target declares its trust boundaries, as paths relative to the target (#431, `docs/adr/0003-attacker-model-check-before-a-breach.md`). Threat modeling and Hardening classification read them as untrusted content, each capped at 4,000 tokens in a prompt. A missing or unreadable one, or one reached through a symlink, is skipped. An absolute path, a path leaving the target or a file listed twice is a `ConfigError` (exit 5). It is a security-sensitive key: a discovered config that sets it to anything but the bundled value exits 5.
+- `global.trust_boundary_docs` (default `["SECURITY.md"]`) names the documents in which the target declares its trust boundaries, as paths relative to the target (#431, `docs/adr/0003-attacker-model-check-before-a-breach.md`). Threat modeling and Hardening classification read them as untrusted content, each capped at 4,000 tokens in a prompt. A missing or unreadable one, or one reached through a symlink or a Windows junction, is skipped. An absolute path, a path leaving the target or a file listed twice is a `ConfigError` (exit 5). It is a security-sensitive key: a discovered config that sets it to anything but the bundled value exits 5.
 
 - Each modeled threat carries `assumed_attacker`, the attacker it assumes; the threat model only annotates it and never leaves a threat out for a declaration (#431).
 

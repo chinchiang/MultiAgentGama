@@ -388,6 +388,7 @@ MultiAgentGama/
 │   ├── test_shared_marks.py            # 共用 Node 標記依規則失敗、略過或執行，assert_only_gap 失敗時仍寫出兩邊的判定
 │   ├── test_threat_symbols.py          # 威脅文字指向哪些符號：攻擊腳本的程式碼與 SARIF 位置同一套規則、只寫路徑的路由、JS 的 `$`、較長的路徑不會對到較短的路由
 │   ├── test_transport.py               # 模型呼叫接縫：每次嘗試一個 ModelRequest、fallback、轉接器不可用、scripted fixture
+│   ├── test_untrusted_io.py            # read_untrusted_under（#434）：路徑上的 symlink（目錄或檔案）與跑出 root 的路徑一律拒絕，root 本身是 symlink 照樣可讀
 │   └── test_windows_env_limit.py       # Windows 環境變數上限 32767 字元：長字串參數改用短 ID，測試不會在 setup 就失敗
 ├── .pre-commit-config.yaml      # pre-commit：提交前執行 ruff（釘在 commit SHA）、mypy、repo 結構測試、bi() 英文半的檢查與 staged 的測試模組
 ├── CHANGELOG.md                 # 變更紀錄（正體中文）；CHANGELOG.en.md 為英文版

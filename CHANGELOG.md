@@ -8,7 +8,7 @@
 
 ### 新增
 
-- `global.trust_boundary_docs`（預設 `["SECURITY.md"]`）列出目標宣告信任邊界的文件，路徑相對於目標（#431，`docs/adr/0003-attacker-model-check-before-a-breach.md`）。威脅建模與強化建議分類以不可信內容讀它們，每份送進提示時最多 4,000 token。不存在、讀不了或要經過符號連結才讀得到的略過。絕對路徑、跑出目標的路徑或重複列出的檔案是 `ConfigError`（exit 5）。這是安全敏感鍵：探索到的設定檔把它設成內建值以外的值會 exit 5。
+- `global.trust_boundary_docs`（預設 `["SECURITY.md"]`）列出目標宣告信任邊界的文件，路徑相對於目標（#431，`docs/adr/0003-attacker-model-check-before-a-breach.md`）。威脅建模與強化建議分類以不可信內容讀它們，每份送進提示時最多 4,000 token。不存在、讀不了或要經過符號連結或 Windows junction 才讀得到的略過。絕對路徑、跑出目標的路徑或重複列出的檔案是 `ConfigError`（exit 5）。這是安全敏感鍵：探索到的設定檔把它設成內建值以外的值會 exit 5。
 
 - 每個建出的威脅帶著 `assumed_attacker`，也就是它假設的攻擊者；威脅建模只標註，不會因為宣告而少建威脅（#431）。
 
