@@ -1,13 +1,17 @@
 """不受信任檔案的安全讀取原語：拒絕 symlink／重新剖析點、FIFO／裝置等非一般檔案、硬連結（可選）與超過上限的檔案。
-供設定檔自動探索（`settings.py`）、沙盒報告讀回（`sandbox.py`）與 JS 涵蓋率 lcov 讀回（`jscoverage.py`）共用，
-避免設定載入器反向依賴 JS 涵蓋率模組。
+`read_untrusted_bytes` 只檢查路徑的最後一段；相對於某個 root 的路徑用 `read_untrusted_under`，它檢查每一段（#434）。
+供設定檔自動探索（`settings.py`）、沙盒報告讀回（`sandbox.py`）、JS 涵蓋率 lcov 讀回（`jscoverage.py`）、引文出處的
+目標程式碼檔（`agents/blackbox/hardening.py`）與宣告文件（`declarations.py`）共用，避免設定載入器反向依賴 JS 涵蓋率模組。
 Safe read primitives for untrusted files: refuses symlinks / reparse points, non-regular files such as FIFOs /
-devices, hard links (optional) and oversized files. Shared by config auto-discovery (`settings.py`), sandbox report
-readback (`sandbox.py`) and JS coverage lcov readback (`jscoverage.py`), eliminating the inverted settings -> jscoverage
-dependency."""
+devices, hard links (optional) and oversized files. `read_untrusted_bytes` checks only the last component of its
+path; a path relative to a root goes through `read_untrusted_under`, which checks every component (#434). Shared by
+config auto-discovery (`settings.py`), sandbox report readback (`sandbox.py`), JS coverage lcov readback
+(`jscoverage.py`), the target code files read as quote sources (`agents/blackbox/hardening.py`) and the declaration
+documents (`declarations.py`), eliminating the inverted settings -> jscoverage dependency."""
 import errno
 import logging
 import os
+import re
 import stat
 from typing import List, Optional, Tuple
 
@@ -22,6 +26,9 @@ logger = logging.getLogger("VibeHarness.UntrustedIO")
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 
 
+_SYMLINK = ("它是 symlink／重新剖析點", "it is a symbolic link / reparse point")
+
+
 def _reparse_point(st: os.stat_result) -> bool:
     """Windows 的重新剖析點（symlink、junction 等）；其他平台一律 False。
     A Windows reparse point (symlink, junction and so on); always False elsewhere."""
@@ -33,10 +40,13 @@ def read_untrusted_bytes(
 ) -> Tuple[Optional[bytes], Optional[Tuple[str, str]], bool]:
     """安全讀取不受信任來源的檔案位元組：回傳 `(bytes, None, True)`；檔案不存在時 `(None, None, False)`；
     被拒絕或無法讀取時 `(None, (中文原因, 英文原因), True)`。POSIX 以 `O_NOFOLLOW | O_NONBLOCK` 開啟，Windows 則在開啟前
-    以 `lstat` 拒絕 symlink／重新剖析點並在開啟後比對 `(st_dev, st_ino)`；只接受不超過 `max_bytes` 的一般檔案。
+    以 `lstat` 拒絕 symlink／重新剖析點並在開啟後比對 `(st_dev, st_ino)`；只接受不超過 `max_bytes` 的一般檔案。兩者都只
+    檢查 `path` 的最後一段：中間的目錄是 symlink 時會被跟著走，相對於 root 的路徑請用 `read_untrusted_under`（#434）。
     Safely reads bytes from an untrusted file: returns `(bytes, None, True)`; `(None, None, False)` when missing;
     `(None, (zh_reason, en_reason), True)` when refused or unreadable. Opens with `O_NOFOLLOW | O_NONBLOCK` on POSIX
-    and verifies `lstat` / `fstat` identity, accepting only regular files up to `max_bytes`."""
+    and verifies `lstat` / `fstat` identity, accepting only regular files up to `max_bytes`. On POSIX and on Windows
+    alike only the last component of `path` is checked: a directory on the way that is a symlink is followed, so a
+    path relative to a root belongs in `read_untrusted_under` (#434)."""
     try:
         before = os.lstat(path)
     except FileNotFoundError:
@@ -44,7 +54,7 @@ def read_untrusted_bytes(
     except OSError as e:
         return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
     if stat.S_ISLNK(before.st_mode) or _reparse_point(before):
-        return None, ("它是 symlink／重新剖析點", "it is a symbolic link / reparse point"), True
+        return None, _SYMLINK, True
     if not stat.S_ISREG(before.st_mode):
         return None, ("它不是一般檔案", "it is not a regular file"), True
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
@@ -55,7 +65,7 @@ def read_untrusted_bytes(
         return None, None, False
     except OSError as e:
         if e.errno == errno.ELOOP:  # 檢查之後才被換成 symlink ／ swapped for a symlink after the check
-            return None, ("它是 symlink／重新剖析點", "it is a symbolic link / reparse point"), True
+            return None, _SYMLINK, True
         return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
     try:
         st = os.fstat(fd)
@@ -82,6 +92,52 @@ def read_untrusted_bytes(
     finally:
         os.close(fd)
     return b"".join(chunks), None, True
+
+
+_SYMLINKED_DIRECTORY = ("路徑上的目錄是符號連結", "a directory on the path is a symlink")
+_OUTSIDE_ROOT = ("它在 root 之外", "it lies outside the root")
+_NOT_RELATIVE = ("它不是相對路徑", "it is not a relative path")
+
+
+def read_untrusted_under(
+    root: str, relative: str, max_bytes: int
+) -> Tuple[Optional[bytes], Optional[Tuple[str, str]], bool]:
+    """讀 `root` 底下以 `/` 分隔的相對路徑 `relative`（#434），回傳值與 `read_untrusted_bytes` 相同（硬連結同樣拒絕）。
+    `relative` 以 `/`、`\\` 開頭或帶磁碟代號時，不是相對路徑；正規化後的路徑上任何一段（每一層目錄與檔案本身）是
+    symlink／重新剖析點，或路徑（字面上或 realpath）跑出 `root`，都拒絕並寫出原因；`root` 本身是 symlink 沒關係，
+    比對的是兩邊的 realpath。其他情況照 `read_untrusted_bytes` 讀。
+    Reads the `/`-separated `relative` path under `root` (#434), with the same return as `read_untrusted_bytes` (hard
+    links refused too). A `relative` starting with `/` or `\\`, or carrying a drive letter, is not a relative path; a
+    symlink / reparse point on any component of the normalized path (each directory on the way and the file itself),
+    or a path that leaves `root` (literally or by realpath), is refused with the reason; `root` itself may be a
+    symlink, as the two realpaths are compared. Otherwise it reads as `read_untrusted_bytes` does."""
+    if relative.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", relative):
+        return None, _NOT_RELATIVE, True
+    base = os.path.abspath(root)
+    path = os.path.normpath(os.path.join(base, *relative.split("/")))
+    if os.path.commonpath([base, path]) != base:
+        return None, _OUTSIDE_ROOT, True
+    prefix = base
+    parts = os.path.relpath(path, base).split(os.sep)
+    for depth, part in enumerate(parts, 1):
+        prefix = os.path.join(prefix, part)
+        try:
+            st = os.lstat(prefix)
+        except FileNotFoundError:
+            return None, None, False
+        except OSError as e:
+            return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
+        if stat.S_ISLNK(st.st_mode) or _reparse_point(st):
+            return None, _SYMLINK if depth == len(parts) else _SYMLINKED_DIRECTORY, True
+    # 每一段都 lstat 過、沒有 symlink 時，realpath 不會跑出 root：這一道只在逐段檢查之後被換掉（競態）或掛載點時
+    # 才有作用，是縱深防禦；之後開檔前目錄仍可能被換掉（要逐層 openat 才守得住，#434 不做）
+    # With every component lstat-ed and no symlink found, the realpath cannot leave root: this check only matters when
+    # something was swapped after the walk (a race) or for a mount point, as defence in depth; a directory may still be
+    # swapped before the open below (only a per-level openat would guard that, not done in #434)
+    real_root = os.path.realpath(base)
+    if os.path.commonpath([real_root, os.path.realpath(path)]) != real_root:
+        return None, _OUTSIDE_ROOT, True
+    return read_untrusted_bytes(path, max_bytes)
 
 
 def read_untrusted_file(path: str, max_bytes: int) -> Tuple[Optional[str], Optional[str]]:

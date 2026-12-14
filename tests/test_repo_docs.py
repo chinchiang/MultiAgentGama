@@ -611,6 +611,66 @@ def test_core_modules_other_than_harness_never_import_agents():
     assert non_orchestrator_agent_imports() == []
 
 
+def _is_os_path_join(node):
+    """`node` 是 `os.path.join(...)` 呼叫。 ／ `node` is an `os.path.join(...)` call."""
+    func = node.func if isinstance(node, ast.Call) else None
+    return (isinstance(func, ast.Attribute) and func.attr == "join" and isinstance(func.value, ast.Attribute)
+            and func.value.attr == "path" and isinstance(func.value.value, ast.Name) and func.value.value.id == "os")
+
+
+PACKAGE_DIR = os.path.join(REPO_ROOT, "vibeharness")
+
+
+def joined_untrusted_reads(package_dir=PACKAGE_DIR):
+    """`package_dir` 底下以 `os.path.join(...)` 當路徑引數呼叫 `read_untrusted_bytes` 的位置 `相對路徑:行號`（#434）：
+    那樣組出的路徑，中間的目錄若是 symlink 會被跟著走，應該改用 `read_untrusted_under`。
+    `relpath:lineno` entries under `package_dir` that call `read_untrusted_bytes` with an `os.path.join(...)` call as
+    the path argument (#434): a directory on such a path is followed when it is a symlink, so the read belongs in
+    `read_untrusted_under`."""
+    offenders = []
+    for path in sorted(glob.glob(os.path.join(package_dir, "**", "*.py"), recursive=True)):
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read(), filename=path)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            if name != "read_untrusted_bytes":
+                continue
+            target = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "path"), None)
+            if _is_os_path_join(target):
+                offenders.append(f"{os.path.relpath(path, package_dir).replace(os.sep, '/')}:{node.lineno}")
+    return offenders
+
+
+def test_no_module_reads_an_untrusted_path_joined_onto_a_root():
+    """#434：`vibeharness/` 不以 `read_untrusted_bytes(os.path.join(...))` 讀檔；相對於 root 的路徑走
+    `read_untrusted_under`，它拒絕路徑上任何一段 symlink。
+    #434: nothing under `vibeharness/` reads `read_untrusted_bytes(os.path.join(...))`; a path relative to a root
+    goes through `read_untrusted_under`, which refuses a symlink on any component."""
+    assert joined_untrusted_reads() == []
+
+
+def test_joined_untrusted_reads_catches_a_joined_path_positionally_or_by_keyword(tmp_path):
+    """位置引數、`path=` 關鍵字與 `untrusted_io.read_untrusted_bytes` 屬性寫法都會被攔下；一般路徑變數與
+    `read_untrusted_under` 通過。
+    A positional argument, the `path=` keyword and the `untrusted_io.read_untrusted_bytes` attribute form are all
+    caught; a plain path variable and `read_untrusted_under` pass."""
+    (tmp_path / "bad.py").write_text(
+        "read_untrusted_bytes(os.path.join(root, rel), 10)\n"
+        "read_untrusted_bytes(path=os.path.join(root, rel), max_bytes=10)\n"
+        "untrusted_io.read_untrusted_bytes(os.path.join(root, *parts), 10)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "clean.py").write_text(
+        "read_untrusted_bytes(path, 10)\n"
+        "read_untrusted_under(root, rel, 10)\n"
+        "os.path.join(root, rel)\n",
+        encoding="utf-8",
+    )
+    assert joined_untrusted_reads(str(tmp_path)) == ["bad.py:1", "bad.py:2", "bad.py:3"]
+
+
 def test_non_orchestrator_agent_imports_catches_absolute_and_relative_imports(tmp_path):
     """絕對匯入、相對匯入、萬用字元 `*`、裸套件匯入、動態匯入與子目錄檔案都會被攔下；`harness.py` 與合法 `core`／外部匯入通過。
     Absolute, relative, wildcard `*`, bare-package, dynamic and nested-directory imports outside the `core` allow-list

@@ -388,6 +388,7 @@ MultiAgentGama/
 │   ├── test_shared_marks.py            # The shared Node markers fail, skip or run as the rule says, and assert_only_gap still shows both Verdicts when it fails
 │   ├── test_threat_symbols.py          # Which symbols a threat's text names: one rule for the attack code and the SARIF location, bare route paths, JS `$`, a longer path never naming a shorter route
 │   ├── test_transport.py               # The model-call seam: one ModelRequest per attempt, fallback, an unavailable transport, the scripted fixture
+│   ├── test_untrusted_io.py            # read_untrusted_under (#434): a symlink on the path (a directory or the file) and a path leaving the root are refused; a symlinked root still reads
 │   └── test_windows_env_limit.py       # Windows caps an environment variable at 32767 characters: long string parameters get a short id so tests do not fail at setup
 ├── .pre-commit-config.yaml      # pre-commit: ruff (pinned to a commit SHA), mypy, the repo-structure tests, the bi() English-half check and the staged test modules before every commit
 ├── CHANGELOG.md                 # Changelog (Traditional Chinese); CHANGELOG.en.md is the English version
