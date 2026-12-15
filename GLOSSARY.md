@@ -51,6 +51,11 @@ _Avoid_: attacker profile
 What the target states, in its own code, docstrings, type hints or the documents the operator names, about whom it trusts and whom it defends against; it is the target's own text, so it can only move a failed test down to a Hardening recommendation, never let the Verdict pass. It is not the threat model's `trust_boundary_crossed` field, which says which boundary a threat's attack crosses.
 _Avoid_: security policy, scope (alone)
 
+**宣告段落 ／ Declaration passage**:
+宣告文件依 Markdown 標題（沒有標題時依空行）切出的一段，以標題路徑與行號範圍命名；每次呼叫從每份宣告文件挑出相關的宣告段落送進提示（docs/adr/0004）。
+A piece of a declaration document split at its Markdown headings (or, without headings, at blank lines), named by its heading path and line range; each call puts the relevant declaration passages of each declaration document into its prompt (docs/adr/0004).
+_Avoid_: section, chunk, excerpt
+
 **未分類失敗 ／ Unclassified failure**:
 FAILED、但既不符合資安突破判定、也不是強化建議的黑箱測試；它是證據缺口，不證明有缺陷，也絕不能被略過。
 A black-box test that FAILED without being classified as a Breach or a Hardening recommendation; it is an Evidence gap, proves no defect, and is never dropped.

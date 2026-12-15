@@ -280,7 +280,8 @@ MultiAgentGama/
 │   ├── adr/                     # 架構決策紀錄（ADR）
 │   │   ├── 0001-hardening-recommendations-stop-at-needs-fixes.md # 強化建議最多只降到 NEEDS_FIXES
 │   │   ├── 0002-js-extraction-and-governance-boundaries.md       # JS／TS 詞法擷取與儲存庫治理邊界（#303）
-│   │   └── 0003-attacker-model-check-before-a-breach.md          # 攻擊者模型不成立的失敗也是強化建議；底線威脅要全數同意（#431）
+│   │   ├── 0003-attacker-model-check-before-a-breach.md          # 攻擊者模型不成立的失敗也是強化建議；底線威脅要全數同意（#431）
+│   │   └── 0004-declaration-passages-per-threat.md               # 宣告文件依每次呼叫的威脅或程式碼挑選段落送進提示（#437）
 │   └── agents/                  # agent skill 的設定（/setup-matt-pocock-skills 產生，檔尾另有本 repo 的規則）
 │       ├── domain.md            # 領域文件怎麼讀：GLOSSARY.md 與 docs/adr/
 │       ├── issue-tracker.md     # GitHub Issues 的操作；本 repo 什麼時候開 issue、/code-review 的 spec 來源
