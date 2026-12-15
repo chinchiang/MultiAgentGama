@@ -192,7 +192,10 @@ def test_a_document_that_fits_goes_in_whole_and_the_report_says_so(clean_live_ru
     prompts = []
     clean_live_run(config=_docs, files={"docs/spec.md": short}, responder=_recording(prompts),
                    report="whole.json", output_format="json")
-    assert prompts and all(_declaration_block(user, "docs/spec.md").strip() == short.strip() for _, user in prompts)
+    # Windows 上 write_text 把 \n 寫成 \r\n，整份放入時原文照樣保留 ／ On Windows write_text writes \n as \r\n, which a
+    # whole document keeps as it is
+    assert prompts and all(_declaration_block(user, "docs/spec.md").replace("\r\n", "\n").strip() == short.strip()
+                           for _, user in prompts)
     declared = json.loads((tmp_path / "whole.json").read_text(encoding="utf-8"))["summary"]["run"]["declarations"]
     assert [(d["path"], d["whole"], d["included"]) for d in declared["documents"]] == [("docs/spec.md", True, [])]
     assert declared["calls"] and all(c["whole"] and c["passages"] == [] for c in declared["calls"])
