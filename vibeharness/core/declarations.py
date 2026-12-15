@@ -38,9 +38,10 @@ DECLARATION_TOKENS = 4000
 PASSAGE_TOKENS = DECLARATION_TOKENS // 4
 # 信任模型段落最多用掉這份文件一半的預算 ／ Trust-model passages use at most half of the document's budget
 TRUST_MODEL_TOKENS = DECLARATION_TOKENS // 2
-# 標題含這些詞之一（英文不分大小寫）的段落不論分數先放入（docs/adr/0004）
-# Passages whose heading holds one of these terms (English in any case) go in first whatever their score
-# (docs/adr/0004)
+# 自己的標題含這些詞之一（英文不分大小寫，反引號片段不算；見 `_names_the_trust_model`）的段落不論分數先放入
+# （docs/adr/0004，#440）
+# Passages whose own heading holds one of these terms (English in any case, backtick spans left out; see
+# `_names_the_trust_model`) go in first whatever their score (docs/adr/0004, #440)
 TRUST_MODEL_TERMS = ("信任邊界", "trust boundar", "威脅模型", "threat model", "攻擊者", "attacker", "security", "安全")
 
 # 送進提示時段落之間的分隔 ／ The separator between passages in a prompt
@@ -49,6 +50,7 @@ _SEPARATOR = "\n"
 _K1, _B = 1.2, 0.75
 _HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_CODE_SPAN = re.compile(r"(`+).*?\1")
 _RUN = re.compile(r"[A-Za-z0-9_./-]+")
 _WORD = re.compile(r"[A-Za-z]+")
 _CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]+")
@@ -64,13 +66,13 @@ was we were what when where which while who will with would you your
 class Passage:
     """宣告文件的一個段落。`heading` 是標題路徑（"A > B"，第一個標題之前或沒有標題的文件是空字串），`line_start`／
     `line_end` 是從 1 起算、包含兩端的行號，`text` 是原文，`tokens` 是它連同標頭與後面的分隔送進提示時估計的 token 數
-    （預算用它；報告的 DeclarationPassage.tokens 只算原文）；`trust_model` 表示它的標題路徑上任一層含 TRUST_MODEL_TERMS
-    之一。
+    （預算用它；報告的 DeclarationPassage.tokens 只算原文）；`trust_model` 表示它自己的標題（不含上層標題，反引號片段
+    不算）含 TRUST_MODEL_TERMS 之一（#440）。
     One passage of a declaration document. `heading` is the heading path ("A > B"; empty before the first heading or
     in a document without headings), `line_start` / `line_end` are 1-based inclusive line numbers, `text` the
     original text, `tokens` the estimated tokens it takes in a prompt with its header line and the separator after it
-    (what the budget counts; the report's DeclarationPassage.tokens counts the text alone); `trust_model` says a
-    heading at any level of its path holds one of TRUST_MODEL_TERMS."""
+    (what the budget counts; the report's DeclarationPassage.tokens counts the text alone); `trust_model` says its
+    own heading (not its parents', backtick spans left out) holds one of TRUST_MODEL_TERMS (#440)."""
     heading: str
     line_start: int
     line_end: int
@@ -174,7 +176,7 @@ def split_passages(text: str, cap: int = PASSAGE_TOKENS) -> List[Passage]:
                     stack.pop()
                 stack.append((level, title))
                 path = " > ".join(t for _, t in stack)
-                trust = any(term in path.lower() for term in TRUST_MODEL_TERMS)
+                trust = _names_the_trust_model(title)
                 sections.append((path, trust, []))
         sections[-1][2].append((number, line))
     if len(sections) == 1:
@@ -185,6 +187,14 @@ def split_passages(text: str, cap: int = PASSAGE_TOKENS) -> List[Passage]:
         if body:
             out += _capped(heading, body, trust, cap)
     return out
+
+
+def _names_the_trust_model(title: str) -> bool:
+    """一個標題本身（不含上層標題）是否含 TRUST_MODEL_TERMS 之一；反引號片段（程式碼識別字）先去掉（#440）。
+    Whether a heading itself (not its parents) holds one of TRUST_MODEL_TERMS, with backtick spans (code identifiers)
+    removed first (#440)."""
+    words = _CODE_SPAN.sub(" ", title).lower()
+    return any(term in words for term in TRUST_MODEL_TERMS)
 
 
 def _terms(text: str, cjk: bool) -> List[str]:
@@ -241,13 +251,13 @@ def _cjk_only(text: str) -> str:
 
 def select_passages(passages: Sequence[Passage], queries: Sequence[str],
                     budget: int = DECLARATION_TOKENS) -> List[Passage]:
-    """一次呼叫從一份文件挑出的段落，依原文順序（docs/adr/0004）：信任模型段落先依原文順序放入，最多用到預算的一半；
-    其餘預算由 `queries`（每個威脅或批次一個查詢）依列出的順序輪流拿自己 BM25 分數最高、還沒放入的段落，直到下一段
-    放不下或沒有段落可拿。
+    """一次呼叫從一份文件挑出的段落，依原文順序（docs/adr/0004）：信任模型段落先依原文順序放入，最多用到預算的一半，
+    放不下的跳過、繼續看下一段（#440）；其餘預算由 `queries`（每個威脅或批次一個查詢）依列出的順序輪流拿自己 BM25 分數
+    最高、還沒放入的段落，直到下一段放不下或沒有段落可拿。
     The passages one call takes from one document, in document order (docs/adr/0004): trust-model passages go in
-    first, in document order, using at most half the budget (TRUST_MODEL_TOKENS of DECLARATION_TOKENS); then `queries` (one per threat or batch) take turns, in
-    listed order, each taking its best BM25-scoring passage not yet in, until the next one does not fit or none is
-    left."""
+    first, in document order, using at most half the budget (TRUST_MODEL_TOKENS of DECLARATION_TOKENS), one that does
+    not fit being skipped for the next (#440); then `queries` (one per threat or batch) take turns, in listed order,
+    each taking its best BM25-scoring passage not yet in, until the next one does not fit or none is left."""
     return _select(_Index(passages), queries, budget)
 
 
@@ -259,7 +269,8 @@ def _select(index: _Index, queries: Sequence[str], budget: int) -> List[Passage]
         if not p.trust_model:
             continue
         if used + p.tokens > budget * TRUST_MODEL_TOKENS // DECLARATION_TOKENS:
-            break
+            # 放不下就跳過，後面較小的仍可放入（#440） ／ Skipped when it does not fit; a smaller later one may (#440)
+            continue
         chosen[i] = None
         used += p.tokens
     rankings = [index.ranked(q) for q in queries]
