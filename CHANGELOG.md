@@ -12,11 +12,15 @@
 
 - 每個建出的威脅帶著 `assumed_attacker`，也就是它假設的攻擊者；威脅建模只標註，不會因為宣告而少建威脅（#431）。
 
-- Markdown 報告新增「攻擊者模型檢查」段落，`report.json` 也帶著同樣的資料：每個本來會算資安突破的黑箱失敗都有 `attacker_check`，寫出它假設的攻擊者與檢查結果（已降級、維持資安突破，或沒有檢查與原因）；依據或引文沒通過的票寫出驗證者、聲稱的 `source` 與 `check_failure`；`summary.run.declarations` 列出讀到的、略過的（附原因）與送進提示時截斷的文件（附估計的 token 數）（#431）。
+- Markdown 報告新增「攻擊者模型檢查」段落，`report.json` 也帶著同樣的資料：每個本來會算資安突破的黑箱失敗都有 `attacker_check`，寫出它假設的攻擊者與檢查結果（已降級、維持資安突破，或沒有檢查與原因）；依據或引文沒通過的票寫出驗證者、聲稱的 `source` 與 `check_failure`；`summary.run.declarations` 列出讀到的與略過的（附原因）文件（#431），以及每份怎麼送進提示（#437，見下）。
 
 - `models.<alias>.send_temperature`：設成 `false` 時，這個別名的呼叫（主模型與 `fallback_model`，正式執行與 `--check-models`）不帶 `temperature`。`claude-sonnet-5-5` 在 Anthropic API 與 Bedrock 上都拒絕它，Bedrock 上的 Haiku 5.5 也一樣（「`temperature` is deprecated for this model」），litellm 的 `drop_params` 也不會拿掉它，所以這些模型原本無法使用。內建的 `claude` 別名（`claude-sonnet-5-5`）現在設為 `send_temperature: false`；原本每次呼叫都失敗，改由 fallback `claude-haiku-4-5-20251001` 回答。`true`／`false` 以外的值是 `ConfigError`（exit 5）；`send_temperature: false` 又在 `extra_params` 設了 `temperature`（會把它加回去）也是。仍會送出 `temperature` 的請求，快取鍵不變（#429）。
 
 ### 變更
+
+- 超過 4,000 token 的宣告文件，送進提示時不再只取開頭 4,000 token：每個威脅建模批次與每次強化建議分類呼叫，每份文件最多 4,000 token，放的是與那次呼叫的威脅或程式碼相符的段落（#437，`docs/adr/0004-declaration-passages-per-threat.md`）。文件依 `#` 標題切段（沒有標題時依空行），每段最多 1,000 token。標題路徑上任一層含「信任邊界」、「trust boundar」、「威脅模型」、「threat model」、「攻擊者」、「attacker」、「security」、「安全」之一（英文不分大小寫）的段落，例如 `## Security` 底下的條文，先放入，最多 2,000 token；接著列出的威脅（或這批符號）輪流拿 BM25 分數最高的段落，比對識別字、英文單字，查詢含中日韓文字時再加二字組，不呼叫模型或嵌入。每段前面寫出標題路徑與行號範圍。放得下的文件整份放入。MultiAgentZeta 的真實模型執行中，判斷 10 個底線資安突破的條文都在舊的截斷點之後。Markdown 報告的「攻擊者模型檢查」段落，每份文件改為寫出整份放入，或列出至少放入過一次的段落與行號範圍，以及約多少 token 從未放入任何提示；取代原本的「送進提示時截斷」那一行（英文原文 "Cut in prompts"、"about {} tokens, about {} cut (cap {})"）。`summary.run.declarations` 以 `documents` 與 `calls`（每次呼叫放了哪些段落）取代 `truncated`。回應快取裡這類文件的威脅建模與分類項目不再命中，下一次真實模型執行會重新呼叫這些模型。
+
+- `--estimate` 把宣告文件算進每次威脅建模與強化建議分類呼叫：每份文件在提示 token 加上 `min(文件的 token 數, 4,000)`；#431 沒有算進去（#437）。
 
 - `hardening` 票現在要寫出依據（`never_promised` 或 `attacker_model`），並從目標程式碼檔或 `trust_boundary_docs` 的文件引用至少 20 個非空白字元、附上那個檔案的路徑。空白正規化後引文必須逐字出現；依據或引文沒通過的票算 `unsure`（#431）。沒有這些的票以前會算數，現在不算。
 
