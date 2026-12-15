@@ -306,3 +306,18 @@ def test_a_trust_model_passage_too_large_for_what_is_left_is_skipped_and_a_later
     assert c.tokens > d.tokens
     budget = 2 * (a.tokens + b.tokens + d.tokens)  # 一半的預算剛好放得下 A、B、D ／ half the budget fits A, B and D exactly
     assert _pick([a, b, c, d], ["unrelated query"], budget) == ["Security A", "Security B", "Security D"]
+
+
+def test_the_bm25_turns_stop_at_the_first_passage_that_does_not_fit():
+    """#437 決定 8、#440 決定 5：BM25 輪流挑時，輪到的段落放不下就停，不跳過去找較小的（跳過只用在信任模型段落）：
+    第二個查詢分數最高的段落放不下時，它分數較低、放得下的段落也不放。
+    #437 decision 8, #440 decision 5: in the BM25 turns, selection stops at the first passage that does not fit and
+    does not skip to a smaller one (skipping is for trust-model passages only): when the second query's best passage
+    does not fit, its lower-scoring one that would fit stays out too."""
+    passages = _split("## One\n\nalpha.\n\n## Two\n\n" + "beta " * 200 + "\n\n## Three\n\nbeta.\n")
+    one, two, three = passages
+    assert two.tokens > three.tokens
+    budget = one.tokens + three.tokens  # 放得下 One 與 Three，放不下 Two ／ fits One and Three, not Two
+    assert _pick(passages, ["alpha"], budget) == ["One"]
+    assert _pick(passages, ["beta"], 1000) == ["Two", "Three"]  # 預算夠時 Two 分數較高 ／ with room, Two scores higher
+    assert _pick(passages, ["alpha", "beta"], budget) == ["One"]

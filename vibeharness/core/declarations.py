@@ -38,9 +38,10 @@ DECLARATION_TOKENS = 4000
 PASSAGE_TOKENS = DECLARATION_TOKENS // 4
 # 信任模型段落最多用掉這份文件一半的預算 ／ Trust-model passages use at most half of the document's budget
 TRUST_MODEL_TOKENS = DECLARATION_TOKENS // 2
-# 標題含這些詞之一（英文不分大小寫）的段落不論分數先放入（docs/adr/0004）
-# Passages whose heading holds one of these terms (English in any case) go in first whatever their score
-# (docs/adr/0004)
+# 自己的標題含這些詞之一（英文不分大小寫，反引號片段不算；見 `_names_the_trust_model`）的段落不論分數先放入
+# （docs/adr/0004，#440）
+# Passages whose own heading holds one of these terms (English in any case, backtick spans left out; see
+# `_names_the_trust_model`) go in first whatever their score (docs/adr/0004, #440)
 TRUST_MODEL_TERMS = ("信任邊界", "trust boundar", "威脅模型", "threat model", "攻擊者", "attacker", "security", "安全")
 
 # 送進提示時段落之間的分隔 ／ The separator between passages in a prompt
@@ -251,8 +252,8 @@ def _cjk_only(text: str) -> str:
 def select_passages(passages: Sequence[Passage], queries: Sequence[str],
                     budget: int = DECLARATION_TOKENS) -> List[Passage]:
     """一次呼叫從一份文件挑出的段落，依原文順序（docs/adr/0004）：信任模型段落先依原文順序放入，最多用到預算的一半，
-    放不下的跳過、繼續看下一段（#440）；其餘預算由 `queries`（每個威脅或批次一個查詢）依列出的順序輪流拿自己 BM25 分數最高、還沒放入的段落，直到下一段
-    放不下或沒有段落可拿。
+    放不下的跳過、繼續看下一段（#440）；其餘預算由 `queries`（每個威脅或批次一個查詢）依列出的順序輪流拿自己 BM25 分數
+    最高、還沒放入的段落，直到下一段放不下或沒有段落可拿。
     The passages one call takes from one document, in document order (docs/adr/0004): trust-model passages go in
     first, in document order, using at most half the budget (TRUST_MODEL_TOKENS of DECLARATION_TOKENS), one that does
     not fit being skipped for the next (#440); then `queries` (one per threat or batch) take turns, in listed order,
