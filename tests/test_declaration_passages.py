@@ -42,13 +42,18 @@ def _recording(prompts, **kwargs):
     """乾淨的回答（攻擊測試失敗、分類票 defect），記下威脅建模與分類提示。
     The clean answers (the attack test fails, classification votes defect), recording the modeler and classifier
     prompts."""
+    from threading import Lock
+
     base = _responder(lambda alias, test_id: "defect", **kwargs)
+    # 呼叫在 fan_out 的執行緒上跑 ／ Calls run on fan_out threads
+    lock = Lock()
 
     def answer(system, user):
-        if "Threat Modeling Specialist" in system:
-            prompts.append(("modeler", user))
-        elif "independent black-box failure classifier" in system:
-            prompts.append(("classifier", user))
+        kind = ("modeler" if "Threat Modeling Specialist" in system
+                else "classifier" if "independent black-box failure classifier" in system else None)
+        if kind:
+            with lock:
+                prompts.append((kind, user))
         return base(system, user)
     return answer
 
@@ -129,7 +134,7 @@ def test_trust_model_passages_go_in_first_whatever_their_score_up_to_half_the_bu
     text = "\n".join(f"## {title}\n\n{body}\n" for title in
                      ("Overview", "Security model", "信任邊界", "Attackers", "Threat Model notes", "Usage"))
     passages = _split(text)
-    budget = 4 * passages[1].tokens  # 一半的預算放得下兩段 ／ half the budget fits two of them
+    budget = 2 * (passages[1].tokens + passages[2].tokens)  # 一半的預算剛好放得下兩段 ／ half the budget fits exactly two
     assert _pick(passages, ["unrelated query"], budget) == ["Security model", "信任邊界"]
 
 
@@ -215,3 +220,37 @@ def test_the_report_records_which_passages_each_call_carried(clean_live_run, tmp
     markdown = (tmp_path / "calls.md").read_text(encoding="utf-8")
     listed = [row for row in markdown.splitlines() if "Toolkit specification > CALC-SUM-007 Sums" in row]
     assert len(listed) == 1 and f"(lines {line}-{line + 2})" in listed[0], listed
+
+
+def test_a_clause_under_a_trust_model_heading_counts_as_a_trust_model_passage():
+    """#437 決定 7（審查後依標題路徑）：標題路徑上任一層含詞表的詞，段落就算信任模型段落：`## Security` 底下的 `####`
+    子條文不論分數也先放入。
+    #437 decision 7 (by heading path, after review): a passage whose heading path holds a listed term at any level is a
+    trust-model passage, so a `####` clause under `## Security` goes in first whatever its score."""
+    body = "filler " * 40
+    passages = _split(f"# Spec\n\n## Security\n\n#### TK-ARC-002\n\n{body}\n\n## Usage\n\n#### TK-USE-001\n\n{body}\n")
+    assert _pick(passages, ["unrelated query"]) == ["Spec > Security", "Spec > Security > TK-ARC-002"]
+
+
+def test_the_block_stays_within_the_budget_with_many_short_passages():
+    """#437 決定 3：每份文件每次呼叫最多 4,000 token，段落之間的分隔也算在內：數百個短段落（每段長度剛好讓 token 數
+    無條件進位不留餘裕）挑滿之後，整段仍在上限內。
+    #437 decision 3: at most 4,000 tokens per document per call, the separators between passages included: with
+    hundreds of short passages (each sized so its rounded-up tokens leave no slack) picked to the full, the block
+    stays within the cap."""
+    from vibeharness.core.agent_call import Untrusted
+    from vibeharness.core.declarations import Declarations
+
+    sections, line = [], 1
+    for n in range(1600):
+        header = f"[R{n}, lines {line}-{line + 2}]\n## R{n}\n\nledger"
+        # rendered() 的長度是 7 的倍數，估計的 token 數（3.5 個字元一個）無條件進位不留餘裕
+        # rendered() is a multiple of 7 long, so its estimated tokens (3.5 characters each) round up with no slack
+        pad = "x" * (-(len(header) + 1) % 7)
+        sections.append(f"## R{n}\n\nledger{pad}\n")
+        line += 4
+    declarations = Declarations(texts={"d.md": "\n".join(sections)})
+    parts = declarations.prompt_parts("call", ["ledger"])
+    (block,) = [p.text for p in parts if isinstance(p, Untrusted)]
+    assert block.count("ledger") > 300
+    assert estimate_tokens(block) <= 4000, estimate_tokens(block)

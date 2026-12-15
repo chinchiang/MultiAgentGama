@@ -43,6 +43,8 @@ TRUST_MODEL_TOKENS = DECLARATION_TOKENS // 2
 # (docs/adr/0004)
 TRUST_MODEL_TERMS = ("信任邊界", "trust boundar", "威脅模型", "threat model", "攻擊者", "attacker", "security", "安全")
 
+# 送進提示時段落之間的分隔 ／ The separator between passages in a prompt
+_SEPARATOR = "\n"
 # BM25 的參數（常見的預設值） ／ BM25's parameters (the usual defaults)
 _K1, _B = 1.2, 0.75
 _HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
@@ -61,12 +63,14 @@ was we were what when where which while who will with would you your
 @dataclass(frozen=True)
 class Passage:
     """宣告文件的一個段落。`heading` 是標題路徑（"A > B"，第一個標題之前或沒有標題的文件是空字串），`line_start`／
-    `line_end` 是從 1 起算、包含兩端的行號，`text` 是原文，`tokens` 是它連同標頭送進提示時估計的 token 數；
-    `trust_model` 表示它自己的標題含 TRUST_MODEL_TERMS 之一。
+    `line_end` 是從 1 起算、包含兩端的行號，`text` 是原文，`tokens` 是它連同標頭與後面的分隔送進提示時估計的 token 數
+    （預算用它；報告的 DeclarationPassage.tokens 只算原文）；`trust_model` 表示它的標題路徑上任一層含 TRUST_MODEL_TERMS
+    之一。
     One passage of a declaration document. `heading` is the heading path ("A > B"; empty before the first heading or
     in a document without headings), `line_start` / `line_end` are 1-based inclusive line numbers, `text` the
-    original text, `tokens` the estimated tokens it takes in a prompt with its header line; `trust_model` says its own
-    heading holds one of TRUST_MODEL_TERMS."""
+    original text, `tokens` the estimated tokens it takes in a prompt with its header line and the separator after it
+    (what the budget counts; the report's DeclarationPassage.tokens counts the text alone); `trust_model` says a
+    heading at any level of its path holds one of TRUST_MODEL_TERMS."""
     heading: str
     line_start: int
     line_end: int
@@ -88,7 +92,10 @@ class Passage:
 def _passage(heading: str, numbered: Sequence[Tuple[int, str]], trust_model: bool) -> Passage:
     text = "\n".join(line for _, line in numbered)
     probe = Passage(heading, numbered[0][0], numbered[-1][0], text, 0, trust_model)
-    return Passage(heading, probe.line_start, probe.line_end, text, estimate_tokens(probe.rendered()), trust_model)
+    # 加上段落之間的分隔（`_SEPARATOR`），整段的 token 數才不會超過各段的總和
+    # The separator between passages (`_SEPARATOR`) is counted too, so the block never exceeds the passages' sum
+    return Passage(heading, probe.line_start, probe.line_end, text, estimate_tokens(probe.rendered() + _SEPARATOR),
+                   trust_model)
 
 
 def _trimmed(numbered: List[Tuple[int, str]]) -> List[Tuple[int, str]]:
@@ -166,8 +173,9 @@ def split_passages(text: str, cap: int = PASSAGE_TOKENS) -> List[Passage]:
                 while stack and stack[-1][0] >= level:
                     stack.pop()
                 stack.append((level, title))
-                trust = any(term in title.lower() for term in TRUST_MODEL_TERMS)
-                sections.append((" > ".join(t for _, t in stack), trust, []))
+                path = " > ".join(t for _, t in stack)
+                trust = any(term in path.lower() for term in TRUST_MODEL_TERMS)
+                sections.append((path, trust, []))
         sections[-1][2].append((number, line))
     if len(sections) == 1:
         sections = [("", False, para) for para in _paragraphs(sections[0][2])]
@@ -237,7 +245,7 @@ def select_passages(passages: Sequence[Passage], queries: Sequence[str],
     其餘預算由 `queries`（每個威脅或批次一個查詢）依列出的順序輪流拿自己 BM25 分數最高、還沒放入的段落，直到下一段
     放不下或沒有段落可拿。
     The passages one call takes from one document, in document order (docs/adr/0004): trust-model passages go in
-    first, in document order, using at most half the budget; then `queries` (one per threat or batch) take turns, in
+    first, in document order, using at most half the budget (TRUST_MODEL_TOKENS of DECLARATION_TOKENS); then `queries` (one per threat or batch) take turns, in
     listed order, each taking its best BM25-scoring passage not yet in, until the next one does not fit or none is
     left."""
     return _select(_Index(passages), queries, budget)
@@ -250,7 +258,7 @@ def _select(index: _Index, queries: Sequence[str], budget: int) -> List[Passage]
     for i, p in enumerate(passages):
         if not p.trust_model:
             continue
-        if used + p.tokens > budget // 2:
+        if used + p.tokens > budget * TRUST_MODEL_TOKENS // DECLARATION_TOKENS:
             break
         chosen[i] = None
         used += p.tokens
@@ -298,6 +306,11 @@ def batch_query(batch: Sequence[CodeSymbol], root_dir: Optional[str]) -> str:
                       *(s.docstring or "" for s in batch)])
 
 
+def _header(path: str) -> str:
+    """每份宣告文件在提示裡的標題開頭。 ／ How each declaration document's heading in a prompt begins."""
+    return f"Declaration document {path} (the operator named it; the target wrote it"
+
+
 def _natural(text: str) -> Tuple[object, ...]:
     """把數字當數字排序（"batch 2" 在 "batch 10" 前面）。 ／ Sorts digits as numbers ("batch 2" before "batch 10")."""
     return tuple(int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text))
@@ -336,14 +349,13 @@ class Declarations:
         for path, text in self.texts.items():
             if self._fits(path):
                 carried: Optional[Tuple[Passage, ...]] = None
-                parts += [f"Declaration document {path} (the operator named it; the target wrote it):\n",
+                parts += [f"{_header(path)}):\n",
                           Untrusted(Content.DECLARATION, text), "\n\n"]
             else:
                 carried = tuple(_select(self._index(path), queries, DECLARATION_TOKENS))
-                parts += [f"Declaration document {path} (the operator named it; the target wrote it; about "
-                          f"{estimate_tokens(text)} tokens, so only the passages matching this call's threats or code "
-                          "are shown, in document order, each headed by its heading path and line range):\n",
-                          Untrusted(Content.DECLARATION, "\n".join(p.rendered() for p in carried)), "\n\n"]
+                parts += [f"{_header(path)}; about {estimate_tokens(text)} tokens, so only the passages matching "
+                          "this call's threats or code are shown, in document order, each headed by its heading path and line range):\n",
+                          Untrusted(Content.DECLARATION, _SEPARATOR.join(p.rendered() for p in carried)), "\n\n"]
             with self._lock:
                 self._calls.append((call, path, carried))
         return parts

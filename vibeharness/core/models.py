@@ -352,9 +352,10 @@ class DeclarationSkip(BaseModel):
 
 class DeclarationPassage(BaseModel):
     """宣告文件的一個段落（GLOSSARY：Declaration passage；#437）：標題路徑（第一個標題之前或沒有標題時是空字串）、從 1
-    起算包含兩端的行號範圍，與它估計的 token 數。
+    起算包含兩端的行號範圍，與它原文估計的 token 數（不含送進提示時加上的標頭）。
     One passage of a declaration document (GLOSSARY: Declaration passage; #437): its heading path (empty before the
-    first heading or without headings), its 1-based inclusive line range and its estimated tokens."""
+    first heading or without headings), its 1-based inclusive line range and its text's estimated tokens (without the
+    header a prompt adds)."""
     heading: str
     line_start: int
     line_end: int
