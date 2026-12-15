@@ -1,50 +1,384 @@
 """宣告的信任邊界（GLOSSARY：Declared trust boundary；#431，docs/adr/0003）：讀進操作者以 global.trust_boundary_docs
-指定的宣告文件。內容是目標寫的，所以送進提示時一律包成不可信內容；每份最多 DECLARATION_TOKENS 個 token，引文檢查則比對
-完整的檔案。不存在或讀不了的文件略過，截斷的文件記下原本的大小，兩者都寫進報告。
+指定的宣告文件。內容是目標寫的，所以送進提示時一律包成不可信內容；每份每次呼叫最多 DECLARATION_TOKENS 個 token，引文檢查
+則比對完整的檔案。放得下的文件整份放入；放不下的依每次呼叫的威脅或程式碼挑出宣告段落（GLOSSARY：Declaration passage；
+#437，docs/adr/0004）。不存在或讀不了的文件略過，寫進報告；報告也寫出每份文件放入過哪些段落，以及每次呼叫放了哪些。
 Declared trust boundaries (GLOSSARY: Declared trust boundary; #431, docs/adr/0003): reads the declaration documents
 the operator names in global.trust_boundary_docs. The target wrote them, so they always reach prompts as untrusted
-content, each capped at DECLARATION_TOKENS tokens, while the quote check compares the whole file. A document that is
-missing or unreadable is skipped, and a cut one keeps its original size; the report states both."""
+content, at most DECLARATION_TOKENS tokens each per call, while the quote check compares the whole file. A document
+that fits goes in whole; one that does not reaches each call as the declaration passages its threats or code need
+(GLOSSARY: Declaration passage; #437, docs/adr/0004). A document that is missing or unreadable is skipped, which the
+report states; the report also states which passages of each document went in, and which each call carried."""
+import math
+import os
+import re
+import threading
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from vibeharness.core.agent_call import Content, Part, Untrusted
-from vibeharness.core.codecontext import estimate_tokens, truncate_to_tokens
+from vibeharness.core.codecontext import estimate_tokens, target_root, truncate_to_tokens
 from vibeharness.core.i18n import bi
-from vibeharness.core.models import DeclarationCut, DeclarationReport, DeclarationSkip
+from vibeharness.core.models import (
+    CodeSymbol,
+    DeclarationCall,
+    DeclarationDocument,
+    DeclarationPassage,
+    DeclarationReport,
+    DeclarationSkip,
+    ThreatItem,
+)
+from vibeharness.core.threat_symbols import named_symbols
 from vibeharness.core.untrusted_io import read_untrusted_under
 
-# 每份宣告文件送進提示時的 token 上限 ／ The token cap on each declaration document in a prompt
+# 每份宣告文件每次呼叫送進提示的 token 上限 ／ The token cap on each declaration document per call
 DECLARATION_TOKENS = 4000
+# 單一段落最多佔這份文件預算的 1/4；更長的在段內依空行再切
+# A single passage takes at most 1/4 of the document's budget; a longer one is split further at blank lines
+PASSAGE_TOKENS = DECLARATION_TOKENS // 4
+# 信任模型段落最多用掉這份文件一半的預算 ／ Trust-model passages use at most half of the document's budget
+TRUST_MODEL_TOKENS = DECLARATION_TOKENS // 2
+# 標題含這些詞之一（英文不分大小寫）的段落不論分數先放入（docs/adr/0004）
+# Passages whose heading holds one of these terms (English in any case) go in first whatever their score
+# (docs/adr/0004)
+TRUST_MODEL_TERMS = ("信任邊界", "trust boundar", "威脅模型", "threat model", "攻擊者", "attacker", "security", "安全")
+
+# BM25 的參數（常見的預設值） ／ BM25's parameters (the usual defaults)
+_K1, _B = 1.2, 0.75
+_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_RUN = re.compile(r"[A-Za-z0-9_./-]+")
+_WORD = re.compile(r"[A-Za-z]+")
+_CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]+")
+# 常見的英文虛詞，不拿來比對 ／ Common English stop words, never matched
+_STOP_WORDS = frozenset("""
+a an and any are as at be been but by can could did do does each for from had has have if in into is it its may
+might must no not of on or our shall should so such than that the their them then there these they this those to
+was we were what when where which while who will with would you your
+""".split())
+
+
+@dataclass(frozen=True)
+class Passage:
+    """宣告文件的一個段落。`heading` 是標題路徑（"A > B"，第一個標題之前或沒有標題的文件是空字串），`line_start`／
+    `line_end` 是從 1 起算、包含兩端的行號，`text` 是原文，`tokens` 是它連同標頭送進提示時估計的 token 數；
+    `trust_model` 表示它自己的標題含 TRUST_MODEL_TERMS 之一。
+    One passage of a declaration document. `heading` is the heading path ("A > B"; empty before the first heading or
+    in a document without headings), `line_start` / `line_end` are 1-based inclusive line numbers, `text` the
+    original text, `tokens` the estimated tokens it takes in a prompt with its header line; `trust_model` says its own
+    heading holds one of TRUST_MODEL_TERMS."""
+    heading: str
+    line_start: int
+    line_end: int
+    text: str
+    tokens: int
+    trust_model: bool = False
+
+    def rendered(self) -> str:
+        """送進提示的樣子：標頭（標題路徑與行號範圍）加原文。
+        How it reads in a prompt: a header (heading path and line range) and the original text."""
+        return f"[{self.heading or '(no heading)'}, lines {self.line_start}-{self.line_end}]\n{self.text}\n"
+
+    def record(self) -> DeclarationPassage:
+        """寫進報告的樣子。 ／ How the report records it."""
+        return DeclarationPassage(heading=self.heading, line_start=self.line_start, line_end=self.line_end,
+                                  tokens=estimate_tokens(self.text))
+
+
+def _passage(heading: str, numbered: Sequence[Tuple[int, str]], trust_model: bool) -> Passage:
+    text = "\n".join(line for _, line in numbered)
+    probe = Passage(heading, numbered[0][0], numbered[-1][0], text, 0, trust_model)
+    return Passage(heading, probe.line_start, probe.line_end, text, estimate_tokens(probe.rendered()), trust_model)
+
+
+def _trimmed(numbered: List[Tuple[int, str]]) -> List[Tuple[int, str]]:
+    """去掉前後的空行。 ／ Drops leading and trailing blank lines."""
+    start, end = 0, len(numbered)
+    while start < end and not numbered[start][1].strip():
+        start += 1
+    while end > start and not numbered[end - 1][1].strip():
+        end -= 1
+    return numbered[start:end]
+
+
+def _paragraphs(numbered: List[Tuple[int, str]]) -> List[List[Tuple[int, str]]]:
+    """依空行切開的段落（每段至少一行非空白）。 ／ The paragraphs between blank lines (each with a non-blank line)."""
+    out: List[List[Tuple[int, str]]] = [[]]
+    for item in numbered:
+        if item[1].strip():
+            out[-1].append(item)
+        elif out[-1]:
+            out.append([])
+    return [p for p in out if p]
+
+
+def _capped(heading: str, numbered: List[Tuple[int, str]], trust_model: bool, cap: int) -> List[Passage]:
+    """一段超過 `cap` 時先依空行、再依行切成幾段，相鄰的盡量併在一起；單獨一行仍超過時截短它。
+    Splits a passage over `cap` at blank lines, then at lines, packing neighbours together; a single line still over
+    the cap is cut."""
+    whole = _passage(heading, numbered, trust_model)
+    if whole.tokens <= cap:
+        return [whole]
+    pieces: List[List[Tuple[int, str]]] = []
+    for para in _paragraphs(numbered):
+        if _passage(heading, para, trust_model).tokens <= cap:
+            pieces.append(para)
+            continue
+        for number, line in para:
+            single = _passage(heading, [(number, line)], trust_model)
+            if single.tokens > cap:
+                line = truncate_to_tokens(line, cap - (single.tokens - estimate_tokens(line)), marker=" ... (cut)")
+            pieces.append([(number, line)])
+    out: List[List[Tuple[int, str]]] = []
+    for piece in pieces:
+        # 併進前一段；原文中間隔著空行時保留一個空行 ／ Joined to the one before, keeping one blank line where the
+        # original had blank lines between
+        joined = (out[-1] + ([] if piece[0][0] == out[-1][-1][0] + 1 else [(piece[0][0] - 1, "")]) + piece
+                  if out else [])
+        if joined and _passage(heading, joined, trust_model).tokens <= cap:
+            out[-1] = joined
+        else:
+            out.append(piece)
+    return [_passage(heading, chunk, trust_model) for chunk in out]
+
+
+def split_passages(text: str, cap: int = PASSAGE_TOKENS) -> List[Passage]:
+    """依 Markdown 的 `#` 標題把文件切成段落（一個標題到下一個標題；程式碼區塊裡的 `#` 不算），標題路徑就是段落的名稱，
+    第一個標題之前的文字自成一段；沒有標題的文件依空行切。超過 `cap` 的段落再切（`_capped`）。
+    Splits a document into passages at Markdown `#` headings (a heading up to the next heading; a `#` inside a code
+    fence does not count), the heading path naming the passage and any text before the first heading forming one of
+    its own; a document without headings is split at blank lines. A passage over `cap` is split further (`_capped`)."""
+    lines = [line.rstrip("\r") for line in text.split("\n")]
+    sections: List[Tuple[str, bool, List[Tuple[int, str]]]] = [("", False, [])]
+    stack: List[Tuple[int, str]] = []
+    fence = ""
+    for number, line in enumerate(lines, start=1):
+        opened = _FENCE.match(line)
+        if fence:
+            if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence):
+                fence = ""
+        elif opened:
+            fence = opened.group(1)
+        else:
+            matched = _HEADING.match(line)
+            if matched:
+                level, title = len(matched.group(1)), matched.group(2).strip()
+                while stack and stack[-1][0] >= level:
+                    stack.pop()
+                stack.append((level, title))
+                trust = any(term in title.lower() for term in TRUST_MODEL_TERMS)
+                sections.append((" > ".join(t for _, t in stack), trust, []))
+        sections[-1][2].append((number, line))
+    if len(sections) == 1:
+        sections = [("", False, para) for para in _paragraphs(sections[0][2])]
+    out: List[Passage] = []
+    for heading, trust, numbered in sections:
+        body = _trimmed(numbered)
+        if body:
+            out += _capped(heading, body, trust, cap)
+    return out
+
+
+def _terms(text: str, cjk: bool) -> List[str]:
+    """比對用的詞：識別字型的字串（含數字、`_`、`-`、`.` 或 `/`，至少 3 個字元，保留大小寫）、轉小寫並去掉虛詞的英文
+    單字，以及 `cjk` 為真時的中日韓文字二字組。
+    The matching terms: identifier-like strings (holding a digit, `_`, `-`, `.` or `/`, at least 3 characters, case
+    kept), English words lower-cased with stop words removed, and CJK character bigrams when `cjk` is true."""
+    out: List[str] = []
+    for run in _RUN.findall(text):
+        run = run.strip("./-")
+        if len(run) >= 3 and not run.isalpha():
+            out.append(run)
+    out += [w for w in (m.lower() for m in _WORD.findall(text)) if len(w) >= 2 and w not in _STOP_WORDS]
+    if cjk:
+        for run in _CJK.findall(text):
+            out += [run[i:i + 2] for i in range(len(run) - 1)]
+    return out
+
+
+class _Index:
+    """一份文件段落的 BM25 索引；IDF 以這份文件的段落計算。中日韓二字組另外記，查詢含中日韓文字時才計入。
+    A BM25 index over one document's passages, with IDF computed over them. CJK bigrams are kept apart and count only
+    when the query holds CJK text."""
+
+    def __init__(self, passages: Sequence[Passage]):
+        self.passages = list(passages)
+        self.plain = [Counter(_terms(f"{p.heading}\n{p.text}", cjk=False)) for p in passages]
+        self.bigrams = [Counter(_terms(_cjk_only(f"{p.heading}\n{p.text}"), cjk=True)) for p in passages]
+
+    def ranked(self, query: str) -> List[int]:
+        """分數大於 0 的段落編號，依分數高到低，同分時文件裡較前面的優先。
+        The indices of the passages scoring above 0, by descending score, ties going to the earlier passage."""
+        cjk = bool(_CJK.search(query))
+        counts = [p + b for p, b in zip(self.plain, self.bigrams, strict=True)] if cjk else self.plain
+        lengths = [sum(c.values()) for c in counts]
+        n = len(counts)
+        average = (sum(lengths) / n) if n and sum(lengths) else 1.0
+        scores = [0.0] * n
+        for term in set(_terms(query, cjk)):
+            df = sum(1 for c in counts if term in c)
+            if not df:
+                continue
+            idf = math.log(1 + (n - df + 0.5) / (df + 0.5))
+            for i, c in enumerate(counts):
+                tf = c.get(term, 0)
+                if tf:
+                    scores[i] += idf * tf * (_K1 + 1) / (tf + _K1 * (1 - _B + _B * lengths[i] / average))
+        return sorted((i for i in range(n) if scores[i] > 0), key=lambda i: (-scores[i], i))
+
+
+def _cjk_only(text: str) -> str:
+    return " ".join(_CJK.findall(text))
+
+
+def select_passages(passages: Sequence[Passage], queries: Sequence[str],
+                    budget: int = DECLARATION_TOKENS) -> List[Passage]:
+    """一次呼叫從一份文件挑出的段落，依原文順序（docs/adr/0004）：信任模型段落先依原文順序放入，最多用到預算的一半；
+    其餘預算由 `queries`（每個威脅或批次一個查詢）依列出的順序輪流拿自己 BM25 分數最高、還沒放入的段落，直到下一段
+    放不下或沒有段落可拿。
+    The passages one call takes from one document, in document order (docs/adr/0004): trust-model passages go in
+    first, in document order, using at most half the budget; then `queries` (one per threat or batch) take turns, in
+    listed order, each taking its best BM25-scoring passage not yet in, until the next one does not fit or none is
+    left."""
+    return _select(_Index(passages), queries, budget)
+
+
+def _select(index: _Index, queries: Sequence[str], budget: int) -> List[Passage]:
+    passages = index.passages
+    chosen: Dict[int, None] = {}
+    used = 0
+    for i, p in enumerate(passages):
+        if not p.trust_model:
+            continue
+        if used + p.tokens > budget // 2:
+            break
+        chosen[i] = None
+        used += p.tokens
+    rankings = [index.ranked(q) for q in queries]
+    cursors = [0] * len(rankings)
+    while True:
+        took = False
+        for q, ranking in enumerate(rankings):
+            while cursors[q] < len(ranking) and ranking[cursors[q]] in chosen:
+                cursors[q] += 1
+            if cursors[q] == len(ranking):
+                continue
+            i = ranking[cursors[q]]
+            if used + passages[i].tokens > budget:
+                return [passages[i] for i in sorted(chosen)]
+            chosen[i] = None
+            used += passages[i].tokens
+            took = True
+        if not took:
+            return [passages[i] for i in sorted(chosen)]
+
+
+def _relative(path: str, root_dir: Optional[str]) -> str:
+    root = target_root(root_dir, path)
+    return os.path.relpath(os.path.abspath(path), os.path.abspath(root)).replace(os.sep, "/")
+
+
+def threat_query(threat: ThreatItem, symbols: Sequence[CodeSymbol], root_dir: Optional[str]) -> str:
+    """一個分類呼叫裡一個威脅的查詢文字：它的 title、description、attack_vector、trust_boundary_crossed、assumed_attacker、
+    owasp_mapping，以及它點名的符號名稱與相對路徑。測試程式碼不當查詢來源。
+    The query text of one threat in a classification call: its title, description, attack_vector,
+    trust_boundary_crossed, assumed_attacker and owasp_mapping, plus the names and relative paths of the symbols it
+    names. Test code is never a query source."""
+    named = named_symbols(list(symbols), threat)
+    return "\n".join([threat.title, threat.description, threat.attack_vector, threat.trust_boundary_crossed,
+                      threat.assumed_attacker, threat.owasp_mapping or "",
+                      *(s.name for s in named), *(_relative(s.file_path, root_dir) for s in named)])
+
+
+def batch_query(batch: Sequence[CodeSymbol], root_dir: Optional[str]) -> str:
+    """一個威脅建模批次的查詢文字：這批符號（含路由）的名稱、相對路徑與 docstring。
+    The query text of one threat-modeling batch: its symbols' (routes included) names, relative paths and
+    docstrings."""
+    return "\n".join([*(s.name for s in batch), *(_relative(s.file_path, root_dir) for s in batch),
+                      *(s.docstring or "" for s in batch)])
+
+
+def _natural(text: str) -> Tuple[object, ...]:
+    """把數字當數字排序（"batch 2" 在 "batch 10" 前面）。 ／ Sorts digits as numbers ("batch 2" before "batch 10")."""
+    return tuple(int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text))
 
 
 @dataclass(frozen=True)
 class Declarations:
-    """這次執行讀到的宣告文件。`texts` 是相對路徑 -> 完整內容；`skipped` 是 (相對路徑, 雙語原因)；`truncated` 是送進
-    提示時被截斷的文件 -> 它原本估計的 token 數。
+    """這次執行讀到的宣告文件。`texts` 是相對路徑 -> 完整內容；`skipped` 是 (相對路徑, 雙語原因)。每次 `prompt_parts`
+    放了哪些段落記在裡面（執行緒安全），`report()` 寫出來。
     The declaration documents this run read. `texts` maps relative path to the whole text; `skipped` holds
-    (relative path, bilingual reason); `truncated` maps each document cut in prompts to its original estimated tokens."""
+    (relative path, bilingual reason). Each `prompt_parts` call's passages are recorded inside (thread-safe), and
+    `report()` writes them out."""
     texts: Mapping[str, str] = field(default_factory=dict)
     skipped: Tuple[Tuple[str, str], ...] = ()
-    truncated: Mapping[str, int] = field(default_factory=dict)
+    _indexes: Dict[str, _Index] = field(default_factory=dict, compare=False, repr=False)
+    _calls: List[Tuple[str, str, Optional[Tuple[Passage, ...]]]] = field(default_factory=list, compare=False,
+                                                                         repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, compare=False, repr=False)
 
-    def report(self) -> DeclarationReport:
-        """寫進報告的讀取情形。 ／ How the documents were read, for the report."""
-        return DeclarationReport(
-            read=list(self.texts), skipped=[DeclarationSkip(path=p, reason=r) for p, r in self.skipped],
-            truncated=[DeclarationCut(path=p, tokens=n) for p, n in self.truncated.items()],
-        )
+    def _fits(self, path: str) -> bool:
+        return estimate_tokens(self.texts[path]) <= DECLARATION_TOKENS
 
-    def prompt_parts(self) -> List[Part]:
-        """給提示用的段落：每份文件一個標題與一段不可信內容（截到 DECLARATION_TOKENS）；沒有文件時是空的。
-        The prompt parts: a heading and one untrusted block (cut to DECLARATION_TOKENS) per document; empty when
-        there is none."""
+    def _index(self, path: str) -> _Index:
+        with self._lock:
+            if path not in self._indexes:
+                self._indexes[path] = _Index(split_passages(self.texts[path]))
+            return self._indexes[path]
+
+    def prompt_parts(self, call: str, queries: Sequence[str]) -> List[Part]:
+        """給一次呼叫的提示段落：每份文件一個標題與一段不可信內容；放得下的整份放入，放不下的放 `select_passages`
+        依 `queries` 挑出的段落。`call` 是這次呼叫在報告裡的名稱。沒有文件時是空的。
+        The prompt parts for one call: a heading and one untrusted block per document, the whole document when it
+        fits, else the passages `select_passages` picks for `queries`. `call` names the call in the report. Empty
+        when there is no document."""
         parts: List[Part] = []
         for path, text in self.texts.items():
-            parts += [f"Declaration document {path} (the operator named it; the target wrote it):\n",
-                      Untrusted(Content.DECLARATION, truncate_to_tokens(text, DECLARATION_TOKENS, marker="\n... (truncated)")),
-                      "\n\n"]
+            if self._fits(path):
+                carried: Optional[Tuple[Passage, ...]] = None
+                parts += [f"Declaration document {path} (the operator named it; the target wrote it):\n",
+                          Untrusted(Content.DECLARATION, text), "\n\n"]
+            else:
+                carried = tuple(_select(self._index(path), queries, DECLARATION_TOKENS))
+                parts += [f"Declaration document {path} (the operator named it; the target wrote it; about "
+                          f"{estimate_tokens(text)} tokens, so only the passages matching this call's threats or code "
+                          "are shown, in document order, each headed by its heading path and line range):\n",
+                          Untrusted(Content.DECLARATION, "\n".join(p.rendered() for p in carried)), "\n\n"]
+            with self._lock:
+                self._calls.append((call, path, carried))
         return parts
+
+    def report(self) -> DeclarationReport:
+        """寫進報告的讀取與放入情形。 ／ How the documents were read and carried, for the report."""
+        with self._lock:
+            calls = sorted(self._calls, key=lambda c: (_natural(c[0]), c[1]))
+        documents = []
+        for path, text in self.texts.items():
+            tokens = estimate_tokens(text)
+            if self._fits(path):
+                documents.append(DeclarationDocument(path=path, tokens=tokens, whole=True))
+                continue
+            seen: Dict[Tuple[int, int], Passage] = {}
+            for _, p_path, carried in calls:
+                if p_path == path:
+                    seen.update(((p.line_start, p.line_end), p) for p in carried or ())
+            included = [seen[k] for k in sorted(seen)]
+            sent = sum(estimate_tokens(p.text) for p in included)
+            documents.append(DeclarationDocument(path=path, tokens=tokens, whole=False,
+                                                 included=[p.record() for p in included],
+                                                 unsent_tokens=max(tokens - sent, 0)))
+        return DeclarationReport(
+            read=list(self.texts), skipped=[DeclarationSkip(path=p, reason=r) for p, r in self.skipped],
+            documents=documents,
+            calls=[DeclarationCall(call=call, path=path, whole=carried is None,
+                                   passages=[p.record() for p in carried or ()]) for call, path, carried in calls],
+        )
+
+    def prompt_tokens(self) -> int:
+        """每次呼叫這些文件最多佔的 token：每份 `min(文件的 token 數, DECLARATION_TOKENS)`（`--estimate` 用；#437）。
+        The tokens these documents take per call at most: `min(the document's tokens, DECLARATION_TOKENS)` each (for
+        `--estimate`; #437)."""
+        return sum(min(estimate_tokens(text), DECLARATION_TOKENS) for text in self.texts.values())
 
 
 def load_declarations(root_dir: Optional[str], paths: Sequence[str], max_bytes: int) -> Declarations:
@@ -59,15 +393,10 @@ def load_declarations(root_dir: Optional[str], paths: Sequence[str], max_bytes: 
         return Declarations()
     texts: Dict[str, str] = {}
     skipped: List[Tuple[str, str]] = []
-    truncated: Dict[str, int] = {}
     for path in paths:
         data, refused, _ = read_untrusted_under(root_dir, path, max_bytes)
         if data is None:
             skipped.append((path, bi(*refused) if refused else bi("檔案不存在", "the file does not exist")))
             continue
-        text = data.decode("utf-8", errors="replace")
-        texts[path] = text
-        tokens = estimate_tokens(text)
-        if tokens > DECLARATION_TOKENS:
-            truncated[path] = tokens
-    return Declarations(texts=texts, skipped=tuple(skipped), truncated=truncated)
+        texts[path] = data.decode("utf-8", errors="replace")
+    return Declarations(texts=texts, skipped=tuple(skipped))

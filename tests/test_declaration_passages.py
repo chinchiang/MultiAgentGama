@@ -1,0 +1,217 @@
+"""宣告段落（GLOSSARY：Declaration passage；#437，docs/adr/0004）：超過 4,000 token 的宣告文件，每次呼叫依它的威脅或程式碼
+挑出相關的段落送進提示，而不是截取開頭。在 `clean_live_run` 上跑整個 pipeline，也直接測挑選。
+Declaration passages (GLOSSARY: Declaration passage; #437, docs/adr/0004): a declaration document over 4,000 tokens
+reaches each call's prompt as the passages its threats or code need, not as its opening. Runs the whole pipeline on
+`clean_live_run` and tests the selection directly."""
+import json
+
+from test_hardening_recommendation import _responder
+
+from vibeharness.core.codecontext import estimate_tokens
+from vibeharness.core.sanitize import UNTRUSTED_CODE_CLOSE, UNTRUSTED_CODE_OPEN
+
+# 與乾淨目標的威脅、符號都沒有共同詞的填充段落 ／ Filler sections sharing no term with the clean target's threat or symbols
+_FILLER = "Packaging rules for release artefacts number {n} are listed here in their published order. " * 6
+
+# 只有這段條文與威脅（"A sum could be wrong"、calc.py 的 add）有共同的詞
+# Only this clause shares terms with the threat ("A sum could be wrong", add in calc.py)
+_CLAUSE = ("The add function in calc.py may return a wrong sum to its caller; CALC-SUM-007 says the caller "
+           "checks every sum itself.")
+
+
+def _spec(before=40, after=20):
+    """一份大於 4,000 token 的規格：`before` 個填充段落、條文、再 `after` 個填充段落。
+    A specification over 4,000 tokens: `before` filler sections, the clause, then `after` more."""
+    sections = [f"## Release rule {n}\n\n{_FILLER.format(n=n)}\n" for n in range(before)]
+    sections.append(f"## CALC-SUM-007 Sums\n\n{_CLAUSE}\n")
+    sections += [f"## Release rule {n}\n\n{_FILLER.format(n=n)}\n" for n in range(before, before + after)]
+    return "# Toolkit specification\n\n" + "\n".join(sections)
+
+
+def _declaration_block(prompt, path):
+    """提示裡 `path` 這份宣告文件的不可信內容（找不到時是 None）。
+    The untrusted block of the declaration document `path` in a prompt (None when it is missing)."""
+    head = prompt.find(f"Declaration document {path} ")
+    if head < 0:
+        return None
+    start = prompt.index(UNTRUSTED_CODE_OPEN, head) + len(UNTRUSTED_CODE_OPEN)
+    return prompt[start:prompt.index(UNTRUSTED_CODE_CLOSE, start)]
+
+
+def _recording(prompts, **kwargs):
+    """乾淨的回答（攻擊測試失敗、分類票 defect），記下威脅建模與分類提示。
+    The clean answers (the attack test fails, classification votes defect), recording the modeler and classifier
+    prompts."""
+    base = _responder(lambda alias, test_id: "defect", **kwargs)
+
+    def answer(system, user):
+        if "Threat Modeling Specialist" in system:
+            prompts.append(("modeler", user))
+        elif "independent black-box failure classifier" in system:
+            prompts.append(("classifier", user))
+        return base(system, user)
+    return answer
+
+
+def _docs(cfg):
+    cfg["global"]["trust_boundary_docs"] = ["docs/spec.md"]
+
+
+def test_a_clause_past_the_first_4000_tokens_reaches_the_modeler_and_the_classifier(clean_live_run):
+    """#437 Acceptance：條文在 4,000 token 之後、和威脅與程式碼有共同的詞，它仍進到威脅建模與分類的提示，以不可信內容送出，
+    每份文件的內容不超過 4,000 token。
+    #437 Acceptance: a clause past the first 4,000 tokens that shares terms with the threat and the code still reaches
+    the threat modeler's and the classifier's prompts, as untrusted content, each document's block within 4,000
+    tokens."""
+    spec = _spec()
+    assert estimate_tokens(spec[:spec.index(_CLAUSE)]) > 4000
+    prompts = []
+    clean_live_run(config=_docs, files={"docs/spec.md": spec}, responder=_recording(prompts))
+    assert {kind for kind, _ in prompts} == {"modeler", "classifier"}
+    for kind, user in prompts:
+        block = _declaration_block(user, "docs/spec.md")
+        assert block is not None and _CLAUSE in block, f"{kind}: the clause is missing"
+        assert estimate_tokens(block) <= 4000, f"{kind}: {estimate_tokens(block)} tokens"
+
+
+# --- 切段與挑選（直接測） ／ Splitting and selection (tested directly) ------------------------------------------
+
+def _split(text, **kwargs):
+    from vibeharness.core.declarations import split_passages
+    return split_passages(text, **kwargs)
+
+
+def _pick(passages, queries, budget=4000):
+    from vibeharness.core.declarations import select_passages
+    return [p.heading for p in select_passages(passages, queries, budget)]
+
+
+def test_a_document_splits_at_headings_named_by_their_path_with_line_ranges():
+    """#437 決定 1：一個標題到下一個標題是一段，名稱是標題路徑，行號從 1 起算；第一個標題之前的文字自成一段，程式碼區塊裡
+    的 `#` 不是標題。
+    #437 decision 1: a heading up to the next heading is a passage named by its heading path, with 1-based line
+    numbers; text before the first heading is a passage of its own, and a `#` inside a code fence is no heading."""
+    # 第 n 行是 lines[n - 1] ／ Line n is lines[n - 1]
+    lines = ["Preamble line.", "# Spec", "Intro.", "## Data", "```sh", "# not a heading", "```", "### Files",
+             "Files are local.", "", "## Network", "No network."]
+    text = "\n".join(lines) + "\n"
+    got = [(p.heading, p.line_start, p.line_end) for p in _split(text)]
+    assert got == [("", 1, 1), ("Spec", 2, 3), ("Spec > Data", 4, 7), ("Spec > Data > Files", 8, 9),
+                   ("Spec > Network", 11, 12)]
+
+
+def test_a_document_without_headings_splits_at_blank_lines():
+    """#437 決定 1：沒有標題的文件依空行切。 ／ #437 decision 1: a document without headings splits at blank lines."""
+    got = [(p.heading, p.line_start, p.line_end, p.text) for p in _split("one\ntwo\n\n\nthree\n")]
+    assert got == [("", 1, 2, "one\ntwo"), ("", 5, 5, "three")]
+
+
+def test_a_passage_over_the_cap_splits_at_blank_lines_and_every_piece_fits():
+    """#437 決定 12：單一段落最多 1,000 token，更長的在段內依空行再切，每一塊都在上限內、保留標題路徑，涵蓋原本的每一行。
+    #437 decision 12: a passage takes at most 1,000 tokens; a longer one splits at its blank lines, each piece within
+    the cap, keeping the heading path and covering every original line."""
+    paragraphs = [f"Paragraph {n}: " + "word " * 300 for n in range(10)]
+    text = "## Long\n\n" + "\n\n".join(paragraphs) + "\n"
+    pieces = _split(text)
+    assert len(pieces) > 1
+    assert all(p.heading == "Long" and p.tokens <= 1000 for p in pieces)
+    joined = "\n".join(p.text for p in pieces)
+    assert all(para.strip() in joined for para in paragraphs)
+    assert pieces[0].line_start == 1 and pieces[-1].line_end == 3 + 2 * (len(paragraphs) - 1)
+
+
+def test_trust_model_passages_go_in_first_whatever_their_score_up_to_half_the_budget():
+    """#437 決定 7：標題含 8 個詞之一的段落（例如 "Security"、「信任邊界」）不論分數先放入，最多用掉一半預算；其他段落沒有
+    分數就不放。
+    #437 decision 7: passages whose heading holds one of the 8 terms ("Security", 信任邊界, ...) go in first whatever
+    their score, using at most half the budget; other passages with no score stay out."""
+    body = "filler " * 150
+    text = "\n".join(f"## {title}\n\n{body}\n" for title in
+                     ("Overview", "Security model", "信任邊界", "Attackers", "Threat Model notes", "Usage"))
+    passages = _split(text)
+    budget = 4 * passages[1].tokens  # 一半的預算放得下兩段 ／ half the budget fits two of them
+    assert _pick(passages, ["unrelated query"], budget) == ["Security model", "信任邊界"]
+
+
+def test_queries_take_turns_and_the_first_listed_gets_its_best_passage_when_the_budget_runs_short():
+    """#437 決定 8、9：每個查詢依列出的順序輪流拿自己分數最高的段落；預算不夠時列在前面的先拿到。
+    #437 decisions 8 and 9: queries take turns, in listed order, each taking its best-scoring passage; when the
+    budget runs short the one listed first gets its passage."""
+    text = ("## Alpha\n\nThe manifest loader reads manifest files.\n\n"
+            "## Beta\n\nThe manifest is signed.\n\n"
+            "## Gamma\n\nThe token cache expires tokens.\n\n"
+            "## Delta\n\nNothing here.\n")
+    passages = _split(text)
+    queries = ["manifest loader", "token cache"]
+    assert _pick(passages, queries) == ["Alpha", "Beta", "Gamma"]
+    one = passages[0].tokens
+    assert _pick(passages, queries, budget=one + passages[2].tokens) == ["Alpha", "Gamma"]
+    assert _pick(passages, queries, budget=one) == ["Alpha"]
+
+
+def test_a_tie_goes_to_the_earlier_passage():
+    """#437 決定 8：同分時文件裡較前面的段落優先。 ／ #437 decision 8: a tie goes to the earlier passage."""
+    passages = _split("## First\n\nThe ledger.\n\n## Second\n\nThe ledger.\n")
+    assert _pick(passages, ["ledger"], budget=passages[0].tokens) == ["First"]
+
+
+def test_identifiers_match_across_languages_and_cjk_bigrams_only_for_a_cjk_query():
+    """#437 決定 6：識別字（`MAZ_SUPABASE_BIN`、`TK-SUP-002`）讓英文查詢挑到中文條文；中文二字組只在查詢含中文時比對。
+    #437 decision 6: identifiers (`MAZ_SUPABASE_BIN`, `TK-SUP-002`) let an English query pick a Chinese clause; CJK
+    bigrams match only for a query holding CJK text."""
+    text = ("## TK-SUP-002\n\n`MAZ_SUPABASE_BIN` 由本機使用者設定。\n\n"
+            "## 本機\n\n本機使用者是受信任的。\n\n"
+            "## Other\n\nUnrelated English text.\n")
+    passages = _split(text)
+    assert _pick(passages, ["The MAZ_SUPABASE_BIN override"]) == ["TK-SUP-002"]
+    assert _pick(passages, ["TK-SUP-002 binary"]) == ["TK-SUP-002"]
+    assert _pick(passages, ["本機使用者"]) == ["TK-SUP-002", "本機"]
+    assert _pick(passages, ["local user"]) == []
+
+
+def test_an_english_query_ranks_as_if_the_cjk_text_were_not_there():
+    """#437 決定 6：查詢不含中文時不加二字組，所以中文內容不會把段落拉長、壓低它的 BM25 分數：較短（英文詞較少）的段落
+    排前面。
+    #437 decision 6: without CJK in the query no bigrams are added, so CJK text does not lengthen a passage and lower
+    its BM25 score: the passage with fewer English terms ranks first."""
+    passages = _split("## A\n\nledger " + "本機使用者設定" * 30 + "\n\n## B\n\nledger alpha beta gamma\n")
+    assert _pick(passages, ["ledger"], budget=max(p.tokens for p in passages)) == ["A"]
+
+
+def test_a_document_that_fits_goes_in_whole_and_the_report_says_so(clean_live_run, tmp_path):
+    """#437 決定 13：放得下 4,000 token 的文件整份照原順序放入，不挑選（提示裡沒有段落標頭）；report.json 每次呼叫都記成
+    整份放入。
+    #437 decision 13: a document within 4,000 tokens goes in whole, in order, with no selection (no passage headers in
+    the prompt); report.json records every call as carrying it whole."""
+    short = "# Notes\n\nPackaging rules come first.\n\n## Later\n\nThe add function trusts its caller.\n"
+    prompts = []
+    clean_live_run(config=_docs, files={"docs/spec.md": short}, responder=_recording(prompts),
+                   report="whole.json", output_format="json")
+    assert prompts and all(_declaration_block(user, "docs/spec.md").strip() == short.strip() for _, user in prompts)
+    declared = json.loads((tmp_path / "whole.json").read_text(encoding="utf-8"))["summary"]["run"]["declarations"]
+    assert [(d["path"], d["whole"], d["included"]) for d in declared["documents"]] == [("docs/spec.md", True, [])]
+    assert declared["calls"] and all(c["whole"] and c["passages"] == [] for c in declared["calls"])
+
+
+def test_the_report_records_which_passages_each_call_carried(clean_live_run, tmp_path):
+    """#437 決定 10：report.json 記下每次呼叫（威脅建模批次、每位驗證者的分類批次）帶了哪些段落；report.md 依文件寫出至少
+    放入過一次的段落（標題路徑與行號範圍）。
+    #437 decision 10: report.json records which passages each call (each threat-modeling batch, each verifier's
+    classification batch) carried; report.md lists, per document, the passages included at least once (heading path
+    and line range)."""
+    spec = _spec()
+    line = spec[:spec.index("## CALC-SUM-007")].count("\n") + 1
+    clean_live_run(config=_docs, files={"docs/spec.md": spec}, responder=_recording([]),
+                   report="calls.json", output_format="json")
+    declared = json.loads((tmp_path / "calls.json").read_text(encoding="utf-8"))["summary"]["run"]["declarations"]
+    calls = {c["call"]: c for c in declared["calls"]}
+    assert set(calls) == {"threat modeling batch 1", "hardening classification whitebox_verifier_gemini batch 1",
+                          "hardening classification whitebox_verifier_glm batch 1"}, sorted(calls)
+    for name, call in calls.items():
+        assert not call["whole"] and call["path"] == "docs/spec.md"
+        assert ("Toolkit specification > CALC-SUM-007 Sums", line, line + 2) in [
+            (p["heading"], p["line_start"], p["line_end"]) for p in call["passages"]], name
+    clean_live_run(config=_docs, responder=_recording([]), report="calls.md")
+    markdown = (tmp_path / "calls.md").read_text(encoding="utf-8")
+    listed = [row for row in markdown.splitlines() if "Toolkit specification > CALC-SUM-007 Sums" in row]
+    assert len(listed) == 1 and f"(lines {line}-{line + 2})" in listed[0], listed

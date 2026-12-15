@@ -1131,11 +1131,13 @@ class ReportGenerator:
 
     def _attacker_check_section(self, blackbox_results: List[TestExecutionResult], threat_model: ThreatModelReport,
                                 summary: VibeHarnessSummary) -> List[str]:
-        """攻擊者模型檢查段落（#431，docs/adr/0003）：宣告文件讀到、略過與截斷的情形，以及每一個本來會算資安突破的失敗
+        """攻擊者模型檢查段落（#431、#437，docs/adr/0003、0004）：宣告文件讀到與略過的情形、每份是整份放入還是挑選段落
+        （列出至少放入過一次的段落與從未放入的約略 token 數），以及每一個本來會算資安突破的失敗
         假設的攻擊者、檢查結果與沒通過檢查的票（驗證者、聲稱的出處與原因）。模型寫的文字都經過 `_inline`／`_code_span`。
         沒有這樣的失敗、也沒有宣告文件的紀錄時是空的。
-        The Attacker-model check section (#431, docs/adr/0003): which declaration documents were read, skipped and cut,
-        and for every failure that would be a Breach the attacker it assumed, the check's result and each vote that
+        The Attacker-model check section (#431, #437, docs/adr/0003, 0004): which declaration documents were read and
+        skipped, whether each went in whole or as picked passages (listing those included at least once and about how
+        many tokens never reached a prompt), and for every failure that would be a Breach the attacker it assumed, the check's result and each vote that
         failed the check (the verifier, the claimed source and the reason). Model-written text goes through `_inline` /
         `_code_span`. Empty when there is no such failure and no record of the declaration documents."""
         items = [r for r in blackbox_results if r.attacker_check]
@@ -1152,11 +1154,22 @@ class ReportGenerator:
             md.append(f"- {bi('讀到的宣告文件', 'Declaration documents read')}: {spans(declared.read)}")
             for skip in declared.skipped:
                 md.append(f"- {bi('略過', 'Skipped')} {self._code_span(skip.path)}: {self._inline(skip.reason)}")
-            for cut in declared.truncated:
-                md.append(f"- {bi('送進提示時截斷', 'Cut in prompts')} {self._code_span(cut.path)}: "
-                          + bi(f"約 {cut.tokens} 個 token，截掉約 {cut.tokens - DECLARATION_TOKENS} 個（上限 {DECLARATION_TOKENS}）",
-                             f"about {cut.tokens} tokens, about {cut.tokens - DECLARATION_TOKENS} cut "
-                             f"(cap {DECLARATION_TOKENS})"))
+            for doc in declared.documents:
+                if doc.whole:
+                    md.append(f"- {self._code_span(doc.path)}: "
+                              + bi(f"整份放入（約 {doc.tokens} 個 token，上限 {DECLARATION_TOKENS}）",
+                                   f"included whole (about {doc.tokens} tokens, cap {DECLARATION_TOKENS})"))
+                    continue
+                md.append(f"- {self._code_span(doc.path)}: "
+                          + bi(f"約 {doc.tokens} 個 token，超過每次呼叫的上限 {DECLARATION_TOKENS}，依威脅或程式碼挑選段落；"
+                               f"至少放入過一次的段落 {len(doc.included)} 個，約 {doc.unsent_tokens} 個 token 從未放入任何提示",
+                               f"about {doc.tokens} tokens, over the per-call cap of {DECLARATION_TOKENS}, so passages "
+                               f"were picked per threat or code; {len(doc.included)} passage(s) included at least once, "
+                               f"about {doc.unsent_tokens} tokens never reached a prompt"))
+                for passage in doc.included:
+                    md.append(f"  - {self._inline(passage.heading) or bi('（沒有標題）', '(no heading)')} "
+                              + bi(f"（第 {passage.line_start}-{passage.line_end} 行）",
+                                   f"(lines {passage.line_start}-{passage.line_end})"))
         threats_by_id = _threats_by_id(threat_model)
         for r in items:
             threat = threats_by_id.get(r.source_ref or "")

@@ -801,11 +801,12 @@ def test_the_markdown_report_names_the_verifier_source_and_reason_of_a_failed_qu
         assert text in section, f"{text!r} is missing from the section:\n{section}"
 
 
-def test_the_report_states_the_declaration_documents_read_skipped_and_cut(clean_live_run, tmp_path):
-    """#431（docs/adr/0003）：report.json 的 summary.run.declarations 寫出讀到的、略過的（附原因）與送進提示時被截斷的宣告文件
-    （附原本的 token 數）；Markdown 報告也寫出來。
-    #431 (docs/adr/0003): report.json's summary.run.declarations names the declaration documents read, skipped (with the
-    reason) and cut in prompts (with the original tokens); the Markdown report states them too."""
+def test_the_report_states_the_declaration_documents_read_skipped_and_how_each_reached_prompts(clean_live_run, tmp_path):
+    """#431、#437（docs/adr/0003、0004）：report.json 的 summary.run.declarations 寫出讀到的、略過的（附原因）宣告文件，
+    以及每份怎麼送進提示：放得下的整份放入，放不下的附原本的 token 數與從未放入的 token 數；Markdown 報告也寫出來。
+    #431, #437 (docs/adr/0003, 0004): report.json's summary.run.declarations names the declaration documents read and
+    skipped (with the reason), and how each reached prompts: one that fits whole, one that does not with its tokens and
+    the tokens never sent; the Markdown report states them too."""
     def docs(cfg):
         cfg["global"]["trust_boundary_docs"] = ["SECURITY.md", "docs/spec.md", "missing.md"]
 
@@ -816,12 +817,14 @@ def test_the_report_states_the_declaration_documents_read_skipped_and_cut(clean_
     assert declared["read"] == ["SECURITY.md", "docs/spec.md"]
     assert [s["path"] for s in declared["skipped"]] == ["missing.md"]
     assert "does not exist" in declared["skipped"][0]["reason"]
-    assert [c["path"] for c in declared["truncated"]] == ["docs/spec.md"]
-    tokens = declared["truncated"][0]["tokens"]
-    assert tokens > 4000
+    assert [(d["path"], d["whole"]) for d in declared["documents"]] == [("SECURITY.md", True), ("docs/spec.md", False)]
+    spec = declared["documents"][1]
+    assert spec["tokens"] > 4000 and spec["unsent_tokens"] > 0
     clean_live_run(config=docs, responder=_responder(lambda alias, test_id: "defect"), report="docs.md")
     section = _section((tmp_path / "docs.md").read_text(encoding="utf-8"), _CHECK_HEADING)
-    for text in ("SECURITY.md", "missing.md", "does not exist", "docs/spec.md", f"about {tokens - 4000} cut"):
+    for text in ("SECURITY.md", "included whole", "missing.md", "does not exist", "docs/spec.md",
+                 f"about {spec['tokens']} tokens, over the per-call cap of 4000",
+                 f"about {spec['unsent_tokens']} tokens never reached a prompt"):
         assert text in section, f"{text!r} is missing from the section:\n{section}"
 
 
@@ -875,13 +878,16 @@ def test_a_quote_from_a_code_file_above_the_default_size_counts_when_max_file_by
     assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (0, 1)
 
 
-def test_a_quote_past_the_prompt_cut_still_passes_and_the_prompt_is_cut(clean_live_run):
-    """#431（docs/adr/0003）：宣告文件送進提示時截到 4,000 token，引文檢查則比對完整的檔案：引文在截斷點之後仍然通過，
-    但提示詞裡看不到那段文字。
-    #431 (docs/adr/0003): a declaration document is cut to 4,000 tokens in prompts while the quote check reads the
-    whole file: a quote past the cut still passes, though the prompt does not show that text."""
+def test_a_quote_from_a_passage_no_prompt_carried_still_passes(clean_live_run):
+    """#431、#437（docs/adr/0003、0004）：放不下的宣告文件只送挑出的段落，引文檢查則比對完整的檔案：引文所在的段落沒進任何
+    提示，引文仍然通過，但提示詞裡看不到那段文字。
+    #431, #437 (docs/adr/0003, 0004): a declaration document that does not fit reaches prompts only as its picked
+    passages, while the quote check reads the whole file: a quote from a passage no prompt carried still passes,
+    though no prompt shows that text."""
     tail = "The toolkit trusts the local user who runs it, by design and in writing."
-    security = "# Security\n\n" + "Filler sentence about nothing in particular. " * 2000 + "\n" + tail + "\n"
+    filler = "".join(f"## Release rule {n}\n\n" + "Packaging rules for release artefacts are listed here. " * 20
+                     + "\n\n" for n in range(40))
+    security = filler + "## Notes\n\n" + tail + "\n"
     vote = {"verdict": "hardening", "basis": "attacker_model", "source": "SECURITY.md", "quote": tail}
     prompts = []
     base = _responder(lambda alias, test_id: vote, threat=_FLOOR)
@@ -893,7 +899,7 @@ def test_a_quote_past_the_prompt_cut_still_passes_and_the_prompt_is_cut(clean_li
 
     summary = clean_live_run(files={"SECURITY.md": security}, responder=answer)
     assert (summary.blackbox_security_breaches, summary.blackbox_hardening_recommendations) == (0, 1)
-    assert prompts and all(tail not in p and "(truncated)" in p for p in prompts)
+    assert prompts and all(tail not in p and "Declaration document SECURITY.md" in p for p in prompts)
 
 
 def test_a_missing_vote_keeps_a_floor_threat_a_breach(clean_live_run):

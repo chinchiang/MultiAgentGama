@@ -350,20 +350,53 @@ class DeclarationSkip(BaseModel):
     reason: str
 
 
-class DeclarationCut(BaseModel):
-    """送進提示時被截斷的宣告文件與它原本估計的 token 數（#431）；上限是 core/declarations.py 的 DECLARATION_TOKENS。
-    A declaration document cut in prompts, with its original estimated tokens (#431); the cap is DECLARATION_TOKENS
-    in core/declarations.py."""
-    path: str
+class DeclarationPassage(BaseModel):
+    """宣告文件的一個段落（GLOSSARY：Declaration passage；#437）：標題路徑（第一個標題之前或沒有標題時是空字串）、從 1
+    起算包含兩端的行號範圍，與它估計的 token 數。
+    One passage of a declaration document (GLOSSARY: Declaration passage; #437): its heading path (empty before the
+    first heading or without headings), its 1-based inclusive line range and its estimated tokens."""
+    heading: str
+    line_start: int
+    line_end: int
     tokens: int
 
 
+class DeclarationDocument(BaseModel):
+    """一份讀到的宣告文件怎麼送進提示（#437，docs/adr/0004）：`tokens` 是整份估計的 token 數；`whole` 為真時每次呼叫都整份
+    放入（放得下 core/declarations.py 的 DECLARATION_TOKENS）；否則 `included` 是至少放入過一次的段落（依原文順序），
+    `unsent_tokens` 是從未放入任何提示的約略 token 數。
+    How one declaration document read reached prompts (#437, docs/adr/0004): `tokens` is the whole document's
+    estimated tokens; when `whole` is true every call carried all of it (it fits DECLARATION_TOKENS in
+    core/declarations.py); otherwise `included` lists the passages carried at least once (in document order) and
+    `unsent_tokens` about how many tokens never reached a prompt."""
+    path: str
+    tokens: int
+    whole: bool
+    included: List[DeclarationPassage] = Field(default_factory=list)
+    unsent_tokens: int = 0
+
+
+class DeclarationCall(BaseModel):
+    """一次模型呼叫帶了一份宣告文件的哪些段落（#437）：`call` 是呼叫的名稱（例如 "threat modeling batch 1"），`whole`
+    為真時整份放入，否則 `passages` 是挑出的段落（依原文順序）。
+    Which passages of one declaration document one model call carried (#437): `call` names the call (for example
+    "threat modeling batch 1"); `whole` is true when it carried all of it, else `passages` lists the picked passages
+    (in document order)."""
+    call: str
+    path: str
+    whole: bool
+    passages: List[DeclarationPassage] = Field(default_factory=list)
+
+
 class DeclarationReport(BaseModel):
-    """這次執行讀到、略過與截斷的宣告文件（global.trust_boundary_docs；#431，docs/adr/0003）。
-    The declaration documents this run read, skipped and cut (global.trust_boundary_docs; #431, docs/adr/0003)."""
+    """這次執行讀到、略過的宣告文件，每份怎麼送進提示，以及每次呼叫放了哪些段落（global.trust_boundary_docs；#431、
+    #437，docs/adr/0003、0004）。
+    The declaration documents this run read and skipped, how each reached prompts, and which passages each call
+    carried (global.trust_boundary_docs; #431, #437, docs/adr/0003, 0004)."""
     read: List[str] = Field(default_factory=list)
     skipped: List[DeclarationSkip] = Field(default_factory=list)
-    truncated: List[DeclarationCut] = Field(default_factory=list)
+    documents: List[DeclarationDocument] = Field(default_factory=list)
+    calls: List[DeclarationCall] = Field(default_factory=list)
 
 
 class RunMetadata(BaseModel):

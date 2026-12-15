@@ -7,7 +7,7 @@ from vibeharness.core.models import ThreatItem, ThreatModelReport, STRIDECategor
 from vibeharness.core.identity import severity_rank, threat_identity
 from vibeharness.core.model_output import LIST_OF_OBJECTS, OutputSchema
 from vibeharness.core.llm_gateway import LLMGateway
-from vibeharness.core.declarations import Declarations
+from vibeharness.core.declarations import Declarations, batch_query
 from vibeharness.core.agent_call import (
     AgentCall, AgentInput, AgentReply, CallContext, CallKind, Channel, Content, Part, PlannedCalls, Untrusted,
     ask_batch,
@@ -227,6 +227,7 @@ class AutomatedThreatModeler:
         root_dir: Optional[str],
         ai_components: Optional[List[str]] = None,
         declarations: Optional[Declarations] = None,
+        number: int = 1,
     ) -> AgentInput:
         routes_summary = "See target extract below" if _routes_header(routes) else "General RESTful APIs"
         prompt: List[Part] = [
@@ -236,21 +237,25 @@ class AutomatedThreatModeler:
             f"{self._rules_guidance()}"
             f"{self._llm_rules_guidance(ai_components)}",
             *self._code_guidance(batch, root_dir, routes),
-            *(declarations.prompt_parts() if declarations else []),
+            *(declarations.prompt_parts(f"threat modeling batch {number}", [batch_query(batch, root_dir)])
+              if declarations else []),
             "Perform comprehensive threat modeling identifying vibe-coding vulnerabilities. "
             "Only include threats that are plausible for the code shown, and name the concrete function/route in attack_vector.",
         ]
         return AgentInput(system=(system_prompt, ""), prompt=prompt)
 
-    def plan(self, symbols: Optional[List[CodeSymbol]], root: str) -> List[PlannedCalls]:
-        """model_system 對這些符號會發出的呼叫：每個威脅建模批次一次，執行前就已知（沒有符號時仍有一個批次）。
+    def plan(self, symbols: Optional[List[CodeSymbol]], root: str, declaration_tokens: int = 0) -> List[PlannedCalls]:
+        """model_system 對這些符號會發出的呼叫：每個威脅建模批次一次，執行前就已知（沒有符號時仍有一個批次）。每次呼叫的
+        程式碼 token 加上 `declaration_tokens`（宣告文件每次呼叫最多佔的 token；#437）。
         The calls model_system would make for these symbols: one per threat-model batch, known before the run (one
-        batch even without symbols)."""
+        batch even without symbols). Each call's code tokens add `declaration_tokens` (the most the declaration
+        documents take per call; #437)."""
         alias = self.gateway.settings.alias_for(AGENT_ID)
         routes = [s.name for s in (symbols or ()) if s.symbol_type == "route"]
         return [
             PlannedCalls(agent_id=AGENT_ID, model_alias=alias, kind=CallKind.THREAT_MODELER, calls=1, json_output=True,
-                         code_tokens=estimate_tokens(_target_extract(batch, root, routes)), exact=True)
+                         code_tokens=estimate_tokens(_target_extract(batch, root, routes)) + declaration_tokens,
+                         exact=True)
             for batch in _batches(symbols, root)
         ]
 
@@ -326,10 +331,10 @@ class AutomatedThreatModeler:
         # ask_batch (via fan_out) books a crashed batch as an evidence gap; LLMGatewayError and KeyboardInterrupt
         # propagate after the batches not yet started are cancelled
         replies: List[AgentReply] = ask_batch(
-            self.gateway, THREAT_MODEL_CALL, batches,
-            lambda batch: self._model_batch(
-                batch, system_prompt, safe_description, entrypoints_summary, effective_routes, root_dir, ai_components,
-                declarations,
+            self.gateway, THREAT_MODEL_CALL, list(enumerate(batches, start=1)),
+            lambda job: self._model_batch(
+                job[1], system_prompt, safe_description, entrypoints_summary, effective_routes, root_dir,
+                ai_components, declarations, job[0],
             ),
             agent_id=AGENT_ID,
             label=("威脅建模批次", "Threat modeler batch"),

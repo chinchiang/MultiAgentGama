@@ -22,6 +22,7 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 from pydantic import BaseModel, Field
 
 from vibeharness.core.agent_call import CallKind, PlannedCalls
+from vibeharness.core.declarations import load_declarations
 from vibeharness.core.i18n import bi
 from vibeharness.core.settings import UNCONFIGURED_ALIAS
 
@@ -149,7 +150,12 @@ def estimate_run(
 
     reviewer_plans = commander.multi_reviewer.plan(symbols, work_dir)
     wb_batches = commander.multi_reviewer.batch_count(symbols, work_dir)
-    tm_plans = commander.threat_modeler.plan(symbols, work_dir)
+    # 宣告文件每次威脅建模與分類呼叫最多佔的 token（#437；#431 的計畫沒有算進去）
+    # The tokens the declaration documents take per threat-modeling and classification call at most (#437; #431's
+    # plans left them out)
+    declared = load_declarations(work_dir, commander.settings.scope.trust_boundary_docs,
+                                 commander.settings.scope.max_file_bytes).prompt_tokens()
+    tm_plans = commander.threat_modeler.plan(symbols, work_dir, declared)
     heal_rate = 0.3
 
     est = RunEstimate(
@@ -233,7 +239,7 @@ def estimate_run(
                     f"off_floor_share {off_floor_share:g}）")
         en_count = (f"~{failures:.1f} failure(s) off the floor ({threats} threat(s) × failed_share {failed_share:g} × "
                     f"off_floor_share {off_floor_share:g})")
-    for plan in classifier.plan(failures):
+    for plan in classifier.plan(failures, declared):
         est.by_agent.append(_row(plan.agent_id, plan.model_alias, [plan], reask, heal_rate, bi(
             f"強化建議分類：{zh_count} / 每次呼叫 {plan.per_call} 支",
             f"Hardening classification: {en_count} / {plan.per_call} per call")))

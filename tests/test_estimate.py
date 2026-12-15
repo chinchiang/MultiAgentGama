@@ -212,3 +212,31 @@ def test_the_classified_failures_include_the_floor_with_two_verifiers_and_leave_
     assert f"~{threats:.1f} failure(s), the floor included" in everything, everything
     _, alone = stated(one)
     assert f"~{threats * 0.3 * 0.5:.1f} failure(s) off the floor" in alone, f"the floor is not left out: {alone}"
+
+
+def test_threat_modeling_and_classification_calls_count_the_declaration_document_tokens(tmp_path):
+    """--estimate（#437 決定 11）：威脅建模與強化建議分類的每次呼叫，提示 token 加上每份宣告文件的
+    `min(文件的 token 數, 4,000)`；其他代理不變。
+    --estimate (#437 decision 11): each threat-modeling and Hardening classification call's prompt tokens add
+    `min(the document's tokens, 4,000)` per declaration document; other agents stay the same."""
+    from vibeharness.core.codecontext import estimate_tokens
+
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "calc.py").write_text('def add(a, b):\n    """Return the sum."""\n    return a + b\n', encoding="utf-8")
+    commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
+
+    def rows():
+        return {(c.agent, c.kinds): c for c in estimate_run(commander, str(target)).by_agent}
+
+    base = rows()
+    for text, added in (("# Security\n\nThe local user is trusted.\n", None), ("Trusted operator. " * 2000, 4000)):
+        (target / "SECURITY.md").write_text(text, encoding="utf-8")
+        added = added or estimate_tokens(text)
+        now = rows()
+        assert now.keys() == base.keys()
+        for key, row in now.items():
+            extra = row.prompt_tokens_typical - base[key].prompt_tokens_typical
+            counted = key[1] & {CallKind.THREAT_MODELER, CallKind.HARDENING}
+            assert extra == (row.calls_typical * added if counted else 0), (key, extra, row.calls_typical)
+        assert any(row.calls_typical and key[1] == {CallKind.HARDENING} for key, row in now.items())
