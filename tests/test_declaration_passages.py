@@ -225,14 +225,15 @@ def test_the_report_records_which_passages_each_call_carried(clean_live_run, tmp
     assert len(listed) == 1 and f"(lines {line}-{line + 2})" in listed[0], listed
 
 
-def test_a_clause_under_a_trust_model_heading_counts_as_a_trust_model_passage():
-    """#437 決定 7（審查後依標題路徑）：標題路徑上任一層含詞表的詞，段落就算信任模型段落：`## Security` 底下的 `####`
-    子條文不論分數也先放入。
-    #437 decision 7 (by heading path, after review): a passage whose heading path holds a listed term at any level is a
-    trust-model passage, so a `####` clause under `## Security` goes in first whatever its score."""
+def test_only_a_passages_own_heading_makes_it_a_trust_model_passage():
+    """#440（撤回 #439 審查時的標題路徑規則）：只看段落自己的標題：`## Security` 本身是信任模型段落，它底下標題不含詞表
+    的 `####` 子條文不是，沒有分數就不放。
+    #440 (reverting #439's heading-path rule from review): only the passage's own heading counts: `## Security`
+    itself is a trust-model passage, while a `####` clause under it whose heading holds no listed term is not, and
+    with no score it stays out."""
     body = "filler " * 40
-    passages = _split(f"# Spec\n\n## Security\n\n#### TK-ARC-002\n\n{body}\n\n## Usage\n\n#### TK-USE-001\n\n{body}\n")
-    assert _pick(passages, ["unrelated query"]) == ["Spec > Security", "Spec > Security > TK-ARC-002"]
+    passages = _split(f"# Spec\n\n## Security\n\n{body}\n\n#### TK-ARC-002\n\n{body}\n\n## Usage\n\n{body}\n")
+    assert _pick(passages, ["unrelated query"]) == ["Spec > Security"]
 
 
 def test_the_block_stays_within_the_budget_with_many_short_passages():
@@ -257,3 +258,51 @@ def test_the_block_stays_within_the_budget_with_many_short_passages():
     (block,) = [p.text for p in parts if isinstance(p, Untrusted)]
     assert block.count("ledger") > 300
     assert estimate_tokens(block) <= 4000, estimate_tokens(block)
+
+
+def _zeta_shaped_spec():
+    """仿 MultiAgentZeta 規格（#440）：先是一整章「安全需求取得」，底下的小節合計超過一半的預算，信任邊界的條文在後面。
+    Shaped like MultiAgentZeta's specification (#440): a whole "安全需求取得" (security requirements) chapter first,
+    whose sections together pass half the budget, and the trust-boundary clause after it."""
+    requirement = "需求內容與確認流程說明。" * 60
+    return ("# 規格\n\n"
+            "## 2. 安全需求取得（`REQ`）\n\n"
+            + "".join(f"### 定義：需求{n}\n\n{requirement}\n\n" for n in range(3))
+            + "## 3. 架構、信任邊界與元件權限（`ARC`）\n\n"
+            "#### TK-ARC-002 五個信任邊界\n\n操作者與本機使用者在信任的一側。\n")
+
+
+def test_a_trust_boundary_clause_after_a_security_requirements_chapter_is_picked():
+    """#440：信任模型段落只比對段落自己的標題：「安全需求取得」一章底下的小節不因父標題含「安全」而算進來，
+    所以後面的 `TK-ARC-002 五個信任邊界` 仍放得進一半的預算。
+    #440: a trust-model passage matches on its own heading only, so the sections under a "安全需求取得" chapter do not
+    count because their parent holds 安全, and `TK-ARC-002 五個信任邊界` after them still fits half the budget."""
+    passages = _split(_zeta_shaped_spec())
+    assert sum(p.tokens for p in passages if p.heading.endswith(("需求0", "需求1", "需求2"))) > 2000
+    picked = _pick(passages, ["unrelated query"])
+    assert "規格 > 3. 架構、信任邊界與元件權限（`ARC`） > TK-ARC-002 五個信任邊界" in picked, picked
+    assert not any(h.endswith(("需求0", "需求1", "需求2")) for h in picked), picked
+
+
+def test_a_term_inside_a_backtick_span_of_a_heading_does_not_make_a_trust_model_passage():
+    """#440 決定 4：比對前去掉標題中的反引號片段，所以 `security_invoker`、`SECURITY DEFINER` 這類識別字不算詞表的詞；
+    反引號以外的 "Security" 照樣算。
+    #440 decision 4: backtick spans are removed from a heading before matching, so identifiers such as
+    `security_invoker` and `SECURITY DEFINER` are no listed term; "Security" outside backticks still is."""
+    body = "filler " * 40
+    passages = _split(f"## TK-DYN-005 `security_invoker` views\n\n{body}\n\n"
+                      f"## TK-DYN-006 no `SECURITY DEFINER` functions\n\n{body}\n\n"
+                      f"## Security model\n\n{body}\n")
+    assert _pick(passages, ["unrelated query"]) == ["Security model"]
+
+
+def test_a_trust_model_passage_too_large_for_what_is_left_is_skipped_and_a_later_one_goes_in():
+    """#440 決定 5：信任模型段落依原文順序放入；放不下剩下的一半預算的那段跳過，後面放得下的照樣放入（不再整個停下）。
+    #440 decision 5: trust-model passages go in in document order; one too large for what is left of the half budget
+    is skipped and a later one that fits still goes in (selection no longer stops there)."""
+    text = "".join(f"## Security {name}\n\n{'filler ' * size}\n\n"
+                   for name, size in (("A", 40), ("B", 40), ("C", 120), ("D", 10)))
+    a, b, c, d = _split(text)
+    assert c.tokens > d.tokens
+    budget = 2 * (a.tokens + b.tokens + d.tokens)  # 一半的預算剛好放得下 A、B、D ／ half the budget fits A, B and D exactly
+    assert _pick([a, b, c, d], ["unrelated query"], budget) == ["Security A", "Security B", "Security D"]
