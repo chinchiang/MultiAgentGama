@@ -237,7 +237,7 @@ class AutomatedThreatModeler:
             f"{self._rules_guidance()}"
             f"{self._llm_rules_guidance(ai_components)}",
             *self._code_guidance(batch, root_dir, routes),
-            *(declarations.prompt_parts(f"threat modeling batch {number}", [batch_query(batch, root_dir)])
+            *(declarations.prompt_parts(f"threat modeling batch {number}", [batch_query(batch, root_dir, declarations.clause_ids())])
               if declarations else []),
             "Perform comprehensive threat modeling identifying vibe-coding vulnerabilities. "
             "Only include threats that are plausible for the code shown, and name the concrete function/route in attack_vector.",

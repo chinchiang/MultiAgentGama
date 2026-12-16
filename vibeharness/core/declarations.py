@@ -14,7 +14,7 @@ import re
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from vibeharness.core.agent_call import Content, Part, Untrusted
 from vibeharness.core.codecontext import estimate_tokens, target_root, truncate_to_tokens
@@ -38,11 +38,37 @@ DECLARATION_TOKENS = 4000
 PASSAGE_TOKENS = DECLARATION_TOKENS // 4
 # 信任模型段落最多用掉這份文件一半的預算 ／ Trust-model passages use at most half of the document's budget
 TRUST_MODEL_TOKENS = DECLARATION_TOKENS // 2
+# 查詢點名條文編號的段落最多用掉這份文件 1/4 的預算（#441） ／ Passages whose clause id a query names use at most
+# 1/4 of the document's budget (#441)
+NAMED_CLAUSE_TOKENS = DECLARATION_TOKENS // 4
 # 自己的標題含這些詞之一（英文不分大小寫，反引號片段不算；見 `_names_the_trust_model`）的段落不論分數先放入
 # （docs/adr/0004，#440）
 # Passages whose own heading holds one of these terms (English in any case, backtick spans left out; see
 # `_names_the_trust_model`) go in first whatever their score (docs/adr/0004, #440)
 TRUST_MODEL_TERMS = ("信任邊界", "trust boundar", "威脅模型", "threat model", "攻擊者", "attacker", "security", "安全")
+# 英文資安詞 -> 繁體中文（#441，docs/adr/0004）：查詢裡出現英文詞（完整單字、不分大小寫，可以是詞組）時補上中文詞，
+# 讓英文的威脅比對得到中文的宣告文件；取自通用的資安詞彙（STRIDE、OWASP、攻擊者模型），不是設定鍵，也不做詞幹還原
+# English security terms -> Traditional Chinese (#441, docs/adr/0004): when an English term (whole words, any case,
+# phrases allowed) is in a query, its Chinese term is appended, so English threats can match a Chinese declaration
+# document; taken from general security vocabulary (STRIDE, OWASP, attacker model), not a setting, with no stemming
+SECURITY_TERM_MAP = {
+    "authentication": "身分驗證", "authorization": "授權", "access control": "存取控制", "permission": "權限",
+    "permissions": "權限", "privilege": "權限", "privileges": "權限", "elevation of privilege": "權限提升",
+    "credential": "憑證", "credentials": "憑證", "secret": "機密", "secrets": "機密", "password": "密碼",
+    "token": "權杖", "api key": "金鑰", "encryption": "加密", "signature": "簽章", "integrity": "完整性",
+    "tamper": "竄改", "tampering": "竄改", "spoofing": "冒用", "repudiation": "否認", "audit": "稽核",
+    "audit log": "稽核紀錄", "audit trail": "稽核紀錄", "log": "日誌", "logs": "日誌", "logging": "日誌",
+    "record": "紀錄", "evidence": "證據", "denial of service": "阻斷服務", "information disclosure": "資訊洩漏",
+    "leak": "洩漏", "disclosure": "洩漏", "injection": "注入", "path traversal": "路徑穿越", "sandbox": "沙盒",
+    "isolation": "隔離", "environment variable": "環境變數", "environment variables": "環境變數",
+    "subprocess": "子程序", "child process": "子程序", "supply chain": "供應鏈", "dependency": "相依套件",
+    "dependencies": "相依套件", "container": "容器", "image": "映像", "digest": "摘要", "checksum": "摘要",
+    "hash": "雜湊", "provenance": "來源", "rollback": "回復", "untrusted": "不可信", "trust boundary": "信任邊界",
+    "attacker": "攻擊者", "threat model": "威脅模型", "input validation": "輸入驗證", "error message": "錯誤訊息",
+    "traceback": "堆疊追蹤", "symlink": "符號連結", "race condition": "競態",
+}
+_TERM_PATTERNS = tuple((re.compile(rf"(?<![a-z0-9_]){re.escape(en)}(?![a-z0-9_])"), zh)
+                       for en, zh in SECURITY_TERM_MAP.items())
 
 # 送進提示時段落之間的分隔 ／ The separator between passages in a prompt
 _SEPARATOR = "\n"
@@ -197,6 +223,24 @@ def _names_the_trust_model(title: str) -> bool:
     return any(term in words for term in TRUST_MODEL_TERMS)
 
 
+def _identifiers(text: str) -> List[str]:
+    """`text` 裡識別字型的字串（含數字、`_`、`-`、`.` 或 `/`，至少 3 個字元），依第一次出現的順序、不重複。
+    The identifier-like strings of `text` (holding a digit, `_`, `-`, `.` or `/`, at least 3 characters), in order of
+    first appearance, without repeats."""
+    found = (run.strip("./-") for run in _RUN.findall(text))
+    return list(dict.fromkeys(run for run in found if len(run) >= 3 and not run.isalpha()))
+
+
+def clause_id(passage: Passage) -> str:
+    """段落自己標題的第一個詞，當它是含數字與 `-` 的識別字時（例如 `TK-IDN-005`；#441），否則是空字串。
+    The first word of the passage's own heading when it is an identifier holding a digit and a `-` (such as
+    `TK-IDN-005`; #441), else an empty string."""
+    words = passage.heading.rsplit(" > ", 1)[-1].split()
+    first = words[0] if words else ""
+    ids = _identifiers(first)
+    return first if ids == [first] and "-" in first and any(ch.isdigit() for ch in first) else ""
+
+
 def _terms(text: str, cjk: bool) -> List[str]:
     """比對用的詞：識別字型的字串（含數字、`_`、`-`、`.` 或 `/`，至少 3 個字元，保留大小寫）、轉小寫並去掉虛詞的英文
     單字，以及 `cjk` 為真時的中日韓文字二字組。
@@ -252,13 +296,26 @@ def _cjk_only(text: str) -> str:
 def select_passages(passages: Sequence[Passage], queries: Sequence[str],
                     budget: int = DECLARATION_TOKENS) -> List[Passage]:
     """一次呼叫從一份文件挑出的段落，依原文順序（docs/adr/0004）：信任模型段落先依原文順序放入，最多用到預算的一半，
-    放不下的跳過、繼續看下一段（#440）；其餘預算由 `queries`（每個威脅或批次一個查詢）依列出的順序輪流拿自己 BM25 分數
-    最高、還沒放入的段落，直到下一段放不下或沒有段落可拿。
+    放不下的跳過、繼續看下一段（#440）；接著查詢點名條文編號（`clause_id`）的段落，依查詢列出的順序與編號第一次出現的
+    順序放入，最多 NAMED_CLAUSE_TOKENS，放不下的跳過（#441）；其餘預算由 `queries`（每個威脅或批次一個查詢，先以
+    SECURITY_TERM_MAP 補上中文詞，#441）依列出的順序輪流拿自己 BM25 分數最高、還沒放入的段落，直到下一段放不下或沒有
+    段落可拿。
     The passages one call takes from one document, in document order (docs/adr/0004): trust-model passages go in
     first, in document order, using at most half the budget (TRUST_MODEL_TOKENS of DECLARATION_TOKENS), one that does
-    not fit being skipped for the next (#440); then `queries` (one per threat or batch) take turns, in listed order,
-    each taking its best BM25-scoring passage not yet in, until the next one does not fit or none is left."""
+    not fit being skipped for the next (#440); then the passages a query names by clause id (`clause_id`), queries in
+    listed order and ids in order of first appearance, up to NAMED_CLAUSE_TOKENS, one that does not fit being skipped
+    (#441); then `queries` (one per threat or batch, each first given the Chinese terms SECURITY_TERM_MAP matches,
+    #441) take turns, in listed order, each taking its best BM25-scoring passage not yet in, until the next one does
+    not fit or none is left."""
     return _select(_Index(passages), queries, budget)
+
+
+def _expanded(query: str) -> str:
+    """查詢加上 SECURITY_TERM_MAP 對到的中文詞，每個中文詞最多一次（#441）。
+    The query with the Chinese terms SECURITY_TERM_MAP matches appended, each Chinese term at most once (#441)."""
+    lowered = query.lower()
+    added = dict.fromkeys(zh for pattern, zh in _TERM_PATTERNS if pattern.search(lowered))
+    return query + ("\n" + " ".join(added) if added else "")
 
 
 def _select(index: _Index, queries: Sequence[str], budget: int) -> List[Passage]:
@@ -273,7 +330,23 @@ def _select(index: _Index, queries: Sequence[str], budget: int) -> List[Passage]
             continue
         chosen[i] = None
         used += p.tokens
-    rankings = [index.ranked(q) for q in queries]
+    # 查詢點名的條文段落：依查詢列出的順序、查詢內編號第一次出現的順序，最多 NAMED_CLAUSE_TOKENS，放不下的跳過（#441）
+    # Passages a query names by clause id: queries in listed order, ids in order of first appearance, up to
+    # NAMED_CLAUSE_TOKENS, one that does not fit being skipped (#441)
+    by_id: Dict[str, List[int]] = {}
+    for i, p in enumerate(passages):
+        if clause_id(p):
+            by_id.setdefault(clause_id(p), []).append(i)
+    named_cap, named = budget * NAMED_CLAUSE_TOKENS // DECLARATION_TOKENS, 0
+    for query in queries:
+        for ident in _identifiers(query):
+            for i in by_id.get(ident, ()):
+                if i in chosen or named + passages[i].tokens > named_cap or used + passages[i].tokens > budget:
+                    continue
+                chosen[i] = None
+                named += passages[i].tokens
+                used += passages[i].tokens
+    rankings = [index.ranked(_expanded(q)) for q in queries]
     cursors = [0] * len(rankings)
     while True:
         took = False
@@ -309,12 +382,15 @@ def threat_query(threat: ThreatItem, symbols: Sequence[CodeSymbol], root_dir: Op
                       *(s.name for s in named), *(_relative(s.file_path, root_dir) for s in named)])
 
 
-def batch_query(batch: Sequence[CodeSymbol], root_dir: Optional[str]) -> str:
-    """一個威脅建模批次的查詢文字：這批符號（含路由）的名稱、相對路徑與 docstring。
-    The query text of one threat-modeling batch: its symbols' (routes included) names, relative paths and
-    docstrings."""
+def batch_query(batch: Sequence[CodeSymbol], root_dir: Optional[str], clause_ids: Collection[str] = ()) -> str:
+    """一個威脅建模批次的查詢文字：這批符號（含路由）的名稱、相對路徑與 docstring，加上它們原始碼裡屬於 `clause_ids`
+    （宣告文件段落標題開頭的條文編號，`Declarations.clause_ids`）的識別字；原始碼的其他文字不進查詢（#441）。
+    The query text of one threat-modeling batch: its symbols' (routes included) names, relative paths and docstrings,
+    plus the identifiers in their source that are in `clause_ids` (the clause ids opening the declaration documents'
+    passage headings, `Declarations.clause_ids`); nothing else from the source enters the query (#441)."""
+    cited = dict.fromkeys(ident for s in batch for ident in _identifiers(s.source_code) if ident in clause_ids)
     return "\n".join([*(s.name for s in batch), *(_relative(s.file_path, root_dir) for s in batch),
-                      *(s.docstring or "" for s in batch)])
+                      *(s.docstring or "" for s in batch), *cited])
 
 
 def _header(path: str) -> str:
@@ -349,6 +425,13 @@ class Declarations:
             if path not in self._indexes:
                 self._indexes[path] = _Index(split_passages(self.texts[path]))
             return self._indexes[path]
+
+    def clause_ids(self) -> frozenset:
+        """放不下、要挑選段落的文件裡，段落標題開頭的條文編號（`clause_id`；#441），給 `batch_query` 從目標程式碼取用。
+        The clause ids opening the passage headings of the documents that do not fit and get selected passages
+        (`clause_id`; #441), for `batch_query` to take from the target's code."""
+        return frozenset(c for path in self.texts if not self._fits(path)
+                         for c in map(clause_id, self._index(path).passages) if c)
 
     def prompt_parts(self, call: str, queries: Sequence[str]) -> List[Part]:
         """給一次呼叫的提示段落：每份文件一個標題與一段不可信內容；放得下的整份放入，放不下的放 `select_passages`

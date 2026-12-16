@@ -321,3 +321,61 @@ def test_the_bm25_turns_stop_at_the_first_passage_that_does_not_fit():
     assert _pick(passages, ["alpha"], budget) == ["One"]
     assert _pick(passages, ["beta"], 1000) == ["Two", "Three"]  # 預算夠時 Two 分數較高 ／ with room, Two scores higher
     assert _pick(passages, ["alpha", "beta"], budget) == ["One"]
+
+
+def test_an_english_threat_picks_a_chinese_clause_through_the_term_map():
+    """#441 決定 2、7：英文威脅與中文條文沒有共同的識別字時，內建的中英資安詞對照表把查詢裡的 credential、environment
+    variable 補上「憑證」、「環境變數」，中文二字組因此比對得到那段條文；無關的段落仍不放。
+    #441 decisions 2 and 7: when an English threat and a Chinese clause share no identifier, the built-in term map
+    appends 憑證 and 環境變數 for the query's credential and environment variable, so CJK bigrams reach that clause; an
+    unrelated passage stays out."""
+    passages = _split("## 條文甲\n\n觀測者的憑證不得出現在環境變數。\n\n## 條文乙\n\n報表格式與欄位順序。\n")
+    assert _pick(passages, ["The credential is passed to the child process in an environment variable"]) == ["條文甲"]
+
+
+def test_a_clause_id_the_query_names_goes_in_first_though_its_bm25_rank_is_low():
+    """#441 決定 1、5、11：段落自己標題的第一個詞是查詢裡也有的條文編號時，它在 BM25 輪流挑之前先放入（上限是預算的
+    1/4）；這裡 8 段內文提到同一個編號又多次比對到 "ledger"，BM25 會先用它們把預算填滿。
+    #441 decisions 1, 5 and 11: a passage whose own heading starts with a clause id the query also holds goes in before
+    the BM25 turns (capped at 1/4 of the budget); here 8 passages mention the same id in their body and match
+    "ledger" many times, so BM25 alone fills the budget with them."""
+    ledgers = "".join(f"## TK-LED-{n:03d} Ledger\n\nledger ledger ledger, see TK-IDN-005.\n\n" for n in range(8))
+    passages = _split(ledgers + "## TK-IDN-005 觀測者憑證只留在控制區\n\n憑證不得交給子程序。\n")
+    named = passages[-1]
+    budget = 4 * named.tokens  # 1/4 的上限剛好放得下它 ／ the 1/4 cap fits it exactly
+    assert sum(p.tokens for p in passages[:-1]) > budget - named.tokens
+    assert "TK-IDN-005 觀測者憑證只留在控制區" in _pick(passages, ["The ledger writes skip TK-IDN-005"], budget)
+
+
+def test_a_threat_modeling_batch_takes_clause_ids_from_the_targets_code():
+    """#441 決定 6：威脅建模批次的查詢也取這批符號原始碼裡、等於某段標題開頭條文編號的識別字（只取這些），所以程式碼
+    註解引用的 `TK-SUP-002` 讓那段條文放入；原始碼裡其他的字不進查詢。
+    #441 decision 6: a threat-modeling batch's query also takes the identifiers in its symbols' source that equal the
+    clause id opening some passage's heading (those only), so `TK-SUP-002` cited in a code comment brings that
+    clause in; nothing else from the source enters the query."""
+    from vibeharness.core.declarations import batch_query, clause_id
+    from vibeharness.core.models import CodeSymbol
+
+    passages = _split("## TK-SUP-002 工具包自身的供應鏈\n\n容器映像須固定版本與摘要。\n\n"
+                      "## TK-OPS-001 營運\n\n每日備份。\n")
+    source = "def pull():\n    # TK-SUP-002: pin by digest; see TK-XYZ-999 and run_backup_job\n    return 1\n"
+    symbol = CodeSymbol(name="pull", symbol_type="function", file_path="pull.py", line_start=1, line_end=3,
+                        signature="def pull()", source_code=source)
+    query = batch_query([symbol], None, {clause_id(p) for p in passages} - {""})
+    assert "TK-SUP-002" in query and "TK-XYZ-999" not in query and "run_backup_job" not in query
+    assert "TK-SUP-002 工具包自身的供應鏈" in _pick(passages, [query])
+
+
+def test_named_clauses_stop_at_their_cap_and_skip_one_that_does_not_fit():
+    """#441 決定 11、12：點名的條文段落依查詢裡編號的順序放入，最多預算的 1/4；放不下的（B）跳過，後面放得下的（C）照樣
+    放入。附錄段落重複提到三個編號，BM25 排它在最前面，但它放不下剩下的預算，所以 BM25 輪流挑一開始就停了。
+    #441 decisions 11 and 12: named passages go in in the order the query names them, up to 1/4 of the budget; one
+    that does not fit (B) is skipped and a later one that fits (C) still goes in. The appendix repeats all three ids,
+    so BM25 ranks it first, and it does not fit what is left, so the BM25 turns stop at once."""
+    text = ("## TK-A-001 甲\n\n" + "甲" * 150 + "\n\n## TK-B-002 乙\n\n" + "乙" * 120 + "\n\n"
+            "## TK-C-003 丙\n\n" + "丙" * 100 + "\n\n## 附錄\n\n" + "TK-A-001 TK-B-002 TK-C-003 " * 3 + "附" * 900 + "\n")
+    a, b, c, appendix = _split(text)
+    budget = 4 * (a.tokens + c.tokens)  # 1/4 的上限剛好放得下 A 與 C ／ the 1/4 cap fits A and C exactly
+    assert b.tokens > c.tokens and appendix.tokens > budget - a.tokens - c.tokens
+    assert _pick([a, b, c, appendix], ["Names TK-A-001, then TK-B-002, then TK-C-003"], budget) == [
+        "TK-A-001 甲", "TK-C-003 丙"]
