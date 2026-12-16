@@ -379,3 +379,69 @@ def test_named_clauses_stop_at_their_cap_and_skip_one_that_does_not_fit():
     assert b.tokens > c.tokens and appendix.tokens > budget - a.tokens - c.tokens
     assert _pick([a, b, c, appendix], ["Names TK-A-001, then TK-B-002, then TK-C-003"], budget) == [
         "TK-A-001 甲", "TK-C-003 丙"]
+
+
+_OPS_CLAUSE = "## TK-OPS-042 營運規則\n\n每日備份並保存三十天。\n"
+_CALC_CITING = ('def add(a, b):\n    """Return the sum of a and b."""\n    # TK-OPS-042: keep the backup rule\n'
+                "    return a + b\n")
+
+
+def _threat_modeling_passages(declared, path):
+    """report.json 裡每個威脅建模批次放了 `path` 的哪些段落（標題路徑）。
+    The heading paths of `path`'s passages that each threat-modeling batch carried, from report.json."""
+    return [[p["heading"] for p in c["passages"]] for c in declared["calls"]
+            if c["call"].startswith("threat modeling") and c["path"] == path]
+
+
+def test_a_clause_id_cited_in_the_targets_code_reaches_the_threat_modeling_prompt(clean_live_run, tmp_path):
+    """#441 決定 6：目標程式碼的註解引用條文編號時，威脅建模批次放入那段條文（`Declarations.clause_ids` 接到
+    `batch_query`）；那段條文是中文，與程式碼沒有其他共同的詞。
+    #441 decision 6: when the target's code cites a clause id in a comment, the threat-modeling batch carries that
+    clause (`Declarations.clause_ids` wired into `batch_query`); the clause is Chinese and shares no other term with
+    the code."""
+    clean_live_run(config=_docs, files={"docs/spec.md": _spec() + "\n" + _OPS_CLAUSE, "calc.py": _CALC_CITING},
+                   responder=_recording([]), report="cited.json", output_format="json")
+    declared = json.loads((tmp_path / "cited.json").read_text(encoding="utf-8"))["summary"]["run"]["declarations"]
+    batches = _threat_modeling_passages(declared, "docs/spec.md")
+    assert batches and all(any(h.endswith("TK-OPS-042 營運規則") for h in headings) for headings in batches), batches
+
+
+def test_a_clause_id_cited_in_code_only_reaches_the_document_whose_heading_it_opens(clean_live_run, tmp_path):
+    """#441 決定 6（審查後依文件過濾）：程式碼引用的條文編號只進到「標題以它開頭」的那份文件的查詢；另一份只在內文
+    提到同一個編號的文件，不因此放入那一段。
+    #441 decision 6 (filtered per document after review): a clause id the code cites enters the query of the document
+    whose heading it opens only; another document that merely mentions the same id in a body does not take that
+    passage because of it."""
+    def two_docs(cfg):
+        cfg["global"]["trust_boundary_docs"] = ["docs/a.md", "docs/b.md"]
+
+    other = _spec().replace("Toolkit specification", "Operations notes") + "\n## Cross references\n\n參見 TK-OPS-042。\n"
+    clean_live_run(config=two_docs, files={"docs/a.md": _spec() + "\n" + _OPS_CLAUSE, "docs/b.md": other,
+                                           "calc.py": _CALC_CITING},
+                   responder=_recording([]), report="two.json", output_format="json")
+    declared = json.loads((tmp_path / "two.json").read_text(encoding="utf-8"))["summary"]["run"]["declarations"]
+    assert all(any(h.endswith("TK-OPS-042 營運規則") for h in headings)
+               for headings in _threat_modeling_passages(declared, "docs/a.md"))
+    b = _threat_modeling_passages(declared, "docs/b.md")
+    assert b and not any("Operations notes > Cross references" in headings for headings in b), b
+
+
+def test_a_term_map_phrase_matches_across_line_breaks_and_repeated_spaces():
+    """#441 決定 14（審查後）：比對對照表前，查詢裡連續的空白與換行收成一個空格，所以跨行的 "supply\\nchain" 也補上
+    「供應鏈」。
+    #441 decision 14 (after review): before the term map is matched, runs of whitespace in the query become one
+    space, so "supply\\nchain" split across lines also gets 供應鏈."""
+    passages = _split("## 條文甲\n\n工具包自身的供應鏈須固定版本。\n\n## 條文乙\n\n報表格式。\n")
+    assert _pick(passages, ["Pins in the supply\nchain are never checked"]) == ["條文甲"]
+    assert _pick(passages, ["Pins in the supply   chain are never checked"]) == ["條文甲"]
+
+
+def test_a_clause_id_followed_by_punctuation_still_names_its_passage():
+    """#441 決定 5（審查後）：標題第一個詞結尾的標點（例如全形冒號）先去掉再比對，所以「TK-IDN-005：觀測者憑證」仍是
+    條文編號 TK-IDN-005 的段落。
+    #441 decision 5 (after review): punctuation ending the heading's first word (a full-width colon, say) is dropped
+    before matching, so "TK-IDN-005：觀測者憑證" is still the passage of clause id TK-IDN-005."""
+    from vibeharness.core.declarations import clause_id
+
+    passages = _split("## TK-IDN-005：觀測者憑證\n\n憑證只留在控制區。\n\n## TK-IDN-006. 其他\n\n其他。\n")
+    assert [clause_id(p) for p in passages] == ["TK-IDN-005", "TK-IDN-006"]

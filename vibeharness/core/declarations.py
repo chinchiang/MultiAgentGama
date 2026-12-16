@@ -14,7 +14,7 @@ import re
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Collection, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
 
 from vibeharness.core.agent_call import Content, Part, Untrusted
 from vibeharness.core.codecontext import estimate_tokens, target_root, truncate_to_tokens
@@ -77,6 +77,11 @@ _K1, _B = 1.2, 0.75
 _HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _CODE_SPAN = re.compile(r"(`+).*?\1")
+# 條文編號：ASCII 識別字，含數字與 `-`，後面接標點（半形或全形，例如「TK-IDN-005：標題」）或就此結束
+# A clause id: an ASCII identifier holding a digit and a `-`, followed by punctuation (ASCII or full-width, as in
+# "TK-IDN-005：title") or by nothing
+_CLAUSE_ID = re.compile(r"((?=[A-Za-z0-9_./-]*\d)(?=[A-Za-z0-9_./-]*-)[A-Za-z0-9_][A-Za-z0-9_./-]*[A-Za-z0-9_])"
+                        r"(?:[:：.,，、;；)）]|$)")
 _RUN = re.compile(r"[A-Za-z0-9_./-]+")
 _WORD = re.compile(r"[A-Za-z]+")
 _CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]+")
@@ -223,22 +228,28 @@ def _names_the_trust_model(title: str) -> bool:
     return any(term in words for term in TRUST_MODEL_TERMS)
 
 
-def _identifiers(text: str) -> List[str]:
-    """`text` 裡識別字型的字串（含數字、`_`、`-`、`.` 或 `/`，至少 3 個字元），依第一次出現的順序、不重複。
-    The identifier-like strings of `text` (holding a digit, `_`, `-`, `.` or `/`, at least 3 characters), in order of
-    first appearance, without repeats."""
+def _identifier_runs(text: str) -> List[str]:
+    """`text` 裡識別字型的字串（含數字、`_`、`-`、`.` 或 `/`，至少 3 個字元，保留大小寫），依出現的順序、保留重複。
+    The identifier-like strings of `text` (holding a digit, `_`, `-`, `.` or `/`, at least 3 characters, case kept),
+    in order, repeats kept."""
     found = (run.strip("./-") for run in _RUN.findall(text))
-    return list(dict.fromkeys(run for run in found if len(run) >= 3 and not run.isalpha()))
+    return [run for run in found if len(run) >= 3 and not run.isalpha()]
+
+
+def _identifiers(text: str) -> List[str]:
+    """`_identifier_runs`，依第一次出現的順序、不重複。 ／ `_identifier_runs` in order of first appearance, without
+    repeats."""
+    return list(dict.fromkeys(_identifier_runs(text)))
 
 
 def clause_id(passage: Passage) -> str:
-    """段落自己標題的第一個詞，當它是含數字與 `-` 的識別字時（例如 `TK-IDN-005`；#441），否則是空字串。
-    The first word of the passage's own heading when it is an identifier holding a digit and a `-` (such as
-    `TK-IDN-005`; #441), else an empty string."""
+    """段落自己標題的第一個詞（去掉結尾的標點，例如全形冒號），當它是含數字與 `-` 的識別字時（例如 `TK-IDN-005`；
+    #441），否則是空字串。
+    The first word of the passage's own heading (with trailing punctuation, a full-width colon say, dropped) when it
+    is an identifier holding a digit and a `-` (such as `TK-IDN-005`; #441), else an empty string."""
     words = passage.heading.rsplit(" > ", 1)[-1].split()
-    first = words[0] if words else ""
-    ids = _identifiers(first)
-    return first if ids == [first] and "-" in first and any(ch.isdigit() for ch in first) else ""
+    match = _CLAUSE_ID.match(words[0]) if words else None
+    return match.group(1) if match else ""
 
 
 def _terms(text: str, cjk: bool) -> List[str]:
@@ -246,11 +257,7 @@ def _terms(text: str, cjk: bool) -> List[str]:
     單字，以及 `cjk` 為真時的中日韓文字二字組。
     The matching terms: identifier-like strings (holding a digit, `_`, `-`, `.` or `/`, at least 3 characters, case
     kept), English words lower-cased with stop words removed, and CJK character bigrams when `cjk` is true."""
-    out: List[str] = []
-    for run in _RUN.findall(text):
-        run = run.strip("./-")
-        if len(run) >= 3 and not run.isalpha():
-            out.append(run)
+    out = _identifier_runs(text)
     out += [w for w in (m.lower() for m in _WORD.findall(text)) if len(w) >= 2 and w not in _STOP_WORDS]
     if cjk:
         for run in _CJK.findall(text):
@@ -267,6 +274,7 @@ class _Index:
         self.passages = list(passages)
         self.plain = [Counter(_terms(f"{p.heading}\n{p.text}", cjk=False)) for p in passages]
         self.bigrams = [Counter(_terms(_cjk_only(f"{p.heading}\n{p.text}"), cjk=True)) for p in passages]
+        self.clause_ids = [clause_id(p) for p in passages]
 
     def ranked(self, query: str) -> List[int]:
         """分數大於 0 的段落編號，依分數高到低，同分時文件裡較前面的優先。
@@ -297,13 +305,14 @@ def select_passages(passages: Sequence[Passage], queries: Sequence[str],
                     budget: int = DECLARATION_TOKENS) -> List[Passage]:
     """一次呼叫從一份文件挑出的段落，依原文順序（docs/adr/0004）：信任模型段落先依原文順序放入，最多用到預算的一半，
     放不下的跳過、繼續看下一段（#440）；接著查詢點名條文編號（`clause_id`）的段落，依查詢列出的順序與編號第一次出現的
-    順序放入，最多 NAMED_CLAUSE_TOKENS，放不下的跳過（#441）；其餘預算由 `queries`（每個威脅或批次一個查詢，先以
+    順序放入，最多預算的 1/4（DECLARATION_TOKENS 中的 NAMED_CLAUSE_TOKENS），放不下的跳過（#441）；其餘預算由 `queries`（每個威脅或批次一個查詢，先以
     SECURITY_TERM_MAP 補上中文詞，#441）依列出的順序輪流拿自己 BM25 分數最高、還沒放入的段落，直到下一段放不下或沒有
     段落可拿。
     The passages one call takes from one document, in document order (docs/adr/0004): trust-model passages go in
     first, in document order, using at most half the budget (TRUST_MODEL_TOKENS of DECLARATION_TOKENS), one that does
     not fit being skipped for the next (#440); then the passages a query names by clause id (`clause_id`), queries in
-    listed order and ids in order of first appearance, up to NAMED_CLAUSE_TOKENS, one that does not fit being skipped
+    listed order and ids in order of first appearance, up to 1/4 of the budget (NAMED_CLAUSE_TOKENS of
+    DECLARATION_TOKENS), one that does not fit being skipped
     (#441); then `queries` (one per threat or batch, each first given the Chinese terms SECURITY_TERM_MAP matches,
     #441) take turns, in listed order, each taking its best BM25-scoring passage not yet in, until the next one does
     not fit or none is left."""
@@ -313,7 +322,7 @@ def select_passages(passages: Sequence[Passage], queries: Sequence[str],
 def _expanded(query: str) -> str:
     """查詢加上 SECURITY_TERM_MAP 對到的中文詞，每個中文詞最多一次（#441）。
     The query with the Chinese terms SECURITY_TERM_MAP matches appended, each Chinese term at most once (#441)."""
-    lowered = query.lower()
+    lowered = " ".join(query.lower().split())
     added = dict.fromkeys(zh for pattern, zh in _TERM_PATTERNS if pattern.search(lowered))
     return query + ("\n" + " ".join(added) if added else "")
 
@@ -334,9 +343,9 @@ def _select(index: _Index, queries: Sequence[str], budget: int) -> List[Passage]
     # Passages a query names by clause id: queries in listed order, ids in order of first appearance, up to
     # NAMED_CLAUSE_TOKENS, one that does not fit being skipped (#441)
     by_id: Dict[str, List[int]] = {}
-    for i, p in enumerate(passages):
-        if clause_id(p):
-            by_id.setdefault(clause_id(p), []).append(i)
+    for i, ident in enumerate(index.clause_ids):
+        if ident:
+            by_id.setdefault(ident, []).append(i)
     named_cap, named = budget * NAMED_CLAUSE_TOKENS // DECLARATION_TOKENS, 0
     for query in queries:
         for ident in _identifiers(query):
@@ -384,10 +393,11 @@ def threat_query(threat: ThreatItem, symbols: Sequence[CodeSymbol], root_dir: Op
 
 def batch_query(batch: Sequence[CodeSymbol], root_dir: Optional[str], clause_ids: Collection[str] = ()) -> str:
     """一個威脅建模批次的查詢文字：這批符號（含路由）的名稱、相對路徑與 docstring，加上它們原始碼裡屬於 `clause_ids`
-    （宣告文件段落標題開頭的條文編號，`Declarations.clause_ids`）的識別字；原始碼的其他文字不進查詢（#441）。
+    （一份宣告文件段落標題開頭的條文編號，由 `Declarations.prompt_parts` 依文件給出）的識別字；原始碼的其他文字不進查詢（#441）。
     The query text of one threat-modeling batch: its symbols' (routes included) names, relative paths and docstrings,
-    plus the identifiers in their source that are in `clause_ids` (the clause ids opening the declaration documents'
-    passage headings, `Declarations.clause_ids`); nothing else from the source enters the query (#441)."""
+    plus the identifiers in their source that are in `clause_ids` (the clause ids opening one declaration document's
+    passage headings, which `Declarations.prompt_parts` gives per document); nothing else from the source enters the
+    query (#441)."""
     cited = dict.fromkeys(ident for s in batch for ident in _identifiers(s.source_code) if ident in clause_ids)
     return "\n".join([*(s.name for s in batch), *(_relative(s.file_path, root_dir) for s in batch),
                       *(s.docstring or "" for s in batch), *cited])
@@ -426,19 +436,16 @@ class Declarations:
                 self._indexes[path] = _Index(split_passages(self.texts[path]))
             return self._indexes[path]
 
-    def clause_ids(self) -> frozenset:
-        """放不下、要挑選段落的文件裡，段落標題開頭的條文編號（`clause_id`；#441），給 `batch_query` 從目標程式碼取用。
-        The clause ids opening the passage headings of the documents that do not fit and get selected passages
-        (`clause_id`; #441), for `batch_query` to take from the target's code."""
-        return frozenset(c for path in self.texts if not self._fits(path)
-                         for c in map(clause_id, self._index(path).passages) if c)
-
-    def prompt_parts(self, call: str, queries: Sequence[str]) -> List[Part]:
+    def prompt_parts(self, call: str,
+                     queries: Union[Sequence[str], Callable[[FrozenSet[str]], Sequence[str]]]) -> List[Part]:
         """給一次呼叫的提示段落：每份文件一個標題與一段不可信內容；放得下的整份放入，放不下的放 `select_passages`
-        依 `queries` 挑出的段落。`call` 是這次呼叫在報告裡的名稱。沒有文件時是空的。
+        依查詢挑出的段落。`queries` 是查詢，或是收到這份文件段落標題開頭的條文編號（`clause_id`）後回傳查詢的函式
+        （威脅建模用它讓 `batch_query` 只取這份文件的條文編號；#441）。`call` 是這次呼叫在報告裡的名稱。沒有文件時是空的。
         The prompt parts for one call: a heading and one untrusted block per document, the whole document when it
-        fits, else the passages `select_passages` picks for `queries`. `call` names the call in the report. Empty
-        when there is no document."""
+        fits, else the passages `select_passages` picks for the queries. `queries` is the queries, or a function that
+        takes the clause ids opening this document's passage headings (`clause_id`) and returns them (threat modeling
+        uses it so `batch_query` takes this document's clause ids only; #441). `call` names the call in the report.
+        Empty when there is no document."""
         parts: List[Part] = []
         for path, text in self.texts.items():
             if self._fits(path):
@@ -446,7 +453,9 @@ class Declarations:
                 parts += [f"{_header(path)}):\n",
                           Untrusted(Content.DECLARATION, text), "\n\n"]
             else:
-                carried = tuple(_select(self._index(path), queries, DECLARATION_TOKENS))
+                index = self._index(path)
+                asked = queries(frozenset(c for c in index.clause_ids if c)) if callable(queries) else queries
+                carried = tuple(_select(index, asked, DECLARATION_TOKENS))
                 parts += [f"{_header(path)}; about {estimate_tokens(text)} tokens, so only the passages matching "
                           "this call's threats or code are shown, in document order, each headed by its heading path and line range):\n",
                           Untrusted(Content.DECLARATION, _SEPARATOR.join(p.rendered() for p in carried)), "\n\n"]
