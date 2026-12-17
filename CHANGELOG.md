@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-17
+
 ### 資安
 
 - 兩個沙盒（`local_subprocess` 與 `docker`）執行 pytest 時都設 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`，pytest 不再自動載入已安裝發行版以 `pytest11` entry point 宣告的外掛。`COVERAGE_RCFILE` 一律指向空的設定檔；收集涵蓋率時（白箱執行）再以 `-p pytest_cov` 明確載入 `pytest-cov`，並把同一個空設定檔傳給 `--cov-config`，所以不再從目標的 `.coveragerc`、`setup.cfg`、`tox.ini` 與 `pyproject.toml` 讀取涵蓋率設定。依賴其他 pytest 外掛（例如 `pytest-asyncio`，或 `hypothesis` 的 pytest 外掛）的產生測試不再拿得到它們，目標自己的涵蓋率設定（例如 `omit`）也不再套用到回報的涵蓋率（GHSA-gw2f-5h9v-p5wc）。
@@ -885,7 +887,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...v0.16.0

@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-17
+
 ### Security
 
 - Both sandboxes (`local_subprocess` and `docker`) run pytest with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, so pytest no longer loads the plugins that installed distributions declare through `pytest11` entry points. `COVERAGE_RCFILE` always names an empty config, and when the sandbox collects coverage (the white-box run) it loads `pytest-cov` explicitly with `-p pytest_cov` and passes the same empty config to `--cov-config`, so the target's `.coveragerc`, `setup.cfg`, `tox.ini` and `pyproject.toml` are no longer read for coverage settings. Generated tests that relied on another pytest plugin (for example `pytest-asyncio`, or the `hypothesis` pytest plugin) no longer get it, and the target's own coverage settings (such as `omit`) no longer apply to the reported coverage (GHSA-gw2f-5h9v-p5wc).
@@ -885,7 +887,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...v0.16.0
