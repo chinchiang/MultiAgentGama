@@ -8,7 +8,7 @@
 
 ### 資安
 
-- 兩個沙盒（`local_subprocess` 與 `docker`）執行 pytest 時都設 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`，pytest 不再自動載入已安裝發行版以 `pytest11` entry point 宣告的外掛。收集涵蓋率時（白箱執行）以 `-p pytest_cov` 明確載入 `pytest-cov`，並以 `--cov-config` 與 `COVERAGE_RCFILE` 給 coverage 一個空的設定檔，不再從目標的 `.coveragerc`、`setup.cfg`、`tox.ini` 與 `pyproject.toml` 讀取涵蓋率設定。依賴其他 pytest 外掛（例如 `pytest-asyncio`，或 `hypothesis` 的 pytest 外掛；`@given` 本身照常可用）的產生測試不再拿得到它們，目標自己的涵蓋率設定（例如 `omit`）也不再套用到回報的涵蓋率（GHSA-gw2f-5h9v-p5wc）。
+- 兩個沙盒（`local_subprocess` 與 `docker`）執行 pytest 時都設 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`，pytest 不再自動載入已安裝發行版以 `pytest11` entry point 宣告的外掛。`COVERAGE_RCFILE` 一律指向空的設定檔；收集涵蓋率時（白箱執行）再以 `-p pytest_cov` 明確載入 `pytest-cov`，並把同一個空設定檔傳給 `--cov-config`，所以不再從目標的 `.coveragerc`、`setup.cfg`、`tox.ini` 與 `pyproject.toml` 讀取涵蓋率設定。依賴其他 pytest 外掛（例如 `pytest-asyncio`，或 `hypothesis` 的 pytest 外掛）的產生測試不再拿得到它們，目標自己的涵蓋率設定（例如 `omit`）也不再套用到回報的涵蓋率（GHSA-gw2f-5h9v-p5wc）。
 
 - `custom_env` 也會丟掉 `COVERAGE_PROCESS_*` 與 `PYTHONWARNINGS`（它們在直譯器啟動時就會匯入模組），以及舊版 pytest-cov 的子行程設定 `COV_CORE_*`。目標裡名為 `_hypothesis_pytestplugin` 的模組不再記 `runner_shadowed` 缺口，因為這個外掛已經不會被載入（GHSA-gw2f-5h9v-p5wc）。
 

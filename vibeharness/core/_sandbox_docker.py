@@ -16,6 +16,9 @@ from vibeharness.core.settings import DEFAULT_DOCKER_IMAGE
 
 CONTAINER_WORK_ROOT = "/work"      # 目標掛載在 /work/<目標名稱> ／ the target is mounted at /work/<target name>
 CONTAINER_RUN_DIR = "/sandbox"     # 產生的測試模組、JUnit XML 與涵蓋率資料 ／ generated test modules, JUnit XML and coverage data
+# 容器裡 coverage 的空設定檔（容器一定是 Linux；見 sandbox.empty_coverage_config）
+# The empty coverage config inside the container (the container is always Linux; see sandbox.empty_coverage_config)
+CONTAINER_COVERAGE_CONFIG = "/dev/null"
 # 轉送給 docker CLI 本身（絕不進入容器），讓遠端 daemon／context 能繼續運作
 # Forwarded to the docker CLI itself (never into the container) so remote daemons / contexts keep working
 _DOCKER_CLI_ENV_VARS = {"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"}
@@ -224,10 +227,9 @@ class DockerSandbox(_sandbox.LocalSubprocessSandbox):
         env = {
             "PYTHONPATH": f"{target}:{CONTAINER_WORK_ROOT}",
             "COVERAGE_FILE": f"{CONTAINER_RUN_DIR}/.coverage",
-            # coverage 的設定檔固定是空的 /dev/null（容器一定是 Linux；見 sandbox.empty_coverage_config）
-            # coverage's config is pinned to an empty /dev/null (the container is always Linux; see
-            # sandbox.empty_coverage_config)
-            "COVERAGE_RCFILE": "/dev/null",
+            # coverage 的設定檔固定是空檔（見 CONTAINER_COVERAGE_CONFIG）
+            # coverage's config is pinned to an empty file (see CONTAINER_COVERAGE_CONFIG)
+            "COVERAGE_RCFILE": CONTAINER_COVERAGE_CONFIG,
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONIOENCODING": "utf-8",
             "HOME": "/tmp",
@@ -244,7 +246,7 @@ class DockerSandbox(_sandbox.LocalSubprocessSandbox):
             cov = target
             if coverage_target:
                 cov = rewrite_host_paths(os.path.abspath(coverage_target), self._path_mapping(base_dir))
-            cmd.extend([*_sandbox.coverage_plugin_options("/dev/null"),
+            cmd.extend([*_sandbox.coverage_plugin_options(CONTAINER_COVERAGE_CONFIG),
                         f"--cov={cov}", "--cov-report=term-missing"])
         return cmd, run_dir, self._cli_env()
 
