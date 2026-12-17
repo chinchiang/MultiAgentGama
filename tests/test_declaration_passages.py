@@ -394,10 +394,10 @@ def _threat_modeling_passages(declared, path):
 
 
 def test_a_clause_id_cited_in_the_targets_code_reaches_the_threat_modeling_prompt(clean_live_run, tmp_path):
-    """#441 決定 6：目標程式碼的註解引用條文編號時，威脅建模批次放入那段條文（`Declarations.clause_ids` 接到
+    """#441 決定 6：目標程式碼的註解引用條文編號時，威脅建模批次放入那段條文（`prompt_parts` 依文件把條文編號交給
     `batch_query`）；那段條文是中文，與程式碼沒有其他共同的詞。
     #441 decision 6: when the target's code cites a clause id in a comment, the threat-modeling batch carries that
-    clause (`Declarations.clause_ids` wired into `batch_query`); the clause is Chinese and shares no other term with
+    clause (`prompt_parts` hands each document's clause ids to `batch_query`); the clause is Chinese and shares no other term with
     the code."""
     clean_live_run(config=_docs, files={"docs/spec.md": _spec() + "\n" + _OPS_CLAUSE, "calc.py": _CALC_CITING},
                    responder=_recording([]), report="cited.json", output_format="json")
@@ -420,8 +420,8 @@ def test_a_clause_id_cited_in_code_only_reaches_the_document_whose_heading_it_op
                                            "calc.py": _CALC_CITING},
                    responder=_recording([]), report="two.json", output_format="json")
     declared = json.loads((tmp_path / "two.json").read_text(encoding="utf-8"))["summary"]["run"]["declarations"]
-    assert all(any(h.endswith("TK-OPS-042 營運規則") for h in headings)
-               for headings in _threat_modeling_passages(declared, "docs/a.md"))
+    a = _threat_modeling_passages(declared, "docs/a.md")
+    assert a and all(any(h.endswith("TK-OPS-042 營運規則") for h in headings) for headings in a), a
     b = _threat_modeling_passages(declared, "docs/b.md")
     assert b and not any("Operations notes > Cross references" in headings for headings in b), b
 
@@ -445,3 +445,21 @@ def test_a_clause_id_followed_by_punctuation_still_names_its_passage():
 
     passages = _split("## TK-IDN-005：觀測者憑證\n\n憑證只留在控制區。\n\n## TK-IDN-006. 其他\n\n其他。\n")
     assert [clause_id(p) for p in passages] == ["TK-IDN-005", "TK-IDN-006"]
+
+
+def test_a_clause_id_ends_at_any_non_identifier_character_and_holds_a_digit_and_a_hyphen():
+    """#441 決定 5（第二次審查後）：條文編號是標題第一個詞開頭、最長的一段識別字（去掉結尾的 `.`、`/`、`-`），後面接
+    任何非識別字字元都算結束（括號、驚嘆號、引號、中文字）；抓出來的那一段本身要含數字與 `-`，否則不是條文編號。
+    #441 decision 5 (after the second review): a clause id is the longest identifier run opening the heading's first
+    word (trailing `.`, `/`, `-` dropped), ended by any non-identifier character (brackets, an exclamation mark, quotes,
+    CJK text); the run itself must hold a digit and a `-`, else it is no clause id."""
+    from vibeharness.core.declarations import clause_id
+
+    cases = {
+        "TK-IDN-005（觀測者）": "TK-IDN-005", "TK-IDN-005(x)": "TK-IDN-005", "TK-IDN-005! 標題": "TK-IDN-005",
+        "TK-IDN-005」": "TK-IDN-005", "TK-IDN-005—說明": "TK-IDN-005", "v1.2-beta! 標題": "v1.2-beta",
+        "Rule.A-1? 標題": "Rule.A-1", "abc.d-x 標題": "", "v0.1 驗收": "", "`TK-IDN-005` 標題": "",
+        "定義：TK-IDN-005": "",
+    }
+    got = {h: clause_id(_split(f"## {h}\n\nx\n")[0]) for h in cases}
+    assert got == cases

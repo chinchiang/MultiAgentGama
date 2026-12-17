@@ -77,11 +77,10 @@ _K1, _B = 1.2, 0.75
 _HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _CODE_SPAN = re.compile(r"(`+).*?\1")
-# 條文編號：ASCII 識別字，含數字與 `-`，後面接標點（半形或全形，例如「TK-IDN-005：標題」）或就此結束
-# A clause id: an ASCII identifier holding a digit and a `-`, followed by punctuation (ASCII or full-width, as in
-# "TK-IDN-005：title") or by nothing
-_CLAUSE_ID = re.compile(r"((?=[A-Za-z0-9_./-]*\d)(?=[A-Za-z0-9_./-]*-)[A-Za-z0-9_][A-Za-z0-9_./-]*[A-Za-z0-9_])"
-                        r"(?:[:：.,，、;；)）]|$)")
+# 標題第一個詞開頭的那段識別字字元（ASCII 英數字、`_`、`-`、`.`、`/`）；之後的任何字元都算結束（#441）
+# The run of identifier characters (ASCII letters, digits, `_`, `-`, `.`, `/`) opening a heading's first word; any
+# character after it ends it (#441)
+_LEADING_RUN = re.compile(r"[A-Za-z0-9_./-]+")
 _RUN = re.compile(r"[A-Za-z0-9_./-]+")
 _WORD = re.compile(r"[A-Za-z]+")
 _CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]+")
@@ -243,20 +242,22 @@ def _identifiers(text: str) -> List[str]:
 
 
 def clause_id(passage: Passage) -> str:
-    """段落自己標題的第一個詞（去掉結尾的標點，例如全形冒號），當它是含數字與 `-` 的識別字時（例如 `TK-IDN-005`；
-    #441），否則是空字串。
-    The first word of the passage's own heading (with trailing punctuation, a full-width colon say, dropped) when it
-    is an identifier holding a digit and a `-` (such as `TK-IDN-005`; #441), else an empty string."""
+    """段落的條文編號（#441）：自己標題第一個詞開頭、最長的一段識別字字元，去掉結尾的 `.`、`/`、`-`，後面接任何其他
+    字元都算結束（例如「TK-IDN-005：標題」「TK-IDN-005（說明）」）；這一段本身要含數字與 `-`、至少 3 個字元，否則是空字串。
+    The passage's clause id (#441): the longest run of identifier characters opening its own heading's first word,
+    with trailing `.`, `/`, `-` dropped, ended by any other character ("TK-IDN-005：title", "TK-IDN-005（note）"); the
+    run itself must hold a digit and a `-` and be at least 3 characters, else an empty string."""
     words = passage.heading.rsplit(" > ", 1)[-1].split()
-    match = _CLAUSE_ID.match(words[0]) if words else None
-    return match.group(1) if match else ""
+    match = _LEADING_RUN.match(words[0]) if words else None
+    run = match.group(0).rstrip("./-") if match else ""
+    return run if len(run) >= 3 and "-" in run and any(ch.isdigit() for ch in run) else ""
 
 
 def _terms(text: str, cjk: bool) -> List[str]:
-    """比對用的詞：識別字型的字串（含數字、`_`、`-`、`.` 或 `/`，至少 3 個字元，保留大小寫）、轉小寫並去掉虛詞的英文
-    單字，以及 `cjk` 為真時的中日韓文字二字組。
-    The matching terms: identifier-like strings (holding a digit, `_`, `-`, `.` or `/`, at least 3 characters, case
-    kept), English words lower-cased with stop words removed, and CJK character bigrams when `cjk` is true."""
+    """比對用的詞：`_identifier_runs` 的識別字（保留重複）、轉小寫並去掉虛詞的英文單字，以及 `cjk` 為真時的中日韓文字
+    二字組。
+    The matching terms: the identifiers of `_identifier_runs` (repeats kept), English words lower-cased with stop
+    words removed, and CJK character bigrams when `cjk` is true."""
     out = _identifier_runs(text)
     out += [w for w in (m.lower() for m in _WORD.findall(text)) if len(w) >= 2 and w not in _STOP_WORDS]
     if cjk:
@@ -443,7 +444,7 @@ class Declarations:
         （威脅建模用它讓 `batch_query` 只取這份文件的條文編號；#441）。`call` 是這次呼叫在報告裡的名稱。沒有文件時是空的。
         The prompt parts for one call: a heading and one untrusted block per document, the whole document when it
         fits, else the passages `select_passages` picks for the queries. `queries` is the queries, or a function that
-        takes the clause ids opening this document's passage headings (`clause_id`) and returns them (threat modeling
+        takes the clause ids opening this document's passage headings (`clause_id`) and returns the queries (threat modeling
         uses it so `batch_query` takes this document's clause ids only; #441). `call` names the call in the report.
         Empty when there is no document."""
         parts: List[Part] = []
