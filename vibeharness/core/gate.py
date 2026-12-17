@@ -147,8 +147,8 @@ class ExecutionEvidence:
     js_runner_problem: Optional[str] = None
     ts_problem: Optional[str] = None
     mutation_report: Optional[MutationReport] = None
-    # 目標中與測試執行器同名的模組（見 sandbox.shadowed_runner_modules）
-    # Target modules named like the test runner's (see sandbox.shadowed_runner_modules)
+    # 目標中與測試執行器或標準函式庫同名的模組（見 sandbox.shadowed_runner_modules）
+    # Target modules named like the test runner's or the standard library's (see sandbox.shadowed_runner_modules)
     runner_shadows: Sequence[str] = ()
     # 只靠同批次另一個測試加上的 sys.path 路徑才 import 得到的測試，以及沒有 import 記錄的 Python 測試模組數（#375）
     # Tests that imported only through a sys.path entry another test of the batch added, and the number of Python
@@ -440,9 +440,9 @@ def _evidence_gaps(evidence: GateEvidence, missing: Dict[str, int]) -> List[Evid
     if ex.runner_shadows and ran_python:
         shown = ", ".join(ex.runner_shadows[:5]) + (" …" if len(ex.runner_shadows) > 5 else "")
         gap(GapCode.RUNNER_SHADOWED, bi(
-            f"目標中有與測試執行器或標準函式庫同名的模組（{shown}），它們會取代 pytest、它的外掛或它們匯入的標準函式庫模組，"
+            f"目標中有與測試執行器或標準函式庫同名的模組（{shown}），它們可能取代 pytest、它的外掛或它們匯入的標準函式庫模組，"
             "Python 測試結果因此不可信",
-            f"The target has modules named like the test runner's or the standard library's ({shown}); they replace "
+            f"The target has modules named like the test runner's or the standard library's ({shown}); they can replace "
             "pytest, its plugins or the standard-library modules they import, so the Python test results cannot be "
             "trusted"
         ))

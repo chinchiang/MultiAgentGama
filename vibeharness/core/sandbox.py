@@ -437,7 +437,7 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_p
     """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH；還有 `python_paths`，相對於 base_dir
     的 global.python_paths，#374）頂層與 RUNNER_MODULES 或標準函式庫（sys.stdlib_module_names）同名的模組，
     以 "<目錄>/<項目>" 列出並排序：`name.py`、`name.pyc`、含 `__init__.py` 的目錄，或 `name.*.so`／`.pyd` 擴充模組
-    （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件）。讀不到的目錄略過。
+    （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件或標準函式庫）。讀不到的目錄略過。
     The top-level modules of `base_dir` (and, with include_parent, its parent: the local sandbox puts both on
     PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES or
     the standard library (sys.stdlib_module_names), listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a

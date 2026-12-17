@@ -8,7 +8,7 @@
 
 ### 資安
 
-- `runner_shadowed` 證據缺口也涵蓋與標準函式庫同名（執行 harness 的 Python 的 `sys.stdlib_module_names`）的目標頂層模組（本機沙盒還有目標的父目錄與 `global.python_paths` 的目錄）：目標在 `sys.path` 上排在標準函式庫前面，所以這樣的模組即使沒有任何產生的測試匯入它，也會在測試行程裡取代標準函式庫的模組。它的英文訊息從「The target has modules named like the test runner's ({shown}); they replace pytest or its plugins, so the Python test results cannot be trusted」改為「The target has modules named like the test runner's or the standard library's ({shown}); they replace pytest, its plugins or the standard-library modules they import, so the Python test results cannot be trusted」（GHSA-86c5-866c-99h6）。
+- `runner_shadowed` 證據缺口也涵蓋與標準函式庫同名（執行 harness 的 Python 的 `sys.stdlib_module_names`）的目標頂層模組（以及 `global.python_paths` 的目錄；本機沙盒還有目標的父目錄）：目標在 `sys.path` 上排在標準函式庫前面，所以這樣的模組即使沒有任何產生的測試匯入它，也可能在測試行程裡取代標準函式庫的模組。它的英文訊息從「The target has modules named like the test runner's ({shown}); they replace pytest or its plugins, so the Python test results cannot be trusted」改為「The target has modules named like the test runner's or the standard library's ({shown}); they can replace pytest, its plugins or the standard-library modules they import, so the Python test results cannot be trusted」（GHSA-86c5-866c-99h6）。
 
 ## [0.19.0] - 2026-12-17
 
