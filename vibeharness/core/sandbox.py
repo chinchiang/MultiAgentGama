@@ -348,6 +348,42 @@ RUNNER_MODULES = (
 )
 _EXTENSION_SUFFIXES = (".so", ".pyd")
 
+# pytest 會自動載入 sys.path 上任何發行版以 pytest11 entry point 宣告的外掛；目標在 sys.path 上，所以它的
+# dist-info 能把自己的外掛塞進測試執行並改寫結果（GHSA-gw2f-5h9v-p5wc）。兩個沙盒都關掉自動載入，
+# 需要的外掛（涵蓋率）以 -p 明確載入
+# pytest autoloads the plugin any distribution on sys.path declares through a pytest11 entry point; the target is on
+# sys.path, so its dist-info could put its own plugin into the test run and rewrite outcomes (GHSA-gw2f-5h9v-p5wc).
+# Both sandboxes turn autoloading off and load the plugin they need (coverage) explicitly with -p
+PYTEST_PLUGIN_ENV = {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+
+# coverage 一律讀空的設定檔：pytest 的工作目錄是目標，沒有明確指定時 coverage 會讀目標的 .coveragerc、setup.cfg、
+# tox.ini 或 pyproject.toml，而其中的 `[run] plugins` 會從 sys.path 匯入目標自己的模組（GHSA-gw2f-5h9v-p5wc）。
+# POSIX 與容器用 /dev/null；Windows 沒有它，改寫執行目錄裡的空檔（COVERAGE_CONFIG_NAME），與 pytest.ini 同理
+# coverage always reads an empty config: pytest's working directory is the target, and without an explicit file
+# coverage reads the target's .coveragerc, setup.cfg, tox.ini or pyproject.toml, whose `[run] plugins` imports the
+# target's own module from sys.path (GHSA-gw2f-5h9v-p5wc). POSIX and the container use /dev/null; Windows has none,
+# so an empty file in the run directory (COVERAGE_CONFIG_NAME) is written instead, as for pytest.ini
+COVERAGE_CONFIG_NAME = "vh-coveragerc"
+
+
+def empty_coverage_config(run_dir: str) -> str:
+    """空 coverage 設定檔的路徑：POSIX 是 /dev/null，Windows 則在執行目錄寫入 COVERAGE_CONFIG_NAME 並回傳其路徑。
+    The path of an empty coverage config: /dev/null on POSIX; on Windows COVERAGE_CONFIG_NAME is written into the run
+    directory and its path returned."""
+    if sys.platform != "win32":
+        return "/dev/null"
+    path = os.path.join(run_dir, COVERAGE_CONFIG_NAME)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("")
+    return path
+
+
+def coverage_plugin_options(config_path: str) -> List[str]:
+    """收集涵蓋率時的 pytest 選項：以 -p 明確載入 pytest_cov（自動載入已關閉），並指定空的設定檔 `config_path`。
+    The pytest options for collecting coverage: pytest_cov loaded explicitly with -p (autoloading is off), and the
+    empty config file `config_path`."""
+    return ["-p", "pytest_cov", f"--cov-config={config_path}"]
+
 
 # 本機沙盒的測試行程最多能比啟動時多開幾個行程（同一使用者的全部行程一起算）
 # How many more processes than at start-up the local sandbox's test process may have (all of the user's processes
@@ -803,14 +839,21 @@ class LocalSubprocessSandbox:
             caller_cwd = os.getcwd()
             for entry in existing_pythonpath.split(os.pathsep):
                 paths_to_inject.append(entry if os.path.isabs(entry) else os.path.abspath(os.path.join(caller_cwd, entry)))
+        coverage_config = empty_coverage_config(run_dir)
         env = build_safe_env({
             "PYTHONPATH": os.pathsep.join(paths_to_inject),
             # 讓涵蓋率資料不落在目標目錄裡
             # Keep coverage data out of the target directory
             "COVERAGE_FILE": os.path.join(run_dir, ".coverage"),
+            # coverage 的設定檔固定是空檔，custom_env 蓋不掉（見 empty_coverage_config）
+            # coverage's config is pinned to an empty file, which custom_env cannot override (see empty_coverage_config)
+            "COVERAGE_RCFILE": coverage_config,
             # 匯入目標時不能在裡面留下 __pycache__
             # Importing the target must not leave __pycache__ behind in it
             "PYTHONDONTWRITEBYTECODE": "1",
+            # 不自動載入 sys.path 上的 pytest11 外掛（見 PYTEST_PLUGIN_ENV）
+            # No autoloading of the pytest11 plugins on sys.path (see PYTEST_PLUGIN_ENV)
+            **PYTEST_PLUGIN_ENV,
             # 假家目錄：不讓產生的測試順手讀到真正家目錄裡的憑證（見 sandbox_home_env）
             # Fake home: keeps the real home's credentials out of casual reach (see sandbox_home_env)
             **sandbox_home_env(run_dir),
@@ -828,7 +871,8 @@ class LocalSubprocessSandbox:
         cmd = [sys.executable, "-m", "pytest", *[os.path.join(run_dir, f) for f in filenames]]
         cmd += self._pytest_options(run_dir, os.path.join(run_dir, "junit.xml"), cfg_path)
         if collect_coverage:
-            cmd.extend([f"--cov={coverage_target or base_dir}", "--cov-report=term-missing"])
+            cmd.extend([*coverage_plugin_options(coverage_config),
+                        f"--cov={coverage_target or base_dir}", "--cov-report=term-missing"])
         return cmd, base_dir, env
 
     def _collect_coverage(

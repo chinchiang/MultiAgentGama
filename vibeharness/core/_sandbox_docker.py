@@ -224,9 +224,16 @@ class DockerSandbox(_sandbox.LocalSubprocessSandbox):
         env = {
             "PYTHONPATH": f"{target}:{CONTAINER_WORK_ROOT}",
             "COVERAGE_FILE": f"{CONTAINER_RUN_DIR}/.coverage",
+            # coverage 的設定檔固定是空的 /dev/null（容器一定是 Linux；見 sandbox.empty_coverage_config）
+            # coverage's config is pinned to an empty /dev/null (the container is always Linux; see
+            # sandbox.empty_coverage_config)
+            "COVERAGE_RCFILE": "/dev/null",
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONIOENCODING": "utf-8",
             "HOME": "/tmp",
+            # 不自動載入 sys.path 上的 pytest11 外掛（見 sandbox.PYTEST_PLUGIN_ENV）
+            # No autoloading of the pytest11 plugins on sys.path (see sandbox.PYTEST_PLUGIN_ENV)
+            **_sandbox.PYTEST_PLUGIN_ENV,
         }
         _sandbox.apply_custom_env(env, custom_env)
         cmd = self._docker_run_prefix(run_dir, base_dir, env)
@@ -237,7 +244,8 @@ class DockerSandbox(_sandbox.LocalSubprocessSandbox):
             cov = target
             if coverage_target:
                 cov = rewrite_host_paths(os.path.abspath(coverage_target), self._path_mapping(base_dir))
-            cmd.extend([f"--cov={cov}", "--cov-report=term-missing"])
+            cmd.extend([*_sandbox.coverage_plugin_options("/dev/null"),
+                        f"--cov={cov}", "--cov-report=term-missing"])
         return cmd, run_dir, self._cli_env()
 
     def _docker_run_prefix(self, run_dir: str, base_dir: str, env: Dict[str, str]) -> List[str]:

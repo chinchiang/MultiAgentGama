@@ -302,6 +302,7 @@ MultiAgentGama/
 │   ├── config_files.py          # Read the bundled config, write an edited copy for a test (load_config / write_config)
 │   ├── conftest.py              # Shared fixtures: a fake litellm so the live paths run offline; git_repo builds test repos that ignore the global git config; clean_live_run runs the live pipeline on the clean target
 │   ├── node_marks.py            # Shared Node markers (node_only / node_feature): a missing Node fails under VIBEHARNESS_REQUIRE_NODE=1 and skips otherwise
+│   ├── planted_plugin.py        # A target that ships its own pytest plugin: the sandboxes must not autoload it
 │   ├── test_agent_call.py       # Agent calls through ask / ask_text: prompt assembly and channels, only usable items to the mapper, Simulated output, the plain-text call
 │   ├── test_ai_security.py      # OWASP LLM Top 10 2026 / ATLAS controls and the deterministic AI-security rules
 │   ├── test_baseline.py                # --baseline: loading and recomputing, known problems not counted, action.yml structure
@@ -490,6 +491,7 @@ Set `sandbox_provider: "docker"` in `vibeharness/config/agents_config.yaml`, or 
 
 - When generated tests cannot import a package the image lacks, the summary names it: the `missing_target_packages` evidence gap lists each missing module with how many tests it stopped, and `--summary-json` writes the same counts under `missing_target_packages` (`{}` when none). A module of the target itself, a generated test module, or a missing submodule of a package that did import (`pkg.sub`) is not counted. With the local sandbox the same gap means installing the packages into the environment it runs in.
 - Both base images are pinned by digest, and the Python image installs its test tools (pytest, pytest-cov, requests, hypothesis) from the hash-locked `docker/sandbox-requirements.txt`.
+- Both sandboxes run pytest without plugin autoloading (`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`) and give coverage an empty config: pytest plugins installed in the image or in the harness's environment (`pytest-asyncio`, the `hypothesis` plugin) are not loaded, only `pytest-cov` is, with `-p`, when coverage is collected, and the target's own coverage settings are not read.
 - Black-box tests that hit a running service need network access (e.g. `docker_network: "host"` on Linux), which reduces isolation.
 - A missing docker command or image fails loudly with the build command — it never silently falls back to the local subprocess.
 

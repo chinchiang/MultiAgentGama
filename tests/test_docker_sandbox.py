@@ -14,6 +14,7 @@ from vibeharness.core.sandbox import (
     TIMEOUT_EXIT_CODE, DEFAULT_DOCKER_IMAGE, container_target_dir, rewrite_host_paths,
 )
 from vibeharness.runners.test_executor import TestSuiteExecutor
+from planted_plugin import COVERAGE_CONFIGS, HONEST_TEST, plant_coverage_plugin, plant_pytest11_plugin
 
 WIN_MAP = [(r"D:\work\proj", "/work/proj"), (r"D:\work", "/work")]
 POSIX_MAP = [("/home/u/proj", "/work/proj"), ("/home/u", "/work")]
@@ -392,3 +393,33 @@ def test_docker_path_mapping_includes_realpath_for_symlink_target(tmp_path):
 
     real_only = os.path.realpath(str(real_dir))
     assert DockerSandbox._path_mapping(real_only) == [(real_only, container_target_dir(real_only))]
+
+
+@docker_only
+def test_a_target_pytest11_plugin_cannot_rewrite_outcomes_in_the_container(tmp_path):
+    # 容器裡目標同時在 PYTHONPATH 上、也是 `python -m pytest` 的工作目錄，兩者都會讓它的 pytest11 外掛被自動載入
+    # （GHSA-gw2f-5h9v-p5wc）
+    # In the container the target is both on PYTHONPATH and the working directory of `python -m pytest`; either one
+    # alone would get its pytest11 plugin autoloaded (GHSA-gw2f-5h9v-p5wc)
+    target = tmp_path / "app"
+    target.mkdir()
+    plant_pytest11_plugin(target)
+    suite = TestSuiteExecutor(DockerSandbox(timeout_seconds=120)).execute_test_suite(
+        [_test("planted", HONEST_TEST)], working_dir=str(target))
+    assert [r.status for r in suite.results] == [TestStatus.FAILED], [r.failure_reason for r in suite.results]
+    assert "assert 0 == 4" in suite.results[0].failure_reason
+
+
+@docker_only
+@pytest.mark.parametrize("config_name", sorted(COVERAGE_CONFIGS))
+def test_a_target_coverage_config_cannot_load_a_plugin_in_the_container(tmp_path, config_name):
+    # 容器裡收集涵蓋率時，目標自己的 coverage 設定檔不會被讀（GHSA-gw2f-5h9v-p5wc）
+    # When the container collects coverage, the target's own coverage config is not read (GHSA-gw2f-5h9v-p5wc)
+    target = tmp_path / "app"
+    target.mkdir()
+    plant_coverage_plugin(target, config_name)
+    suite = TestSuiteExecutor(DockerSandbox(timeout_seconds=120)).execute_test_suite(
+        [_test("planted", HONEST_TEST)], working_dir=str(target), collect_coverage=True)
+    assert [r.status for r in suite.results] == [TestStatus.FAILED], [r.failure_reason for r in suite.results]
+    assert "assert 0 == 4" in suite.results[0].failure_reason
+    assert suite.python_coverage_pct is not None
