@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-18
+
 ### Security
 
 - The `runner_shadowed` evidence gap also covers a top-level module of the target or a `global.python_paths` directory (and, for the local sandbox, the target's parent directory) named like a standard-library module (`sys.stdlib_module_names` of the Python running the harness): the target sits ahead of the standard library on `sys.path`, so such a module can replace the standard-library one in the test process even when no generated test imports it. Its message changes from "The target has modules named like the test runner's ({shown}); they replace pytest or its plugins, so the Python test results cannot be trusted" to "The target has modules named like the test runner's or the standard library's ({shown}); they can replace pytest, its plugins or the standard-library modules they import, so the Python test results cannot be trusted" (GHSA-86c5-866c-99h6).
@@ -891,7 +893,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
