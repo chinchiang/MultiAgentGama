@@ -352,6 +352,12 @@ RUNNER_MODULES = (
     "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "coverage", "pytest_cov",
     "hypothesis", "sitecustomize", "usercustomize",
 )
+# 目標也排在標準函式庫前面，所以頂層與標準函式庫同名的模組，可能在 pytest 與 coverage 的行程裡取代它們之後才匯入的
+# 標準函式庫模組，即使沒有任何產生的測試匯入它（GHSA-86c5-866c-99h6）。名稱來自執行 harness 的 Python
+# The target also sits ahead of the standard library, so a top-level module named like a standard-library one can
+# replace the standard-library module that pytest and coverage import after start-up, even when no generated test
+# imports it (GHSA-86c5-866c-99h6). The names come from the Python running the harness
+_SHADOWED_NAMES = frozenset(RUNNER_MODULES) | sys.stdlib_module_names
 _EXTENSION_SUFFIXES = (".so", ".pyd")
 
 # 兩個沙盒都關掉 pytest 的外掛自動載入，所以 sys.path 上（包括目標裡）以 pytest11 entry point 宣告的外掛都不會
@@ -429,13 +435,15 @@ def python_path_dirs(work_dir: str, python_paths: Sequence[str]) -> List[str]:
 
 def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_paths: Sequence[str] = ()) -> List[str]:
     """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH；還有 `python_paths`，相對於 base_dir
-    的 global.python_paths，#374）頂層與 RUNNER_MODULES 同名的模組，
+    的 global.python_paths，#374）頂層與 RUNNER_MODULES 或標準函式庫（sys.stdlib_module_names）同名的模組，
     以 "<目錄>/<項目>" 列出並排序：`name.py`、`name.pyc`、含 `__init__.py` 的目錄，或 `name.*.so`／`.pyd` 擴充模組
-    （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件）。讀不到的目錄略過。
+    （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件或標準函式庫）。讀不到的目錄略過。
     The top-level modules of `base_dir` (and, with include_parent, its parent: the local sandbox puts both on
-    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES, listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a directory with
-    `__init__.py`, or a `name.*.so` / `.pyd` extension (a directory without `__init__.py` is a namespace package,
-    which loses to an installed regular package). An unreadable directory is skipped."""
+    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES or
+    the standard library (sys.stdlib_module_names), listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a
+    directory with `__init__.py`, or a `name.*.so` / `.pyd` extension (a directory without `__init__.py` is a
+    namespace package, which loses to an installed regular package or the standard library). An unreadable directory
+    is skipped."""
     dirs = [os.path.abspath(base_dir)]
     if include_parent:
         dirs.append(os.path.dirname(dirs[0]))
@@ -449,11 +457,11 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_p
         for entry in entries:
             path = os.path.join(directory, entry)
             stem, ext = os.path.splitext(entry)
-            if ext in (".py", ".pyc") and stem in RUNNER_MODULES and os.path.isfile(path):
+            if ext in (".py", ".pyc") and stem in _SHADOWED_NAMES and os.path.isfile(path):
                 found.add(path)
-            elif ext in _EXTENSION_SUFFIXES and entry.split(".", 1)[0] in RUNNER_MODULES:
+            elif ext in _EXTENSION_SUFFIXES and entry.split(".", 1)[0] in _SHADOWED_NAMES:
                 found.add(path)
-            elif entry in RUNNER_MODULES and os.path.isfile(os.path.join(path, "__init__.py")):
+            elif entry in _SHADOWED_NAMES and os.path.isfile(os.path.join(path, "__init__.py")):
                 found.add(path)
     return sorted(found)
 

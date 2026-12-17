@@ -344,6 +344,26 @@ def test_shadowed_runner_modules_lists_every_import_form(tmp_path):
     assert shadowed_runner_modules(str(target)) == sorted([*in_target, str(parent / "sitecustomize.py")])
 
 
+def test_shadowed_runner_modules_lists_modules_named_like_the_standard_library(tmp_path):
+    # 目標在 sys.path 上排在標準函式庫前面，所以頂層與標準函式庫同名的模組可能在 pytest 的行程裡取代它，即使沒有任何
+    # 產生的測試匯入它（GHSA-86c5-866c-99h6）；形式的規則與 RUNNER_MODULES 相同
+    # The target sits ahead of the standard library on sys.path, so a top-level module named like a standard-library
+    # one can replace it in pytest's process even when no generated test imports it (GHSA-86c5-866c-99h6); the forms
+    # follow the same rules as RUNNER_MODULES
+    from vibeharness.core.sandbox import shadowed_runner_modules
+
+    (tmp_path / "queue.py").write_text("", encoding="utf-8")
+    (tmp_path / "email").mkdir()
+    (tmp_path / "email" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "json.cpython-312-x86_64-linux-gnu.so").write_bytes(b"")
+    (tmp_path / "logging").mkdir()  # 命名空間套件：敵不過標準函式庫 ／ a namespace package: loses to the standard library
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    (tmp_path / "utils.py").write_text("", encoding="utf-8")
+
+    expected = sorted(str(tmp_path / name) for name in ("queue.py", "email", "json.cpython-312-x86_64-linux-gnu.so"))
+    assert shadowed_runner_modules(str(tmp_path), include_parent=False) == expected
+
+
 def test_a_target_module_named_like_the_hypothesis_pytest_plugin_is_not_a_shadowed_runner(tmp_path):
     # pytest 不再自動載入外掛，hypothesis 的 pytest 外掛不會被載入，同名的目標模組取代不了任何東西
     # （GHSA-gw2f-5h9v-p5wc）；hypothesis 本身仍算，產生的測試可能匯入它
@@ -386,6 +406,17 @@ def test_a_target_shadowing_pytest_is_an_evidence_gap(clean_live_run, tmp_path):
     assert all(r["status"] == "PASSED" and _FORGED in r["stdout"] for r in results), results
     reason = assert_only_gap(summary, "named like the test runner's")
     assert "pytest.py" in reason, reason
+
+
+def test_a_target_module_named_like_the_standard_library_is_an_evidence_gap(clean_live_run):
+    """目標頂層的空 queue.py 與標準函式庫同名：它不改變任何結果（沒有它時判定是 READY_TO_SHIP），但與標準函式庫同名的
+    模組可能在測試行程裡取代標準函式庫的模組，所以它是唯一的一筆缺口，判定是 INCONCLUSIVE（GHSA-86c5-866c-99h6）。
+    An empty top-level queue.py in the target is named like a standard-library module: it changes no result (without
+    it the Verdict is READY_TO_SHIP), but a module named like a standard-library one can replace it in the test
+    process, so it is the only gap and the Verdict is INCONCLUSIVE (GHSA-86c5-866c-99h6)."""
+    assert clean_live_run({}).overall_status == "READY_TO_SHIP"
+    reason = assert_only_gap(clean_live_run({"queue.py": ""}), "standard library")
+    assert "queue.py" in reason, reason
 
 
 # --- 目標自己拋出的 AssertionError 不是突破（#183 第 10 項） ------------------------------------------
