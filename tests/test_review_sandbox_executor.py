@@ -345,10 +345,10 @@ def test_shadowed_runner_modules_lists_every_import_form(tmp_path):
 
 
 def test_shadowed_runner_modules_lists_modules_named_like_the_standard_library(tmp_path):
-    # 目標在 sys.path 上排在標準函式庫前面，所以頂層與標準函式庫同名的模組會在 pytest 的行程裡取代它，即使沒有任何
+    # 目標在 sys.path 上排在標準函式庫前面，所以頂層與標準函式庫同名的模組可能在 pytest 的行程裡取代它，即使沒有任何
     # 產生的測試匯入它（GHSA-86c5-866c-99h6）；形式的規則與 RUNNER_MODULES 相同
     # The target sits ahead of the standard library on sys.path, so a top-level module named like a standard-library
-    # one replaces it in pytest's process even when no generated test imports it (GHSA-86c5-866c-99h6); the forms
+    # one can replace it in pytest's process even when no generated test imports it (GHSA-86c5-866c-99h6); the forms
     # follow the same rules as RUNNER_MODULES
     from vibeharness.core.sandbox import shadowed_runner_modules
 
@@ -409,11 +409,11 @@ def test_a_target_shadowing_pytest_is_an_evidence_gap(clean_live_run, tmp_path):
 
 
 def test_a_target_module_named_like_the_standard_library_is_an_evidence_gap(clean_live_run):
-    """目標頂層的空 queue.py 與標準函式庫同名：它不改變任何結果（沒有它時判定是 READY_TO_SHIP），但它在 pytest 的
-    行程裡會取代標準函式庫的 queue，所以它是唯一的一筆缺口，判定是 INCONCLUSIVE（GHSA-86c5-866c-99h6）。
+    """目標頂層的空 queue.py 與標準函式庫同名：它不改變任何結果（沒有它時判定是 READY_TO_SHIP），但與標準函式庫同名的
+    模組可能在測試行程裡取代標準函式庫的模組，所以它是唯一的一筆缺口，判定是 INCONCLUSIVE（GHSA-86c5-866c-99h6）。
     An empty top-level queue.py in the target is named like a standard-library module: it changes no result (without
-    it the Verdict is READY_TO_SHIP), but in pytest's process it replaces the standard library's queue, so it is the
-    only gap and the Verdict is INCONCLUSIVE (GHSA-86c5-866c-99h6)."""
+    it the Verdict is READY_TO_SHIP), but a module named like a standard-library one can replace it in the test
+    process, so it is the only gap and the Verdict is INCONCLUSIVE (GHSA-86c5-866c-99h6)."""
     assert clean_live_run({}).overall_status == "READY_TO_SHIP"
     reason = assert_only_gap(clean_live_run({"queue.py": ""}), "standard library")
     assert "queue.py" in reason, reason

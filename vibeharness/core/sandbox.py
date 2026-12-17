@@ -352,10 +352,10 @@ RUNNER_MODULES = (
     "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "coverage", "pytest_cov",
     "hypothesis", "sitecustomize", "usercustomize",
 )
-# 目標也排在標準函式庫前面，所以頂層與標準函式庫同名的模組，會在 pytest 與 coverage 的行程裡取代它們之後才匯入的
+# 目標也排在標準函式庫前面，所以頂層與標準函式庫同名的模組，可能在 pytest 與 coverage 的行程裡取代它們之後才匯入的
 # 標準函式庫模組，即使沒有任何產生的測試匯入它（GHSA-86c5-866c-99h6）。名稱來自執行 harness 的 Python
-# The target also sits ahead of the standard library, so a top-level module named like a standard-library one
-# replaces the standard-library module that pytest and coverage import after start-up, even when no generated test
+# The target also sits ahead of the standard library, so a top-level module named like a standard-library one can
+# replace the standard-library module that pytest and coverage import after start-up, even when no generated test
 # imports it (GHSA-86c5-866c-99h6). The names come from the Python running the harness
 _SHADOWED_NAMES = frozenset(RUNNER_MODULES) | sys.stdlib_module_names
 _EXTENSION_SUFFIXES = (".so", ".pyd")

@@ -655,7 +655,7 @@ flowchart TD
 | 26 | 353-367 | 有兩個以上不同審查模型，但獨立驗證模型少於兩個，或有非模擬發現卻未完成有效交叉驗證（全為 `unsure` 或無法使用） | `NO_CROSS_VERIFICATION` · `review.verifier_models`, `review.arbitration_applied`, `review.confirmed_findings` |
 | 27 | 334-340 | 某個符號單獨就超過一個審查批次的預算（`BATCH_MAX_TOKENS`），原始碼在審查提示詞中被截斷，後半段沒有模型審查過（`HeterogeneousReviewerEnsemble.truncated_symbols`） | `TRUNCATED_SYMBOLS` · `review.truncated_symbols` |
 | 28 | 401-406 | 走訪到的檔案是解析到目標之外的連結，或不是一般檔案（FIFO、裝置、懸空連結），所以沒有讀取、也沒有送給模型（`vibeharness/core/settings.py` 的 `is_unsafe_file`） | `UNSAFE_FILES_SKIPPED` · `scope.unsafe_files` |
-| 29 | 440-448 | 執行了 Python 測試，而目標（本機沙盒時還有它在 `PYTHONPATH` 上的父目錄，或 `global.python_paths` 的目錄，#374）頂層有與測試執行器同名的模組（`RUNNER_MODULES`：pytest、`_pytest`、pluggy、coverage、`pytest_cov`、sitecustomize……）或與標準函式庫同名的模組（`sys.stdlib_module_names`），會取代它或它匯入的標準函式庫模組（`vibeharness/core/sandbox.py` 的 `shadowed_runner_modules`） | `RUNNER_SHADOWED` · `execution.runner_shadows` |
+| 29 | 440-448 | 執行了 Python 測試，而目標（本機沙盒時還有它在 `PYTHONPATH` 上的父目錄，或 `global.python_paths` 的目錄，#374）頂層有與測試執行器同名的模組（`RUNNER_MODULES`：pytest、`_pytest`、pluggy、coverage、`pytest_cov`、sitecustomize……）或與標準函式庫同名的模組（`sys.stdlib_module_names`），可能取代它或它匯入的標準函式庫模組（`vibeharness/core/sandbox.py` 的 `shadowed_runner_modules`） | `RUNNER_SHADOWED` · `execution.runner_shadows` |
 | 30 | 505-509 | 偵測到 Python，但產生的白箱測試全都是 JS/TS（#13 的對應項；一律以 Python 撰寫的黑箱測試不算） | `PYTHON_NO_TESTS` · `scope.detected_langs`, `execution.wb_tests` / `bb_tests` |
 | 31 | 384-394 | 確定性規則在某個檔案的某條規則超過每檔 20 筆的上限，略過的命中沒有列出、也沒有評估（`--baseline` 底下，已知命中佔滿上限時，新的命中會被略過而不是算成新的；訊息寫出略過筆數、（規則, 檔案）組數與前五組，第 7.2 節） | `STATIC_HITS_CAPPED` · `scope.capped_hits` |
 | 32 | 317-323 | 確認的 finding 對不上目標裡的任何符號（未知位置），所以沒有為它產生模型測試（#349；沒有套用跨模型驗證時稱「未經驗證」，同 #4） | `UNRESOLVED_FINDINGS` · `review.unresolved_findings` |
