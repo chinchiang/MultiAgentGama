@@ -344,6 +344,18 @@ def test_shadowed_runner_modules_lists_every_import_form(tmp_path):
     assert shadowed_runner_modules(str(target)) == sorted([*in_target, str(parent / "sitecustomize.py")])
 
 
+def test_a_target_module_named_like_the_hypothesis_pytest_plugin_is_not_a_shadowed_runner(tmp_path):
+    # pytest 不再自動載入外掛，hypothesis 的 pytest 外掛不會被載入，同名的目標模組取代不了任何東西
+    # （GHSA-gw2f-5h9v-p5wc）；hypothesis 本身仍算，產生的測試可能匯入它
+    # pytest no longer autoloads plugins, so the hypothesis pytest plugin is never loaded and a target module of that
+    # name replaces nothing (GHSA-gw2f-5h9v-p5wc); hypothesis itself still counts, since generated tests may import it
+    from vibeharness.core.sandbox import shadowed_runner_modules
+
+    (tmp_path / "_hypothesis_pytestplugin.py").write_text("", encoding="utf-8")
+    (tmp_path / "hypothesis.py").write_text("", encoding="utf-8")
+    assert shadowed_runner_modules(str(tmp_path), include_parent=False) == [str(tmp_path / "hypothesis.py")]
+
+
 # 目標的 pytest.py：不執行任何測試，替每個產生的測試模組寫出一筆通過的 JUnit 案例，案例的輸出帶著 _FORGED 記號
 # The target's pytest.py: runs no test and writes one passing JUnit case for each generated test module, whose output
 # carries the _FORGED mark

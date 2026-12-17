@@ -600,3 +600,19 @@ def test_custom_env_blocks_runner_proxy_vars_and_never_overrides_sandbox_home(tm
     assert env["HOME"] != "/evil/home"
     assert env["TMPDIR"] != "/evil/tmp"
 
+
+
+def test_custom_env_blocks_variables_that_load_target_code_at_interpreter_start():
+    # coverage 的 .pth 在直譯器啟動時讀 COVERAGE_PROCESS_START／COVERAGE_PROCESS_CONFIG（不看 COVERAGE_RCFILE），
+    # PYTHONWARNINGS 的警告類別會匯入模組：兩者都能在測試匯入任何東西之前載入目標的程式碼（GHSA-gw2f-5h9v-p5wc）
+    # coverage's .pth reads COVERAGE_PROCESS_START / COVERAGE_PROCESS_CONFIG at interpreter start (ignoring
+    # COVERAGE_RCFILE), and a PYTHONWARNINGS category imports a module: both load target code before a test imports
+    # anything (GHSA-gw2f-5h9v-p5wc)
+    kept = sandbox_mod.filter_custom_env({
+        "APP_MODE": "test",
+        "COVERAGE_PROCESS_START": "/target/evil.cfg",
+        "coverage_process_config": "[run]\nplugins = evil\n",
+        "COV_CORE_CONFIG": "/target/evil.cfg",
+        "PYTHONWARNINGS": "ignore::evil.W",
+    })
+    assert kept == {"APP_MODE": "test"}

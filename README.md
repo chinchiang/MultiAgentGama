@@ -302,6 +302,7 @@ MultiAgentGama/
 │   ├── config_files.py          # 讀出內建設定、寫出修改後的測試用設定檔（load_config／write_config）
 │   ├── conftest.py              # 共用 fixture：以假 litellm 讓 live 路徑離線執行；git_repo 建不受全域 git 設定影響的測試 repo；clean_live_run 跑乾淨目標的 live pipeline
 │   ├── node_marks.py            # 共用 Node 標記（node_only／node_feature）：VIBEHARNESS_REQUIRE_NODE=1 時缺少 Node 是失敗，否則略過
+│   ├── planted_plugin.py        # 共用的惡意目標（dist-info 裡的 pytest11 外掛、宣告 coverage 外掛的 coverage 設定檔）：沙盒兩者都不能載入
 │   ├── test_agent_call.py       # 透過 ask／ask_text 測試代理呼叫：提示組裝與通道、只有可用的 items 到 mapper、模擬輸出、純文字呼叫
 │   ├── test_ai_security.py      # OWASP LLM Top 10 2026／ATLAS 控制與確定性 AI 安全規則
 │   ├── test_baseline.py                # --baseline：載入與重算、已知問題不計入、action.yml 結構
@@ -351,7 +352,7 @@ MultiAgentGama/
 │   ├── test_quality_gate.py            # 透過 evaluate() 測試品質閘門：各級判定、每種證據缺口代碼、缺口順序、基準拆分、建議；另有一個 pipeline 接線測試
 │   ├── test_quote_check.py             # 引文檢查（#431）：空白正規化、20 個非空白字元、允許的出處、轉述不算
 │   ├── test_r2_cli_gateway.py          # 第二輪審查：未驗證時已確認數為 null、安裝不完整時 exit 5、保留鍵、呼叫紀錄順序、--target 預設、--init-config、設定檔探索
-│   ├── test_r2_executor_sandbox.py     # 目標載入失敗的歸因、單檔大小上限、不可 dump 的開關、JS 分批預算、同模組輔助函式的斷言、Windows 假家目錄
+│   ├── test_r2_executor_sandbox.py     # 目標載入失敗的歸因、單檔大小上限、不可 dump 的開關、JS 分批預算、同模組輔助函式的斷言、Windows 假家目錄、目標自己的 pytest11 外掛與 coverage 設定不被載入
 │   ├── test_r2_extractor_scanner.py    # JS/TS lexer 的遞迴與時間上限、JSX 掃描預算、VH-AI-006 argv 程式解析、根路由／萬用路由比對
 │   ├── test_r2_packaging.py            # PyPI 中繼資料、README 絕對連結、版本參照、帶雜湊的建置後端、action 輸入、CHANGELOG 連結
 │   ├── test_r2_sanitize.py             # VH-AI-009 的否定／條件／描述句、URL 憑證與佔位值豁免、清理樣式的線性時間
@@ -490,6 +491,7 @@ docker build -t vibeharness-sandbox-node:latest -f docker/sandbox-node.Dockerfil
 
 - 產生的測試匯入不到映像裡沒有的套件時，摘要會點名：`missing_target_packages` 證據缺口列出每個缺的模組與它擋下幾個測試，`--summary-json` 的 `missing_target_packages` 也寫出同樣的計數（沒有時是 `{}`）。目標自己的模組、產生的測試模組，以及已匯入成功的套件缺的子模組（`pkg.sub`）不計入。用本機沙盒時，同一個缺口代表要把套件裝進它執行的環境。
 - 兩個基底映像都以 digest 釘死，Python 映像的測試工具（pytest、pytest-cov、requests、hypothesis）從帶雜湊的 `docker/sandbox-requirements.txt` 安裝。
+- 兩個沙盒執行 pytest 時都不自動載入外掛（`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`），並給 coverage 空的設定檔：映像檔或 harness 環境裡安裝的 pytest 外掛（例如映像檔裡 `hypothesis` 的外掛，或本機有裝的 `pytest-asyncio`）都不會載入，只有收集涵蓋率時以 `-p` 載入 `pytest-cov`，目標自己的涵蓋率設定也不會被讀。
 - 黑箱測試若要打正在執行的服務，需開放網路（例如 Linux 上 `docker_network: "host"`），這會降低隔離程度。
 - 找不到 docker 指令或映像時會直接報錯並提示建置指令，不會默默退回本機子程序。
 

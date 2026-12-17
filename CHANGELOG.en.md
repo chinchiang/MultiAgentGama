@@ -6,6 +6,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Security
+
+- Both sandboxes (`local_subprocess` and `docker`) run pytest with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, so pytest no longer loads the plugins that installed distributions declare through `pytest11` entry points. `COVERAGE_RCFILE` always names an empty config, and when the sandbox collects coverage (the white-box run) it loads `pytest-cov` explicitly with `-p pytest_cov` and passes the same empty config to `--cov-config`, so the target's `.coveragerc`, `setup.cfg`, `tox.ini` and `pyproject.toml` are no longer read for coverage settings. Generated tests that relied on another pytest plugin (for example `pytest-asyncio`, or the `hypothesis` pytest plugin) no longer get it, and the target's own coverage settings (such as `omit`) no longer apply to the reported coverage (GHSA-gw2f-5h9v-p5wc).
+
+- `custom_env` also drops `COVERAGE_PROCESS_*` and `PYTHONWARNINGS`, which import a module when the interpreter starts, and `COV_CORE_*`, the subprocess settings of older pytest-cov versions. A target module named `_hypothesis_pytestplugin` no longer records the `runner_shadowed` gap, since that plugin is no longer loaded (GHSA-gw2f-5h9v-p5wc).
+
 ### Added
 
 - `global.trust_boundary_docs` (default `["SECURITY.md"]`) names the documents in which the target declares its trust boundaries, as paths relative to the target (#431, `docs/adr/0003-attacker-model-check-before-a-breach.md`). Threat modeling and Hardening classification read them as untrusted content, each capped at 4,000 tokens in a prompt. A missing or unreadable one, or one reached through a symlink or a Windows junction, is skipped. An absolute path, a path leaving the target or a file listed twice is a `ConfigError` (exit 5). It is a security-sensitive key: a discovered config that sets it to anything but the bundled value exits 5.

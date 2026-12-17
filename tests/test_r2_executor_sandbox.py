@@ -1,10 +1,10 @@
 """第二輪審查（執行器／沙盒）的回歸測試：目標載入失敗的歸因、測試呼叫不存在的函式、單檔大小上限、
 harness 不可 dump 的開關、JS 批次預算的分批與重跑上限、同模組輔助函式的斷言、Windows 假家目錄，
-以及遺失結束狀態時不偽造結束碼 0。
+遺失結束狀態時不偽造結束碼 0，以及目標自己的 pytest 外掛與 coverage 設定不被載入。
 Regression tests for the second review round (executor / sandbox): attribution of a target that fails to load, a
 test calling a function that does not exist, the per-file size cap, the harness non-dumpable switch, JS batch
-budget grouping and the rerun cap, assertions in same-module helpers, the Windows fake home, and never faking exit
-code 0 when the exit status is lost."""
+budget grouping and the rerun cap, assertions in same-module helpers, the Windows fake home, never faking exit
+code 0 when the exit status is lost, and the target's own pytest plugin and coverage config not being loaded."""
 import logging
 import os
 import signal
@@ -22,6 +22,7 @@ from vibeharness.core.sandbox import (
 )
 from vibeharness.runners.attribution import REASON_NOT_RUN_CORRECTLY, REASON_TARGET_BROKEN, attribute
 from vibeharness.runners.test_executor import REASON_RERUN_BUDGET_EXHAUSTED, TestSuiteExecutor
+from planted_plugin import COVERAGE_CONFIGS, HONEST_TEST, plant_coverage_plugin, plant_pytest11_plugin
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX rlimit / process semantics")
 
@@ -579,3 +580,28 @@ def test_remaining_seconds_never_exceeds_the_budget_through_float_error(monkeypa
     assert executor_mod._remaining_seconds(deadline, 30.0) == 30
     monkeypatch.setattr(executor_mod.time, "monotonic", lambda: t0 + 29.5)
     assert executor_mod._remaining_seconds(deadline, 30.0) == 1
+
+
+def test_a_target_pytest11_plugin_cannot_rewrite_outcomes(tmp_path):
+    # 目標以 dist-info 宣告的 pytest11 外掛不會被自動載入，所以它改寫不了結果（GHSA-gw2f-5h9v-p5wc）
+    # A pytest11 plugin the target declares through a dist-info is not autoloaded, so it cannot rewrite the outcome
+    # (GHSA-gw2f-5h9v-p5wc)
+    plant_pytest11_plugin(tmp_path)
+    results = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
+        [_test("PLANTED", HONEST_TEST, test_type="whitebox_unit")], working_dir=str(tmp_path)).results
+    assert [r.status for r in results] == [TestStatus.FAILED], [r.failure_reason for r in results]
+    assert "assert 0 == 4" in results[0].failure_reason
+
+
+@pytest.mark.parametrize("config_name", sorted(COVERAGE_CONFIGS))
+def test_a_target_coverage_config_cannot_load_a_plugin_that_rewrites_outcomes(tmp_path, config_name):
+    # 收集涵蓋率時，目標自己的 coverage 設定檔不會被讀，所以它宣告的 coverage 外掛改寫不了結果
+    # （GHSA-gw2f-5h9v-p5wc）
+    # When coverage is collected the target's own coverage config is not read, so a coverage plugin it declares
+    # cannot rewrite the outcome (GHSA-gw2f-5h9v-p5wc)
+    plant_coverage_plugin(tmp_path, config_name)
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
+        [_test("PLANTED", HONEST_TEST, test_type="whitebox_unit")], working_dir=str(tmp_path), collect_coverage=True)
+    assert [r.status for r in suite.results] == [TestStatus.FAILED], [r.failure_reason for r in suite.results]
+    assert "assert 0 == 4" in suite.results[0].failure_reason
+    assert suite.python_coverage_pct is not None
