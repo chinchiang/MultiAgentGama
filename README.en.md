@@ -302,7 +302,7 @@ MultiAgentGama/
 │   ├── config_files.py          # Read the bundled config, write an edited copy for a test (load_config / write_config)
 │   ├── conftest.py              # Shared fixtures: a fake litellm so the live paths run offline; git_repo builds test repos that ignore the global git config; clean_live_run runs the live pipeline on the clean target
 │   ├── node_marks.py            # Shared Node markers (node_only / node_feature): a missing Node fails under VIBEHARNESS_REQUIRE_NODE=1 and skips otherwise
-│   ├── planted_plugin.py        # A target that ships its own pytest plugin: the sandboxes must not autoload it
+│   ├── planted_plugin.py        # Shared malicious targets (a pytest11 plugin in a dist-info, a coverage config declaring a coverage plugin): the sandboxes must load neither
 │   ├── test_agent_call.py       # Agent calls through ask / ask_text: prompt assembly and channels, only usable items to the mapper, Simulated output, the plain-text call
 │   ├── test_ai_security.py      # OWASP LLM Top 10 2026 / ATLAS controls and the deterministic AI-security rules
 │   ├── test_baseline.py                # --baseline: loading and recomputing, known problems not counted, action.yml structure
@@ -352,7 +352,7 @@ MultiAgentGama/
 │   ├── test_quality_gate.py            # The quality gate through evaluate(): verdict rungs, every evidence-gap code, gap order, baseline split, recommendations; one pipeline wiring test
 │   ├── test_quote_check.py             # The quote check (#431): whitespace normalization, 20 non-whitespace characters, allowed sources, no paraphrase
 │   ├── test_r2_cli_gateway.py          # Second review round: null confirmed count without verification, exit 5 on a broken install, reserved keys, call-log order, --target default, --init-config, config discovery
-│   ├── test_r2_executor_sandbox.py     # Target-load attribution, per-file size cap, non-dumpable switch, JS batch budgets, assertions in same-module helpers, Windows fake home
+│   ├── test_r2_executor_sandbox.py     # Target-load attribution, per-file size cap, non-dumpable switch, JS batch budgets, assertions in same-module helpers, Windows fake home, a target's own pytest11 plugin and coverage config not loaded
 │   ├── test_r2_extractor_scanner.py    # JS/TS lexer recursion and time bounds, JSX scan budget, VH-AI-006 argv program resolution, root / wildcard route matching
 │   ├── test_r2_packaging.py            # PyPI metadata, absolute README links, version references, hashed build backend, action inputs, CHANGELOG links
 │   ├── test_r2_sanitize.py             # VH-AI-009 negations / conditions / descriptions, URL credentials and placeholder exemptions, linear-time sanitizers
@@ -491,7 +491,7 @@ Set `sandbox_provider: "docker"` in `vibeharness/config/agents_config.yaml`, or 
 
 - When generated tests cannot import a package the image lacks, the summary names it: the `missing_target_packages` evidence gap lists each missing module with how many tests it stopped, and `--summary-json` writes the same counts under `missing_target_packages` (`{}` when none). A module of the target itself, a generated test module, or a missing submodule of a package that did import (`pkg.sub`) is not counted. With the local sandbox the same gap means installing the packages into the environment it runs in.
 - Both base images are pinned by digest, and the Python image installs its test tools (pytest, pytest-cov, requests, hypothesis) from the hash-locked `docker/sandbox-requirements.txt`.
-- Both sandboxes run pytest without plugin autoloading (`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`) and give coverage an empty config: pytest plugins installed in the image or in the harness's environment (`pytest-asyncio`, the `hypothesis` plugin) are not loaded, only `pytest-cov` is, with `-p`, when coverage is collected, and the target's own coverage settings are not read.
+- Both sandboxes run pytest without plugin autoloading (`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`) and give coverage an empty config: pytest plugins installed in the image or in the harness's environment (for example the `hypothesis` plugin in the image, or `pytest-asyncio` if installed locally) are not loaded, only `pytest-cov` is, with `-p`, when coverage is collected, and the target's own coverage settings are not read.
 - Black-box tests that hit a running service need network access (e.g. `docker_network: "host"` on Linux), which reduces isolation.
 - A missing docker command or image fails loudly with the build command — it never silently falls back to the local subprocess.
 

@@ -114,7 +114,13 @@ _CUSTOM_ENV_DENY_RE = re.compile(
     r"(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|^BASH_ENV$|^ENV$|^LD_PRELOAD$|^LD_LIBRARY_PATH$|^LD_AUDIT$|"
     r"^DYLD_|^PYTHONPATH$|^PYTHONINSPECT$|^PYTHONSTARTUP$|^PYTHONUSERBASE$|^PYTHONHOME$|"
     r"^PYTEST_ADDOPTS$|^PYTEST_PLUGINS$|^NODE_OPTIONS$|^NODE_REPL_EXTERNAL_MODULE$|^NODE_PATH$|^NODE_EXTRA_CA_CERTS$|"
-    r"^HTTP_PROXY$|^HTTPS_PROXY$|^ALL_PROXY$|^NO_PROXY$)",
+    r"^HTTP_PROXY$|^HTTPS_PROXY$|^ALL_PROXY$|^NO_PROXY$|"
+    # 直譯器啟動時就會匯入模組的變數（coverage 的 .pth 讀的 COVERAGE_PROCESS_*、PYTHONWARNINGS 的警告類別），
+    # 以及舊版 pytest-cov 的子行程設定 COV_CORE_*（GHSA-gw2f-5h9v-p5wc）
+    # Variables that import a module at interpreter start (the COVERAGE_PROCESS_* that coverage's .pth reads, a
+    # PYTHONWARNINGS category), and COV_CORE_*, the subprocess settings of older pytest-cov versions
+    # (GHSA-gw2f-5h9v-p5wc)
+    r"^COVERAGE_PROCESS_|^COV_CORE_|^PYTHONWARNINGS$)",
     re.IGNORECASE,
 )
 
@@ -344,16 +350,15 @@ def _read_capture(stream: Any) -> str:
 # name in the target replaces the runner and can write its own JUnit report
 RUNNER_MODULES = (
     "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "coverage", "pytest_cov",
-    "hypothesis", "_hypothesis_pytestplugin", "sitecustomize", "usercustomize",
+    "hypothesis", "sitecustomize", "usercustomize",
 )
 _EXTENSION_SUFFIXES = (".so", ".pyd")
 
-# pytest 會自動載入 sys.path 上任何發行版以 pytest11 entry point 宣告的外掛；目標在 sys.path 上，所以它的
-# dist-info 能把自己的外掛塞進測試執行並改寫結果（GHSA-gw2f-5h9v-p5wc）。兩個沙盒都關掉自動載入，
-# 需要的外掛（涵蓋率）以 -p 明確載入
-# pytest autoloads the plugin any distribution on sys.path declares through a pytest11 entry point; the target is on
-# sys.path, so its dist-info could put its own plugin into the test run and rewrite outcomes (GHSA-gw2f-5h9v-p5wc).
-# Both sandboxes turn autoloading off and load the plugin they need (coverage) explicitly with -p
+# 兩個沙盒都關掉 pytest 的外掛自動載入，所以 sys.path 上（包括目標裡）以 pytest11 entry point 宣告的外掛都不會
+# 被載入（GHSA-gw2f-5h9v-p5wc）；需要的外掛（涵蓋率）以 -p 明確載入
+# Both sandboxes turn pytest's plugin autoloading off, so no plugin declared through a pytest11 entry point on
+# sys.path (the target included) is loaded (GHSA-gw2f-5h9v-p5wc); the plugin they need (coverage) is loaded
+# explicitly with -p
 PYTEST_PLUGIN_ENV = {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
 
 # coverage 一律讀空的設定檔：pytest 的工作目錄是目標，沒有明確指定時 coverage 會讀目標的 .coveragerc、setup.cfg、
