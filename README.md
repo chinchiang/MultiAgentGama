@@ -159,7 +159,7 @@ VibeHarness 本身就是一個 LLM 應用：待審程式碼是每個審查、驗
 | LLM06 無上限消耗（AML.T0034） | `max_model_calls`（硬上限，用完即停止真實呼叫）、`max_output_tokens`（全域與每模型）、請求與沙盒逾時、並行上限 `max_concurrent_calls`、批次 token 預算；live 失敗或 Ctrl-C 時取消仍在排隊的呼叫；自動發現的設定檔只能調低這些上限，不能改成 `live` 或新增審查者 |
 | LLM07 錯誤資訊 | 模型的發現與威脅只是假設；只有執行過的測試或確定性規則能讓閘門失敗；模型不評審自己的發現；審查者或驗證者少於兩個不同的模型（指向同一個模型的別名只算一個），或非模擬發現缺乏有效跨模型裁決時，都列為證據缺口 |
 | LLM10 輸出處理不當（AML.T0077） | 模型文字進入 Markdown 前停用圖片與原始 HTML（防圖片 URL 外洩）、移除 ANSI／OSC 控制序列並收合換行（無法開出偽造的標題或表格）；模型選的 id 放進程式碼區段並跳脫管線符號；console 輸出跳脫 rich markup；SARIF 訊息去除控制字元 |
-| 威脅模型的限制 | 已執行的證據假設目標「誠實但有缺陷」：測試與目標在同一個行程裡執行，刻意欺騙稽核的程式碼可以修改 pytest、印出假的涵蓋率表或偵測 `PYTEST_CURRENT_TEST`；harness 會揭露最便宜的幾種（目標頂替測試執行器是 `runner_shadowed` 缺口，指到目標之外的連結是 `unsafe_files_skipped`），但無法排除其他做法。測試預言是模型寫的：攻擊測試預期了錯的狀態碼，也會變成突破（Breach），除非驗證者把它分類為強化建議（最低仍是 `NEEDS_FIXES`）。沒有模型發現的執行沒有白箱測試，得不到 `READY_TO_SHIP`（`no_whitebox_tests`）。`local_subprocess` 不是隔離邊界，不受信任的程式碼請用 Docker 沙盒。 |
+| 威脅模型的限制 | 已執行的證據假設目標「誠實但有缺陷」：測試與目標在同一個行程裡執行，刻意欺騙稽核的程式碼可以修改 pytest、印出假的涵蓋率表或偵測 `PYTEST_CURRENT_TEST`；harness 會揭露最便宜的幾種（目標頂替測試執行器或標準函式庫的模組是 `runner_shadowed` 缺口，指到目標之外的連結是 `unsafe_files_skipped`），但無法排除其他做法。測試預言是模型寫的：攻擊測試預期了錯的狀態碼，也會變成突破（Breach），除非驗證者把它分類為強化建議（最低仍是 `NEEDS_FIXES`）。沒有模型發現的執行沒有白箱測試，得不到 `READY_TO_SHIP`（`no_whitebox_tests`）。`local_subprocess` 不是隔離邊界，不受信任的程式碼請用 Docker 沙盒。 |
 | 稽核可追溯 | 每筆呼叫紀錄（live、retried、invalid 或 simulated）都帶 `prompt_sha256`，重問過的呼叫也一律是原始提示的雜湊，可把判定對回實際輸入，而報告不必保存（可能敏感的）程式碼；批次（審查、驗證、威脅建模、攻擊合成）在閘道之外崩潰時經 `record_failure` 記為 `invalid`（附例外原因，無雜湊） |
 
 ### 🧭 尚未實作（規劃中）

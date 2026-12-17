@@ -551,7 +551,7 @@ docstring 明寫**不是安全邊界**：生成的程式碼以目前使用者的
 - **讀回報告**（`read_untrusted_file`，`vibeharness/core/untrusted_io.py:143-167`）：被測程式碼（本機是同一個使用者，容器裡是 `nobody`）可以把 `junit.xml` 或 `lcov.info` 換成指向主機檔案的 symlink、FIFO、裝置或巨大的檔案，所以兩者都經它讀回（`vibeharness/core/sandbox.py:765`、`vibeharness/core/_sandbox_node.py:140` 經 `read_lcov_file`）：POSIX 上以 `O_NOFOLLOW`（最後一段是 symlink 就失敗）加 `O_NONBLOCK`（FIFO 卡不住 harness）開啟；Windows 沒有 `O_NOFOLLOW`，改為開啟前以 `lstat` 拒絕 symlink／重新剖析點、開啟後以 `fstat` 比對；只接受與檢查時同一個 inode、只有一個硬連結、不超過 `MAX_REPORT_BYTES`（64 MiB，`vibeharness/core/untrusted_io.py:26`，與寫檔上限相同）的一般檔案，最多多讀一個位元組，讀取中變大也會被拒絕。拒絕即「沒有報告」：`junit.xml` 的雙語原因放在 stderr 最前面（「沒有產生報告」的原因只顯示 stderr 的開頭），lcov 報告則記一行 WARNING。
 - **實際逾時**（`_effective_timeout`，`vibeharness/core/sandbox.py:810-817`）：沒給或非正數的單次逾時退回沙盒的批次預算，Docker 沙盒容器內的 `timeout` 也用同一個值。
 - 哨兵 exit code：逾時 124、沙盒自身失敗 125（`:25-28`），避開 1..-31 的訊號範圍。
-- pytest 一律帶 `--confcutdir=<執行目錄>`：`-c /dev/null` 讓 confcutdir 落在 /dev，執行目錄任何上層（例如 /tmp）的 conftest.py 都會被載入。兩個沙盒都設 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`（`PYTEST_PLUGIN_ENV`）：目標在 `sys.path` 上，否則它自己的 `*.dist-info` 以 `pytest11` entry point 宣告的外掛會被載入；`COVERAGE_RCFILE` 一律指向空的設定檔，收集涵蓋率時再由 `coverage_plugin_options` 以 `-p` 載入 `pytest_cov`，並把同一個檔案傳給 `--cov-config`（`empty_coverage_config`：POSIX 與容器裡是 `/dev/null`，Windows 則是執行目錄裡的空檔 `vh-coveragerc`），因為 pytest 在目標裡執行，否則 coverage 會讀目標的 `.coveragerc`、`setup.cfg`、`tox.ini` 或 `pyproject.toml`，其中的 `[run] plugins` 會從 `sys.path` 匯入模組（GHSA-gw2f-5h9v-p5wc）。Linux 上 `RLIMIT_NPROC`（計的是使用者全部的執行緒）設為目前數量加 `SANDBOX_PROCESS_HEADROOM`（1024），擋住 fork bomb。目標（本機沙盒還有它在 `PYTHONPATH` 上的父目錄）頂層有 `RUNNER_MODULES` 同名模組時記 `runner_shadowed` 缺口；突變測試的複本與符號擷取都略過 `is_unsafe_file` 的檔案（解析到目標之外的連結、FIFO、裝置），後者記 `unsafe_files_skipped` 缺口。`--summary-json` 記錄 `sandbox_provider`，Action 在 `local_subprocess` 時發出 `::warning::`。
+- pytest 一律帶 `--confcutdir=<執行目錄>`：`-c /dev/null` 讓 confcutdir 落在 /dev，執行目錄任何上層（例如 /tmp）的 conftest.py 都會被載入。兩個沙盒都設 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`（`PYTEST_PLUGIN_ENV`）：目標在 `sys.path` 上，否則它自己的 `*.dist-info` 以 `pytest11` entry point 宣告的外掛會被載入；`COVERAGE_RCFILE` 一律指向空的設定檔，收集涵蓋率時再由 `coverage_plugin_options` 以 `-p` 載入 `pytest_cov`，並把同一個檔案傳給 `--cov-config`（`empty_coverage_config`：POSIX 與容器裡是 `/dev/null`，Windows 則是執行目錄裡的空檔 `vh-coveragerc`），因為 pytest 在目標裡執行，否則 coverage 會讀目標的 `.coveragerc`、`setup.cfg`、`tox.ini` 或 `pyproject.toml`，其中的 `[run] plugins` 會從 `sys.path` 匯入模組（GHSA-gw2f-5h9v-p5wc）。Linux 上 `RLIMIT_NPROC`（計的是使用者全部的執行緒）設為目前數量加 `SANDBOX_PROCESS_HEADROOM`（1024），擋住 fork bomb。目標（本機沙盒還有它在 `PYTHONPATH` 上的父目錄）頂層有 `RUNNER_MODULES` 或標準函式庫（執行 harness 的 Python 的 `sys.stdlib_module_names`；GHSA-86c5-866c-99h6）同名模組時記 `runner_shadowed` 缺口；突變測試的複本與符號擷取都略過 `is_unsafe_file` 的檔案（解析到目標之外的連結、FIFO、裝置），後者記 `unsafe_files_skipped` 缺口。`--summary-json` 記錄 `sandbox_provider`，Action 在 `local_subprocess` 時發出 `::warning::`。
 
 ### 9.4 Docker 沙盒（`DockerSandbox`，`vibeharness/core/_sandbox_docker.py:85-342`）
 
@@ -655,7 +655,7 @@ flowchart TD
 | 26 | 353-367 | 有兩個以上不同審查模型，但獨立驗證模型少於兩個，或有非模擬發現卻未完成有效交叉驗證（全為 `unsure` 或無法使用） | `NO_CROSS_VERIFICATION` · `review.verifier_models`, `review.arbitration_applied`, `review.confirmed_findings` |
 | 27 | 334-340 | 某個符號單獨就超過一個審查批次的預算（`BATCH_MAX_TOKENS`），原始碼在審查提示詞中被截斷，後半段沒有模型審查過（`HeterogeneousReviewerEnsemble.truncated_symbols`） | `TRUNCATED_SYMBOLS` · `review.truncated_symbols` |
 | 28 | 401-406 | 走訪到的檔案是解析到目標之外的連結，或不是一般檔案（FIFO、裝置、懸空連結），所以沒有讀取、也沒有送給模型（`vibeharness/core/settings.py` 的 `is_unsafe_file`） | `UNSAFE_FILES_SKIPPED` · `scope.unsafe_files` |
-| 29 | 440-446 | 執行了 Python 測試，而目標（本機沙盒時還有它在 `PYTHONPATH` 上的父目錄，或 `global.python_paths` 的目錄，#374）頂層有與測試執行器同名的模組（`RUNNER_MODULES`：pytest、`_pytest`、pluggy、coverage、`pytest_cov`、sitecustomize……），會取代它（`vibeharness/core/sandbox.py` 的 `shadowed_runner_modules`） | `RUNNER_SHADOWED` · `execution.runner_shadows` |
+| 29 | 440-446 | 執行了 Python 測試，而目標（本機沙盒時還有它在 `PYTHONPATH` 上的父目錄，或 `global.python_paths` 的目錄，#374）頂層有與測試執行器同名的模組（`RUNNER_MODULES`：pytest、`_pytest`、pluggy、coverage、`pytest_cov`、sitecustomize……）或與標準函式庫同名的模組（`sys.stdlib_module_names`），會取代它或它匯入的標準函式庫模組（`vibeharness/core/sandbox.py` 的 `shadowed_runner_modules`） | `RUNNER_SHADOWED` · `execution.runner_shadows` |
 | 30 | 503-507 | 偵測到 Python，但產生的白箱測試全都是 JS/TS（#13 的對應項；一律以 Python 撰寫的黑箱測試不算） | `PYTHON_NO_TESTS` · `scope.detected_langs`, `execution.wb_tests` / `bb_tests` |
 | 31 | 384-394 | 確定性規則在某個檔案的某條規則超過每檔 20 筆的上限，略過的命中沒有列出、也沒有評估（`--baseline` 底下，已知命中佔滿上限時，新的命中會被略過而不是算成新的；訊息寫出略過筆數、（規則, 檔案）組數與前五組，第 7.2 節） | `STATIC_HITS_CAPPED` · `scope.capped_hits` |
 | 32 | 317-323 | 確認的 finding 對不上目標裡的任何符號（未知位置），所以沒有為它產生模型測試（#349；沒有套用跨模型驗證時稱「未經驗證」，同 #4） | `UNRESOLVED_FINDINGS` · `review.unresolved_findings` |
@@ -946,7 +946,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - 跨模型一致度的顯示集中在 `agreement_display`（`vibeharness/reports/report_generator.py:163`，報告與 console 共用）。其中「N/A（沒有決定性投票） ／ N/A (no decisive votes)」分支由 `MultiModelDebater` 產生的結果走不到（`arbitration_applied=True` 蘊含 `decisive > 0`），刻意保留作為防護：結果模型也可能由讀回的 JSON 等其他路徑建立。
 
 `[0.9.0]` 修正了先前列在這裡與 README 的三點：`os.exec*`／`os.spawn*` 已是執行點、`env -S "bash -c …"` 會拆解、`admin:admin@prod-db` 會回報。`[0.6.0]` 修正了先前列在這裡的六點：威脅建模與攻擊合成的批次崩潰現在經 `record_failure` 記入 `call_log`（evidence gap #3）；Next.js 處理函式改為只送審一次（改標為 route）；Flask 工廠裡的巢狀路由處理函式只送審一次（第 6.1 節）；hapi 的陣列形式與 regex 路徑會成為 route；JSX 文字裡的 `/*` 或單獨的反引號不再藏起檔案後半段；`live-smoke.yml` 的 JSON 重跑改用 `--cache-only`，不再可能多出最多 `max_model_calls` 次真實呼叫。以下六點在 2026-10-08 修正（見 `CHANGELOG.md` 的 `[0.3.0]`）：審查／驗證批次崩潰不進 `call_log`；單一 reviewer 模型只印警告；Markdown 的 evidence gap 與未測試威脅清單未消毒；缺 `model_alias` 時顯示的 alias 與實際路由不一致；root 下兩個 Docker 測試對不存在的 run_dir 做 `chmod`；設定檔 `max_files` 負數未驗證。
-- 威脅模型的限制：已執行的證據假設目標「誠實但有缺陷」。測試與目標同行程，刻意欺騙稽核的程式碼可以修改 pytest、印出假的涵蓋率表或偵測 `PYTEST_CURRENT_TEST`；只有最便宜的形式（`runner_shadowed`、`unsafe_files_skipped`）會被揭露。測試預言是模型寫的，攻擊測試預期錯的狀態碼也會變成突破。沒有模型發現的執行沒有白箱測試，得不到 `READY_TO_SHIP`（`no_whitebox_tests`）。
+- 威脅模型的限制：已執行的證據假設目標「誠實但有缺陷」。測試與目標同行程，刻意欺騙稽核的程式碼可以修改 pytest、印出假的涵蓋率表或偵測 `PYTEST_CURRENT_TEST`；只有最便宜的形式（`runner_shadowed`，包括與標準函式庫同名的目標模組，以及 `unsafe_files_skipped`）會被揭露。測試預言是模型寫的，攻擊測試預期錯的狀態碼也會變成突破。沒有模型發現的執行沒有白箱測試，得不到 `READY_TO_SHIP`（`no_whitebox_tests`）。
 
 ### 16.3 運維限制
 
@@ -961,6 +961,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - 只有一個不同的審查模型時無法交叉驗證（品質閘門依實際呼叫的模型字串分組，兩個別名指向同一個模型字串仍合併算一個，請讓模型家族真的不同）。
 - 模型寫的「通過」測試可能在斷言缺陷本身，§6 附錄是給人看的。
 - 停用外掛自動載入與固定 coverage 設定檔（GHSA-gw2f-5h9v-p5wc）封住的，是目標不需要被匯入就能改變測試結果的兩條途徑：以 `pytest11` entry point 宣告的外掛，以及 coverage 設定檔裡指定的外掛。這並不代表執行結果改不了：產生的測試匯入的目標程式碼在 pytest 行程裡執行，仍能在那裡改變結果或 JUnit 報告（JUnit 報告的信任等級，與匯入順序紀錄相同）；`docker` provider 也改變不了這點。
+- `runner_shadowed` 用的標準函式庫名稱來自執行 harness 的 Python。`docker` 沙盒跑的是映像檔的 Python 3.12，所以 harness 是其他版本時，少數名稱會不一樣（大多是後來的版本移除的模組，例如 `imp`、`cgi`，以及底線開頭的內部模組）：這樣的目標模組可能被回報，但在容器裡其實沒有遮蔽任何東西；也可能遮蔽了卻沒被回報（GHSA-86c5-866c-99h6）。
 
 ### 16.4 交付與工程
 

@@ -440,9 +440,11 @@ def _evidence_gaps(evidence: GateEvidence, missing: Dict[str, int]) -> List[Evid
     if ex.runner_shadows and ran_python:
         shown = ", ".join(ex.runner_shadows[:5]) + (" …" if len(ex.runner_shadows) > 5 else "")
         gap(GapCode.RUNNER_SHADOWED, bi(
-            f"目標中有與測試執行器同名的模組（{shown}），它們會取代 pytest 或它的外掛，Python 測試結果因此不可信",
-            f"The target has modules named like the test runner's ({shown}); they replace pytest or its plugins, "
-            "so the Python test results cannot be trusted"
+            f"目標中有與測試執行器或標準函式庫同名的模組（{shown}），它們會取代 pytest、它的外掛或它們匯入的標準函式庫模組，"
+            "Python 測試結果因此不可信",
+            f"The target has modules named like the test runner's or the standard library's ({shown}); they replace "
+            "pytest, its plugins or the standard-library modules they import, so the Python test results cannot be "
+            "trusted"
         ))
     if ex.import_order.leaks:
         first_by_test: Dict[str, OrderDependentImport] = {}
