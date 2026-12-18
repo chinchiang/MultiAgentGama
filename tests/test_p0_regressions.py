@@ -527,8 +527,63 @@ def test_partially_skipped_module_is_flagged(tmp_path):
     )
     executor = TestSuiteExecutor(_FakeSandbox(batch_exit=0, individual_junit=junit))
     results = executor.execute_test_suite([_test("A", "def test_a():\n    assert True")], working_dir=str(tmp_path)).results
-    assert results[0].status == TestStatus.PASSED
+    # 部分被跳過的模組整個算未執行（GHSA-633v-7mmg-xf2h）；之前是 PASSED 加一句說明
+    # A partly skipped module is not run as a whole (GHSA-633v-7mmg-xf2h); it used to be PASSED with a note
+    assert results[0].status == TestStatus.SKIPPED and results[0].is_not_run
     assert "skipped" in results[0].failure_reason
+
+
+# 實際的 pytest 與 Node 22 JUnit 輸出（只拿掉 system-out 並截短細節）：一個通過的案例，加上一個以不同方式被跳過、
+# 斷言本來會失敗的案例（GHSA-633v-7mmg-xf2h）
+# Real pytest and Node 22 JUnit output (system-out dropped, details shortened): one passing case plus one case whose
+# assertion would fail, skipped in a different way each time (GHSA-633v-7mmg-xf2h)
+_MIXED_MODULE_JUNIT = {
+    "pytest xfail": ("python", (
+        '<testcase classname="test_vh_000" name="test_smoke" time="0.000" />'
+        '<testcase classname="test_vh_000" name="test_exposes_defect" time="0.000">'
+        '<skipped type="pytest.xfail" message="" /></testcase>')),
+    "pytest skipif": ("python", (
+        '<testcase classname="test_vh_000" name="test_smoke" time="0.000" />'
+        '<testcase classname="test_vh_000" name="test_exposes_defect" time="0.000">'
+        '<skipped type="pytest.skip" message="not here">test_vh_000.py:4: not here</skipped></testcase>')),
+    "pytest.skip() at run time": ("python", (
+        '<testcase classname="test_vh_000" name="test_smoke" time="0.000" />'
+        '<testcase classname="test_vh_000" name="test_exposes_defect" time="0.000">'
+        '<skipped type="pytest.skip" message="not here">test_vh_000.py:5: not here</skipped></testcase>')),
+    "node failing todo": ("javascript", (
+        '<testcase name="smoke" time="0.000587" classname="test" />'
+        '<testcase name="exposes defect" time="0.000609" classname="test" '
+        'failure="Expected values to be strictly equal:0 !== 4">'
+        '<skipped type="todo" message="known" />'
+        '<failure type="testCodeFailure" message="Expected values to be strictly equal:0 !== 4">'
+        "[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:\n\n0 !== 4\n]</failure></testcase>")),
+    "node skip option": ("javascript", (
+        '<testcase name="smoke" time="0.000721" classname="test" />'
+        '<testcase name="exposes defect" time="0.000096" classname="test">'
+        '<skipped type="skipped" message="not here" /></testcase>')),
+}
+
+
+@pytest.mark.parametrize("how", list(_MIXED_MODULE_JUNIT))
+def test_a_module_with_a_skipped_case_is_not_run(how):
+    """一個案例通過、另一個被跳過的模組整個算未執行，不論怎麼被跳過：被跳過的案例可能藏著失敗的斷言，
+    通過的那一個不能把它的邊界算成已防禦（GHSA-633v-7mmg-xf2h）。
+    A module with one passing case and one skipped case is not run as a whole, however the case was skipped: the
+    skipped case can hide a failing assertion, and the passing one must not count its boundary as defended
+    (GHSA-633v-7mmg-xf2h)."""
+    language, cases_xml = _MIXED_MODULE_JUNIT[how]
+    junit = f"<testsuites><testsuite>{cases_xml}</testsuite></testsuites>"
+    module = None if language == "python" else "test_vh_000"
+    cases = parse_junit(junit, language, module=module)["test_vh_000"]
+    test = GeneratedTest(test_id="BB-1", test_type="blackbox_security", target_component="x", title="t BB-1",
+                         code="", rationale="", expected_outcome="", language=language)
+
+    result = attribute(test, "BB-1", cases)
+
+    assert result.status == TestStatus.SKIPPED
+    assert result.is_not_run and not result.is_security_exploit_confirmed
+    assert ("1 of 2 case(s) were skipped inside this module (xfail, todo or skip), "
+            "so the whole module counts as not run") in result.failure_reason
 
 
 def test_single_module_timeout_says_so_instead_of_no_report(tmp_path):

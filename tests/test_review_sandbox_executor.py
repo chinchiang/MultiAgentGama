@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from clean_live import assert_only_gap
+from clean_live import assert_only_gap, respond_with
 from vibeharness.core.codecheck import check_test_code
 from vibeharness.core.models import GeneratedTest, TestStatus
 from vibeharness.core.sandbox import (
@@ -417,6 +417,30 @@ def test_a_target_module_named_like_the_standard_library_is_an_evidence_gap(clea
     assert clean_live_run({}).overall_status == "READY_TO_SHIP"
     reason = assert_only_gap(clean_live_run({"queue.py": ""}), "standard library")
     assert "queue.py" in reason, reason
+
+
+_PASS_AND_XFAIL = (
+    "import pytest\nfrom calc import add\n\n\n"
+    "def test_two_plus_three_is_five():\n    assert add(2, 3) == 5\n\n\n"
+    "@pytest.mark.xfail\ndef test_two_plus_three_is_six():\n    assert add(2, 3) == 6\n"
+)
+
+
+def test_a_generated_test_with_an_xfail_case_is_an_evidence_gap(clean_live_run, tmp_path):
+    """白箱測試一個案例通過、另一個以 xfail 藏起失敗的斷言：整個模組算未執行，`tests_not_run` 是唯一的缺口，判定是
+    INCONCLUSIVE，不是 READY_TO_SHIP。報告裡的 WB-TEST-01 是 SKIPPED、說明寫著 2 個案例中 1 個被略過，證明這個混合模組
+    真的跑過（GHSA-633v-7mmg-xf2h）。
+    The white-box test has one passing case and one that hides a failing assertion behind xfail: the module is not
+    run as a whole, `tests_not_run` is the only gap, and the Verdict is INCONCLUSIVE, not READY_TO_SHIP. WB-TEST-01 in
+    the report is SKIPPED with a note that 1 of its 2 cases was skipped, which shows the mixed module did run
+    (GHSA-633v-7mmg-xf2h)."""
+    summary = clean_live_run(responder=respond_with(whitebox_code=lambda user: _PASS_AND_XFAIL),
+                             report="r.json", output_format="json")
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    (result,) = [r for r in report["whitebox"]["test_results"] if r["test_id"] == "WB-TEST-01"]
+    assert result["status"] == "SKIPPED", result
+    assert "1 of 2 case(s) were skipped inside this module" in result["failure_reason"], result
+    assert_only_gap(summary, "were skipped, or never ran")
 
 
 # --- 目標自己拋出的 AssertionError 不是突破（#183 第 10 項） ------------------------------------------

@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 資安
+
+- 產生的測試模組裡，有通過的案例、也有任何一個被跳過的案例（`xfail`、Node 的 `todo`、`skip` 或 `skipif`、執行期的 `pytest.skip()`）時，整個模組改判 SKIPPED，也就是未執行，不再是 PASSED 加一句說明：被跳過的案例可能藏著失敗的斷言（JUnit 把 xfail 只記成 skipped，失敗的 Node `todo` 也先記成 skipped）。所以這個模組會觸發 `tests_not_run` 證據缺口，黑箱測試的威脅不再算成已測試，閘門也不會因它給 `READY_TO_SHIP`。這樣的白箱模組也不再是突變測試的候選（突變測試只收 PASSED 的測試）。只有被跳過的案例的模組本來就是 SKIPPED。它的英文說明從「{N} of {M} case(s) were skipped inside this module; only the executed cases verify the boundary」改為「{N} of {M} case(s) were skipped inside this module (xfail, todo or skip), so the whole module counts as not run」（GHSA-633v-7mmg-xf2h）。
+
 ## [0.19.1] - 2026-12-18
 
 ### 資安

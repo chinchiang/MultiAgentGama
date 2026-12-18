@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Security
+
+- A generated test module with any skipped case next to passing ones (an `xfail`, a Node `todo`, a `skip` or `skipif`, a `pytest.skip()` at run time) is now SKIPPED, that is Not run, instead of PASSED with a note: the skipped case can hide a failing assertion (JUnit records an xfail as skipped only, and a failing Node `todo` as skipped first). So the module raises the `tests_not_run` evidence gap, a black-box one no longer counts its threat as tested, and the gate cannot return `READY_TO_SHIP` on it. Such a white-box module is no longer a mutation-testing candidate, which takes PASSED tests only. A module whose only cases are skipped was SKIPPED already. Its note changes from "{N} of {M} case(s) were skipped inside this module; only the executed cases verify the boundary" to "{N} of {M} case(s) were skipped inside this module (xfail, todo or skip), so the whole module counts as not run" (GHSA-633v-7mmg-xf2h).
+
 ## [0.19.1] - 2026-12-18
 
 ### Security

@@ -235,10 +235,10 @@ def parse_junit(junit_xml: Optional[str], language: str = "python", module: Opti
 
 def attribute(test: GeneratedTest, test_id: str, cases: List[JunitCase]) -> TestExecutionResult:
     """一個產生的測試模組的 JUnit 案例 -> 它的結果：目標的缺陷是 FAILED（只有黑箱測試的斷言失敗才是資安突破），
-    怪測試或目標載入不了是 ERROR，全部略過是 SKIPPED，其餘是 PASSED（部分略過時附上說明）。
+    怪測試或目標載入不了是 ERROR，有任何案例被略過是 SKIPPED，其餘是 PASSED。
     One generated test module's JUnit cases -> its result: a defect in the target is FAILED (only a black-box
-    assertion failure is a Breach), a test-side problem or a target that cannot load is ERROR, all skipped is
-    SKIPPED, otherwise PASSED (with a note when some cases were skipped)."""
+    assertion failure is a Breach), a test-side problem or a target that cannot load is ERROR, any skipped case
+    makes it SKIPPED, otherwise PASSED."""
     duration = round(sum(c["time"] for c in cases), 3)
     # 呈現這個測試自己擷取到的輸出，而不是整個批次的
     # Report this test's own captured output rather than the whole batch's
@@ -326,19 +326,23 @@ def attribute(test: GeneratedTest, test_id: str, cases: List[JunitCase]) -> Test
             failure_reason=_first_line(cases[0]["message"]) or REASON_SKIPPED,
             duration=duration, stdout=stdout, stderr=stderr
         )
-    passed = _result(test, test_id, TestStatus.PASSED, duration=duration, stdout=stdout, stderr=stderr)
     skipped_count = sum(1 for c in cases if c["outcome"] == "skipped")
     if skipped_count:
-        # 部分被跳過的模組，其證據比完全通過弱；要明確說出來，
-        # 而不是把未驗證的邊界算成已防禦。
-        # A partially skipped module is weaker evidence than a clean pass; say so explicitly
-        # instead of counting unverified boundaries as defended.
-        passed.failure_reason = bi(
-            f"此模組內 {len(cases)} 個案例中有 {skipped_count} 個被略過；只有實際執行的案例能驗證邊界",
-            f"{skipped_count} of {len(cases)} case(s) were skipped inside this module; "
-            "only the executed cases verify the boundary"
+        # 有任何案例被跳過（xfail、todo、skip、skipif、執行期的 pytest.skip()）的模組整個算未執行：被跳過的案例可能藏著
+        # 失敗的斷言，JUnit 也不一定記下它（xfail 只有 <skipped>），通過的案例不能把邊界算成已防禦（GHSA-633v-7mmg-xf2h）
+        # A module with any skipped case (xfail, todo, skip, skipif, pytest.skip() at run time) is not run as a whole: the
+        # skipped case can hide a failing assertion JUnit may not record (an xfail is only <skipped>), so the passing
+        # cases must not count the boundary as defended (GHSA-633v-7mmg-xf2h)
+        return _result(
+            test, test_id, TestStatus.SKIPPED,
+            failure_reason=bi(
+                f"此模組內 {len(cases)} 個案例中有 {skipped_count} 個被略過（xfail、todo 或 skip），整個模組算作未執行",
+                f"{skipped_count} of {len(cases)} case(s) were skipped inside this module (xfail, todo or skip), "
+                "so the whole module counts as not run"
+            ),
+            duration=duration, stdout=stdout, stderr=stderr
         )
-    return passed
+    return _result(test, test_id, TestStatus.PASSED, duration=duration, stdout=stdout, stderr=stderr)
 
 
 def not_run(test: GeneratedTest, test_id: str, reason: str, *, stdout: str = "", stderr: str = "") -> TestExecutionResult:
