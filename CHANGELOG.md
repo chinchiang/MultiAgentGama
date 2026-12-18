@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-18
+
 ### 資安
 
 - `runner_shadowed` 證據缺口也涵蓋與標準函式庫同名（執行 harness 的 Python 的 `sys.stdlib_module_names`）的目標頂層模組（以及 `global.python_paths` 的目錄；本機沙盒還有目標的父目錄）：目標在 `sys.path` 上排在標準函式庫前面，所以這樣的模組即使沒有任何產生的測試匯入它，也可能在測試行程裡取代標準函式庫的模組。它的英文訊息從「The target has modules named like the test runner's ({shown}); they replace pytest or its plugins, so the Python test results cannot be trusted」改為「The target has modules named like the test runner's or the standard library's ({shown}); they can replace pytest, its plugins or the standard-library modules they import, so the Python test results cannot be trusted」（GHSA-86c5-866c-99h6）。
@@ -891,7 +893,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
