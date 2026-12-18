@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-18
+
 ### 資安
 
 - 產生的測試模組裡，有通過的案例、也有任何一個被跳過的案例（`xfail`、Node 的 `todo`、`skip` 或 `skipif`、執行期的 `pytest.skip()`）時，整個模組改判 SKIPPED，也就是未執行，不再是 PASSED 加一句說明：被跳過的案例可能藏著失敗的斷言（JUnit 把 xfail 只記成 skipped，失敗的 Node `todo` 也先記成 skipped）。所以這個模組會觸發 `tests_not_run` 證據缺口，黑箱測試的威脅不再算成已測試，閘門也不會因它給 `READY_TO_SHIP`。這樣的白箱模組也不再是突變測試的候選（突變測試只收 PASSED 的測試）。只有被跳過的案例的模組本來就是 SKIPPED。它的英文說明從「{N} of {M} case(s) were skipped inside this module; only the executed cases verify the boundary」改為「{N} of {M} case(s) were skipped inside this module (xfail, todo or skip), so the whole module counts as not run」（GHSA-633v-7mmg-xf2h）。
@@ -897,7 +899,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...HEAD
+[0.19.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
