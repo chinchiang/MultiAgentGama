@@ -518,7 +518,7 @@ class _FakeSandbox:
         return SandboxRun(self.batch_exit, "", "Execution timed out after 60 seconds.", 60.0, None, None)
 
 
-def test_partially_skipped_module_is_flagged(tmp_path):
+def test_partially_skipped_module_is_not_run(tmp_path):
     junit = (
         "<testsuite>"
         "<testcase classname='test_vh_000' name='test_a' time='0.1'/>"

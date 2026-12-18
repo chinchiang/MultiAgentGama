@@ -235,10 +235,10 @@ def parse_junit(junit_xml: Optional[str], language: str = "python", module: Opti
 
 def attribute(test: GeneratedTest, test_id: str, cases: List[JunitCase]) -> TestExecutionResult:
     """一個產生的測試模組的 JUnit 案例 -> 它的結果：目標的缺陷是 FAILED（只有黑箱測試的斷言失敗才是資安突破），
-    怪測試或目標載入不了是 ERROR，有任何案例被略過是 SKIPPED，其餘是 PASSED。
+    怪測試或目標載入不了是 ERROR，其餘有任何案例被略過是 SKIPPED，都沒有才是 PASSED。
     One generated test module's JUnit cases -> its result: a defect in the target is FAILED (only a black-box
-    assertion failure is a Breach), a test-side problem or a target that cannot load is ERROR, any skipped case
-    makes it SKIPPED, otherwise PASSED."""
+    assertion failure is a Breach), a test-side problem or a target that cannot load is ERROR, otherwise any
+    skipped case makes it SKIPPED, and only without one is it PASSED."""
     duration = round(sum(c["time"] for c in cases), 3)
     # 呈現這個測試自己擷取到的輸出，而不是整個批次的
     # Report this test's own captured output rather than the whole batch's
