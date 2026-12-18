@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-18
+
 ### Security
 
 - A generated test module with any skipped case next to passing ones (an `xfail`, a Node `todo`, a `skip` or `skipif`, a `pytest.skip()` at run time) is now SKIPPED, that is Not run, instead of PASSED with a note: the skipped case can hide a failing assertion (JUnit records an xfail as skipped only, and a failing Node `todo` as skipped first). So the module raises the `tests_not_run` evidence gap, a black-box one no longer counts its threat as tested, and the gate cannot return `READY_TO_SHIP` on it. Such a white-box module is no longer a mutation-testing candidate, which takes PASSED tests only. A module whose only cases are skipped was SKIPPED already. Its note changes from "{N} of {M} case(s) were skipped inside this module; only the executed cases verify the boundary" to "{N} of {M} case(s) were skipped inside this module (xfail, todo or skip), so the whole module counts as not run" (GHSA-633v-7mmg-xf2h).
@@ -897,7 +899,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...HEAD
+[0.19.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
