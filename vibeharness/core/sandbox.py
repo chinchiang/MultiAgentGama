@@ -110,8 +110,13 @@ class Sandbox(Protocol):
 # Keys in custom_env that are never forwarded, however they are spelled (uppercase or not):
 # credentials (the allowlist already keeps host secrets out, but callers could pass their own)
 # and injection vectors a generated test could abuse to escape into a shell on import.
+# 憑證名稱（不分大小寫）；harden_harness_process 在非 Linux 上也用它找出 harness 環境裡的憑證
+# Credential names (any case); harden_harness_process also uses it off Linux to find the credentials in the
+# harness's environment
+_CREDENTIAL_NAME = r"API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL"
+_CREDENTIAL_NAME_RE = re.compile(_CREDENTIAL_NAME, re.IGNORECASE)
 _CUSTOM_ENV_DENY_RE = re.compile(
-    r"(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|^BASH_ENV$|^ENV$|^LD_PRELOAD$|^LD_LIBRARY_PATH$|^LD_AUDIT$|"
+    r"(" + _CREDENTIAL_NAME + r"|^BASH_ENV$|^ENV$|^LD_PRELOAD$|^LD_LIBRARY_PATH$|^LD_AUDIT$|"
     r"^DYLD_|^PYTHONPATH$|^PYTHONINSPECT$|^PYTHONSTARTUP$|^PYTHONUSERBASE$|^PYTHONHOME$|"
     r"^PYTEST_ADDOPTS$|^PYTEST_PLUGINS$|^NODE_OPTIONS$|^NODE_REPL_EXTERNAL_MODULE$|^NODE_PATH$|^NODE_EXTRA_CA_CERTS$|"
     r"^HTTP_PROXY$|^HTTPS_PROXY$|^ALL_PROXY$|^NO_PROXY$|"
@@ -233,6 +238,27 @@ _harness_hardened = False
 # Set to 1 to keep the harness dumpable so debuggers such as py-spy / gdb / psutil can attach (at the cost of a
 # same-uid generated test being able to read /proc/<harness>/environ); for debugging only
 KEEP_DUMPABLE_ENV = "VIBEHARNESS_KEEP_DUMPABLE"
+# 警告裡顯示的平台名稱；其他平台照 sys.platform 原樣顯示
+# Platform names shown in the warning; other platforms are shown as sys.platform
+_PLATFORM_NAMES = {"darwin": "macOS", "win32": "Windows"}
+
+
+def _warn_readable_start_up_env() -> None:
+    """非 Linux 上沒有 prctl 這層防護：同一使用者的產生測試讀得到 harness 啟動時的環境（macOS 的 KERN_PROCARGS2、
+    Windows 的行程環境區塊；GHSA-392p-j6f3-vmcj）。環境裡有憑證名稱的變數時記一則 WARNING，只列名稱、絕不列值。
+    Off Linux there is no prctl protection: a same-uid generated test can read the harness's start-up environment
+    (KERN_PROCARGS2 on macOS, the process environment block on Windows; GHSA-392p-j6f3-vmcj). Logs one WARNING when
+    the environment holds variables with credential names, naming them only, never their values."""
+    names = sorted(key for key in os.environ if _CREDENTIAL_NAME_RE.search(key))
+    if not names:
+        return
+    shown = _PLATFORM_NAMES.get(sys.platform, sys.platform)
+    listed = ", ".join(names)
+    logger.warning(bi(
+        f"在 {shown} 上，本機沙盒（local_subprocess）執行的產生測試讀得到 harness 啟動時的環境變數，其中有 {listed}；"
+        "不受信任的目標請改用 sandbox_provider: docker",
+        f"On {shown}, generated tests run by the local sandbox (local_subprocess) can read the harness's start-up "
+        f"environment, which holds {listed}; use sandbox_provider: docker for untrusted targets"))
 
 
 def harden_harness_process() -> None:
@@ -253,14 +279,17 @@ def harden_harness_process() -> None:
     readable environ; use the docker sandbox for untrusted targets.
     只由本機沙盒的執行路徑呼叫（docker 沙盒的子行程在容器裡，讀不到 harness 的 /proc）；
     設定 VIBEHARNESS_KEEP_DUMPABLE=1 可跳過（除錯用）。失敗時記一次 WARNING。
+    非 Linux 上沒有這層防護，改由 _warn_readable_start_up_env 在環境裡有憑證時記一則 WARNING。
     Only called from the local sandbox's run path (a docker sandbox's children live in a container and cannot
     reach the harness's /proc); VIBEHARNESS_KEEP_DUMPABLE=1 skips it (for debugging). A failure is logged once at
-    WARNING."""
+    WARNING. Off Linux there is no such protection; _warn_readable_start_up_env logs one WARNING instead when the
+    environment holds credentials."""
     global _harness_hardened
     if _harness_hardened:
         return
     _harness_hardened = True
     if not sys.platform.startswith("linux"):
+        _warn_readable_start_up_env()
         return
     if os.environ.get(KEEP_DUMPABLE_ENV) == "1":
         logger.info(bi(f"{KEEP_DUMPABLE_ENV}=1：harness 行程保持可 dump（產生的測試可讀到它的 /proc environ）",

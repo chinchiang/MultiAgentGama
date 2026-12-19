@@ -236,6 +236,71 @@ def test_only_the_local_provider_hardens_the_harness(monkeypatch, tmp_path):
     assert calls == [1]
 
 
+def _only_env(monkeypatch, **env):
+    """把 os.environ 換成只有 PATH 與給定的變數，讓結果不受執行測試的機器（例如 CI 的 GITHUB_TOKEN）影響。
+    Leaves os.environ with PATH and the given variables only, so the result does not depend on the machine running
+    the test (CI's GITHUB_TOKEN, say)."""
+    path = os.environ.get("PATH", "")
+    for key in list(os.environ):
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("PATH", path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+
+@pytest.mark.parametrize("platform, shown", [("darwin", "macOS"), ("win32", "Windows")])
+def test_a_non_linux_harness_warns_once_that_tests_can_read_its_keys(monkeypatch, caplog, platform, shown):
+    # 非 Linux 沒有 prctl 這層防護，產生的測試讀得到 harness 啟動時的環境（GHSA-392p-j6f3-vmcj）：記一則警告，只列名稱
+    # Off Linux there is no prctl protection and generated tests can read the harness's start-up environment
+    # (GHSA-392p-j6f3-vmcj): one warning, naming the variables only
+    monkeypatch.setattr(sandbox_mod, "_harness_hardened", False)
+    monkeypatch.setattr(sandbox_mod.sys, "platform", platform)
+    _only_env(monkeypatch, VH_PROBE_API_KEY="dummy-value", VH_PROBE_HARMLESS="1")
+    with caplog.at_level(logging.WARNING, logger="VibeHarness.Sandbox"):
+        sandbox_mod.harden_harness_process()
+        sandbox_mod.harden_harness_process()
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelno == logging.WARNING and r.name == "VibeHarness.Sandbox"]
+    assert len(warnings) == 1, warnings
+    assert (f"在 {shown} 上，本機沙盒（local_subprocess）執行的產生測試讀得到 harness 啟動時的環境變數，"
+            "其中有 VH_PROBE_API_KEY；不受信任的目標請改用 sandbox_provider: docker") in warnings[0]
+    assert (f"On {shown}, generated tests run by the local sandbox (local_subprocess) can read the harness's "
+            "start-up environment, which holds VH_PROBE_API_KEY; use sandbox_provider: docker for untrusted "
+            "targets") in warnings[0]
+    assert "dummy-value" not in warnings[0]
+    assert "VH_PROBE_HARMLESS" not in warnings[0]
+
+
+def test_a_non_linux_harness_without_credentials_does_not_warn(monkeypatch, caplog):
+    monkeypatch.setattr(sandbox_mod, "_harness_hardened", False)
+    monkeypatch.setattr(sandbox_mod.sys, "platform", "darwin")
+    _only_env(monkeypatch, VH_PROBE_HARMLESS="1")
+    with caplog.at_level(logging.WARNING, logger="VibeHarness.Sandbox"):
+        sandbox_mod.harden_harness_process()
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_a_linux_harness_with_credentials_is_made_non_dumpable_without_a_warning(monkeypatch, caplog):
+    # Linux 照舊走 prctl（換成假的 libc，免得 pytest 行程本身變成不可 dump），不記非 Linux 那則警告
+    # Linux still takes the prctl path (a fake libc, so the pytest process itself does not become non-dumpable)
+    # and logs no off-Linux warning
+    import ctypes
+    calls = []
+
+    class FakeLibc:
+        def prctl(self, option, *args):
+            calls.append(option.value)
+            return 0
+    monkeypatch.setattr(sandbox_mod, "_harness_hardened", False)
+    monkeypatch.setattr(sandbox_mod.sys, "platform", "linux")
+    _only_env(monkeypatch, VH_PROBE_API_KEY="dummy-value")
+    monkeypatch.setattr(ctypes, "CDLL", lambda *a, **k: FakeLibc())
+    with caplog.at_level(logging.WARNING, logger="VibeHarness.Sandbox"):
+        sandbox_mod.harden_harness_process()
+    assert calls == [4]  # PR_SET_DUMPABLE：證明走到了 Linux 分支 ／ proves the Linux branch ran
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
 # --- 5. JS 批次預算依模組數分批；重跑不超出預算 -------------------------------------------------
 # --- 5. The JS batch budget is grouped by module count; reruns never exceed the budget ---------------
 
