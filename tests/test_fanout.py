@@ -147,6 +147,28 @@ def test_a_crashed_calls_error_is_redacted_in_the_log_and_the_call_log(caplog):
     assert reasons and all(key not in r for r in reasons) and any("<REDACTED:anthropic-key>" in r for r in reasons)
 
 
+def test_a_key_split_by_an_invisible_character_is_redacted_whole_in_a_crashed_calls_error(caplog):
+    """不可見字元先剔除再遮蔽：插在金鑰中間的零寬字元不能讓後半段在日誌或 call_log 裡原文出現。
+    Invisible characters are removed before redaction: a zero-width character inside a key cannot leave its second
+    half in plain text in the log or the call_log."""
+    head = "sk-ant-" + "a1B2c3D4e5F6g7H8i9J0"
+    tail = "Zq7Xw2" + "Lm9Pv4Rt8Ks1Hd6Jf3Ab5Cd7Ef9Gh1Ij3Kl5"
+    fired = []
+
+    def boom():
+        fired.append(True)
+        raise RuntimeError(f"provider rejected key {head}\u200b{tail}")
+
+    gateway = _gateway()
+    with caplog.at_level(logging.ERROR):
+        fan_out(gateway, [_call(boom)], fallback=None, logger=LOGGER)
+    assert fired, "the fault was never injected"
+    assert tail[:12] not in caplog.text and "<REDACTED:anthropic-key>" in caplog.text
+    reasons = [r.reason or "" for r in gateway.call_log]
+    assert reasons and all(tail[:12] not in r for r in reasons)
+    assert any("<REDACTED:anthropic-key>" in r for r in reasons)
+
+
 def test_a_crashed_calls_error_reaches_the_log_and_call_log_without_control_characters(caplog):
     """不靠 CLI 的 SafeLogFormatter：函式庫呼叫端自己的 logger 與會寫進報告的 call_log 也不能帶跳脫序列（#182 審查）。
     Without the CLI's SafeLogFormatter: a library caller's own logger and the call_log that reaches the report carry

@@ -531,6 +531,48 @@ def test_r3_p3_json_parse_error_log_is_sanitized(caplog, scripted):
     assert any("not json" in rec.message and "\x1b" not in rec.message for rec in caplog.records)
 
 
+def test_json_parse_error_log_redacts_before_it_cuts_the_raw_answer(caplog, scripted):
+    """記錄無法解析的回答時先遮蔽再截成 200 個字元：跨在界線上的憑證截斷後少了結尾引號，樣式比對不到，前段會原文留下。
+    The unparseable answer is redacted before it is cut to 200 characters: a credential across the limit loses its
+    closing quote when cut, no pattern matches it, and its first part would be left in plain text."""
+    import logging
+    from vibeharness.core.llm_gateway import DEFAULT_CONFIG_PATH, LLMGateway
+    from vibeharness.core.model_output import ANY, OutputSchema
+
+    opening = 'password = "'
+    value = "S3cr3t" + "P@ssw0rd"
+    answer = "x" * (200 - len(opening) - 6) + opening + value + '" and more text'
+    # 前提：截在值的第 6 個字元之後 ／ premise: the cut falls after the value's sixth character
+    assert answer[:200].endswith(opening + value[:6])
+    gw = LLMGateway(DEFAULT_CONFIG_PATH, execution_mode="live",
+                    transport=scripted({"whitebox_reviewer_gemini": answer}))
+    with caplog.at_level(logging.ERROR, logger="VibeHarness.LLMGateway"):
+        gw.generate("whitebox_reviewer_gemini", "s", "u", schema=OutputSchema(required={"findings": ANY}))
+    logged = [rec.message for rec in caplog.records if "xxxxxxxx" in rec.message]
+    assert logged, "the raw answer was never logged"
+    assert all(value[:6] not in message for message in logged), logged
+
+
+# 金鑰的前後兩段，中間插一個不可見字元；以串接組成，原始碼中不出現完整權杖
+# The two halves of a key with an invisible character between them; built by concatenation so the source never
+# holds a whole token
+_KEY_HEAD = "sk-" + "ant-api03-" + "Hd6Jf3Zq7Xw2Lm9Pv4Rt"
+_KEY_TAIL = "Ks1" + "Qy8Nc5Wb0Ue7Ga4Ti9Ro2Lp6Mx3Sv1Fz8Dk5Jh0Bn7Cw4Yt9Ea2Pu6Ig3Ol8Vr5Hq1Zs7Xm4Kd0Nf6Wj3Tb9"
+
+
+@pytest.mark.parametrize("invisible", ["\u200b", "\u2060", "\ufeff", "\u202e"])
+def test_safe_reason_redacts_a_key_split_by_an_invisible_character(invisible):
+    """供應商錯誤文字裡被不可見字元切開的金鑰，整把都要遮蔽：先剔除不可見字元再遮蔽，否則剔除後後半段原文留下。
+    A key split by an invisible character in provider error text is redacted whole: invisible characters go before
+    redaction, or the second half is left in plain text once they are stripped."""
+    from vibeharness.core.llm_gateway import LLMGateway
+
+    reason = LLMGateway.safe_reason(f"AuthenticationError: invalid x-api-key {_KEY_HEAD}{invisible}{_KEY_TAIL}")
+    assert _KEY_TAIL[:12] not in reason and _KEY_HEAD[-12:] not in reason
+    assert "<REDACTED:anthropic-key>" in reason
+    assert invisible not in reason
+
+
 def test_r3_p3_mutation_rewrites_realpath_work_dir(tmp_path):
     """`run_mutation_testing` 必須同時改寫 `abspath(work_dir)` 與 `realpath(work_dir)`，避免符號連結目錄漏改寫（#343）。
     `run_mutation_testing` must rewrite both `abspath(work_dir)` and `realpath(work_dir)` for symlinked work dirs (#343)."""

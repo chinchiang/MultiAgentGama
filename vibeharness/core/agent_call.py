@@ -27,8 +27,7 @@ from vibeharness.core.llm_gateway import LLMGateway, LLMGatewayError
 from vibeharness.core.models import CallKind  # 也從這裡匯出 ／ re-exported here too
 from vibeharness.core.model_output import OutputSchema
 from vibeharness.core.sanitize import (
-    UNTRUSTED_CODE_POLICY, UNTRUSTED_MODEL_POLICY, clean_model_text, redact_secrets, untrusted_block,
-    untrusted_model_block,
+    UNTRUSTED_CODE_POLICY, UNTRUSTED_MODEL_POLICY, untrusted_block, untrusted_model_block,
 )
 
 _T = TypeVar("_T")
@@ -463,16 +462,17 @@ def fan_out(gateway: LLMGateway, calls: Sequence[Call[_T]], *, fallback: _T, log
 
 def _book(gateway: LLMGateway, call: "Call[Any]", error: Exception, logger: logging.Logger) -> None:
     zh, en = call.label
-    # 例外訊息可能帶著請求內容、設定值或模型回答：先遮蔽機密、去除跳脫序列與控制字元，再寫進日誌與 call_log
-    # （後者會進報告）；不依賴 CLI 的 SafeLogFormatter，函式庫呼叫端自己的 logger 也拿到乾淨的文字
-    # An exception message may carry request content, settings or a model answer: secrets are redacted and escape
-    # sequences and control characters removed before it reaches the log and the call_log (the latter ends up in the
-    # report), without relying on the CLI's SafeLogFormatter, so a library caller's own logger gets clean text too
+    # 例外訊息可能帶著請求內容、設定值或模型回答：經 `safe_reason` 去除跳脫序列、控制與不可見字元並遮蔽機密，
+    # 再寫進日誌與 call_log（後者會進報告）；不依賴 CLI 的 SafeLogFormatter，函式庫呼叫端自己的 logger 也拿到乾淨的文字
+    # An exception message may carry request content, settings or a model answer: `safe_reason` removes escape
+    # sequences, control and invisible characters and redacts secrets before it reaches the log and the call_log (the
+    # latter ends up in the report), without relying on the CLI's SafeLogFormatter, so a library caller's own logger
+    # gets clean text too
     # 處理回答時的失敗記下原本的例外，並標明回答已經到手（#413）
     # A failure while handling the answer books the original exception and says the answer had arrived (#413)
     after_answer = isinstance(error, AnswerHandlingError)
     cause = error.cause if isinstance(error, AnswerHandlingError) else error
-    detail = clean_model_text(redact_secrets(f"{type(cause).__name__}: {cause}"))
+    detail = LLMGateway.safe_reason(f"{type(cause).__name__}: {cause}")
     logger.error(bi(f"{zh}失敗：{detail}", f"{en} failed: {detail}"))
     # 記入 call_log，讓品質閘門把缺少的結果視為證據缺口
     # Booked in call_log so the quality gate sees the missing result as an evidence gap

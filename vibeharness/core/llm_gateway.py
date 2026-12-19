@@ -323,10 +323,12 @@ class LLMGateway:
     @staticmethod
     def safe_reason(text: str) -> str:
         """可供記錄或列入報告的供應商錯誤文字：憑證已遮蔽（HTTP 用戶端
-        可能回聲出帶有 API 金鑰的請求 URL 或標頭），控制字元已移除。
+        可能回聲出帶有 API 金鑰的請求 URL 或標頭），控制字元已移除。不可見字元先剔除再遮蔽：
+        插在金鑰中間的不可見字元會讓樣式只比對到前半段。
         Provider error text as it may be logged or reported: credentials redacted (an HTTP client
-        can echo a request URL or header carrying the API key), control characters removed."""
-        return clean_model_text(redact_secrets(str(text)))
+        can echo a request URL or header carrying the API key), control characters removed. Invisible characters
+        are removed before redaction: one inside a key would let a pattern match only its first half."""
+        return redact_secrets(clean_model_text(str(text)))
 
     def _reserve_live_call(self) -> bool:
         """從預算中認領一次線上呼叫（執行緒安全）；預算用盡時為 False。
@@ -503,7 +505,7 @@ class LLMGateway:
                 # must fail loudly instead of being masked as a fallback to simulation.
                 result = parse_json_object(raw_text) if json_output else ({} if raw_text.strip() else None)
                 if json_output and result is None:
-                    shown = self.safe_reason(raw_text.strip()[:200])
+                    shown = self.safe_reason(raw_text.strip())[:200]
                     logger.error(bi(f"JSON 解析錯誤：無法擷取有效的 JSON。原始內容：{shown}",
                                     f"JSON parsing error: could not extract valid JSON. Raw content: {shown}"))
                 problem = check_output(result, schema) if json_output else None

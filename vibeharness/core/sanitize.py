@@ -208,19 +208,46 @@ _REDACTION_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
 # model one value, while a miss sends a credential to an external provider. Reporting keeps the low-false-positive
 # shapes above. Every pattern starts at a fixed keyword or prefix with bounded repeats, so it stays linear on
 # adversarial input
+# 名稱像憑證的變數或鍵，接著是指定（`=` 或 `:`，可帶型別註記），停在值的開頭引號之前
+# A credential-like variable or key followed by an assignment (`=` or `:`, with an optional type annotation),
+# stopping before the value's opening quote
+_CREDENTIAL_ASSIGNED = (
+    r"(?i)(?:password|passwd|passphrase|pwd|secret|token|api_?key|access_?key|private_?key|credential|auth)"
+    r"[\w.\-]{0,40}[\"']?\s{0,5}(?::\s{0,5}[A-Za-z_][\w\[\]., ]{0,40}?\s{0,5})?[:=]\s{0,5}")
 _REDACT_ONLY_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
-    # 名稱像憑證的變數或鍵，被指定為字串字面值（`DB_PASSWORD = "..."`、`"api_key": "..."`）：只遮蔽值
-    # A credential-like variable or key assigned a string literal (`DB_PASSWORD = "..."`, `"api_key": "..."`): only
-    # the value is redacted
+    # 名稱像憑證的變數或鍵，被指定為字串字面值（`DB_PASSWORD = "..."`、`"api_key": "..."`、`b"..."`、`r"..."`）：只遮蔽值
+    # A credential-like variable or key assigned a string literal (`DB_PASSWORD = "..."`, `"api_key": "..."`,
+    # `b"..."`, `r"..."`): only the value is redacted
     ("credential-assignment", re.compile(
-        r"(?i)(?:password|passwd|passphrase|pwd|secret|token|api_?key|access_?key|private_?key|credential|auth)"
-        r"[\w.\-]{0,40}[\"']?\s{0,5}(?::\s{0,5}[A-Za-z_][\w\[\]., ]{0,40}?\s{0,5})?[:=]\s{0,5}[\"']"
-        r"(?P<v>[^\"'\s]{8,500})[\"']")),
+        _CREDENTIAL_ASSIGNED + r"[bru]{0,2}[\"'](?P<v>[^\"'\s]{8,500})[\"']")),
+    # f-string 與 JS／TS 模板字面值也一樣；但以插值開頭（`f"{x}"`、`` `${x}` ``）的是參照，不是寫死的值
+    # f-strings and JS/TS template literals too; one that starts with an interpolation (`f"{x}"`, `` `${x}` ``) is a
+    # reference, not a hard-coded value
+    ("credential-assignment", re.compile(
+        _CREDENTIAL_ASSIGNED + r"(?:f[br]?|[br]f)[\"'](?!\{)(?P<v>[^\"'\s]{8,500})[\"']")),
+    ("credential-assignment", re.compile(_CREDENTIAL_ASSIGNED + r"`(?!\$\{)(?P<v>[^`\s]{8,500})`")),
     ("authorization-header", re.compile(r"(?i)(?<![A-Za-z0-9])(?:Bearer|Basic)\s{1,5}(?P<v>[A-Za-z0-9._~+/\-]{16,2000}=*)")),
     ("api-key", re.compile(r"(?<![A-Za-z0-9_\-])sk-[A-Za-z0-9_\-]{16,31}(?![A-Za-z0-9_\-])")),
     # URL 密碼含有未編碼的 "/"（`postgres://admin:ab/cd@host`）：上面逐段掃描的規則在 "/" 停下
     # A URL password holding an unencoded "/" (`postgres://admin:ab/cd@host`): the per-segment scan above stops at "/"
     ("url-credentials", re.compile(r"://[^\s/:@\"'`?#<>]{1,200}:(?P<v>[^\s@\"'`?#<>]{1,200})@")),
+    # URL 查詢字串裡名稱像憑證的參數（`?api_key=...`、`&access_token=...`）；以插值開頭（`{x}`、`${x}`）的是參照
+    # A credential-named query parameter in a URL (`?api_key=...`, `&access_token=...`); one that starts with an
+    # interpolation (`{x}`, `${x}`) is a reference
+    ("query-credential", re.compile(
+        r"(?i)[?&][\w.\-]{0,40}?(?:password|passwd|passphrase|pwd|secret|token|api_?key|access_?key|private_?key"
+        r"|credential|auth)[\w.\-]{0,40}=(?!\$?\{)(?P<v>[^&#\s\"'`<>]{8,500})")),
+]
+# `key=value;` 連線字串（ADO.NET、ODBC、JDBC 的分號參數）裡的 Password／Pwd 值：鍵的前面是 ";"，或鍵在字串開頭、
+# 值的後面接 ";"。沒有 ";" 的裸指定（`DB_PASSWORD=value`）不在此列
+# The Password / Pwd value of a `key=value;` connection string (ADO.NET, ODBC, JDBC's semicolon parameters): the key
+# follows a ";", or it opens a string and its value is followed by ";". A bare assignment with no ";"
+# (`DB_PASSWORD=value`) is not covered
+_CONNECTION_STRING_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
+    ("connection-string-password", re.compile(
+        r"(?i);\s{0,5}(?:password|pwd)\s{0,5}=\s{0,5}(?P<v>[^;\"'`\s]{1,500})")),
+    ("connection-string-password", re.compile(
+        r"(?i)(?<=[\"'`])(?:password|pwd)\s{0,5}=\s{0,5}(?P<v>[^;\"'`\s]{1,500})(?=;)")),
 ]
 
 # URL 中的 [user]:password@（資料庫 DSN、訊息佇列 URL，含 redis://:pass@ 這種空使用者名稱）不用單一樣式比對，
@@ -445,9 +472,20 @@ def redact_secrets(text: str) -> str:
         spans = [(m.start(group), m.end(group)) for m in pattern.finditer(text)]
         if spans:
             text = _replace_spans(text, spans, f"<REDACTED:{kind}>")
+    # 連線字串要在 URL 掃描之前：含 "@" 的密碼會讓 URL 掃描把 `Password=` 鍵一起當成 userinfo 吃掉、留下後半段
+    # Connection strings go before the URL scan: a password holding "@" makes the URL scan take the `Password=`
+    # key as userinfo and leave the rest of the password behind
+    text = _redact_only(text, _CONNECTION_STRING_PATTERNS)
     spans = [(cred.start, cred.end) for cred in _url_credentials(text)]
     text = _replace_spans(text, spans, "<REDACTED:url-credentials>") if spans else text
-    for kind, pattern in _REDACT_ONLY_PATTERNS:
+    return _redact_only(text, _REDACT_ONLY_PATTERNS)
+
+
+def _redact_only(text: str, patterns: List[Tuple[str, "re.Pattern[str]"]]) -> str:
+    """以只遮蔽的樣式換掉值（有 `v` 群組時只換值），已經遮蔽過的不再遮一次。
+    Replaces the values the redact-only patterns match (only the `v` group when there is one), skipping values
+    already redacted."""
+    for kind, pattern in patterns:
         spans = [(m.start("v"), m.end("v")) if "v" in pattern.groupindex else (m.start(), m.end())
                  for m in pattern.finditer(text)]
         # 已經遮蔽過的值（<REDACTED:…>）不再遮一次 ／ a value already redacted (<REDACTED:...>) is not redacted again
