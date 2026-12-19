@@ -30,7 +30,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.path.join(REPO_ROOT, "vibeharness", "config", "agents_config.yaml")
 _VALID_TEST = "def test_ok():\n    assert 1 == 1\n"
 _INVALID_TEST = "def test_broken(:\n"
-_LISTING_RE = re.compile(r'<untrusted_target_code nonce="[0-9a-f]{12}">\n(.*?)\n</untrusted_target_code nonce="[0-9a-f]{12}">', re.S)
+_LISTING_RE = re.compile(r'<untrusted_target_code nonce="[0-9a-f]{32}">\n(.*?)\n</untrusted_target_code nonce="[0-9a-f]{32}">', re.S)
 
 
 def _symbols(tmp_path, count):

@@ -19,7 +19,7 @@ def _model_channel_with_policy(system, user):
     """使用者提示詞把內容放進帶 nonce 的模型輸出通道，系統提示詞的 policy 寫明同一個 nonce。
     The user prompt puts the content in a model-output channel with a nonce, and the system prompt's policy names the
     same nonce."""
-    found = re.search(r'<untrusted_model_output nonce="([0-9a-f]{12})">', user)
+    found = re.search(r'<untrusted_model_output nonce="([0-9a-f]{32})">', user)
     return bool(found) and f'Everything between <untrusted_model_output nonce="{found[1]}">' in system
 
 
@@ -275,7 +275,7 @@ def test_threat_modeler_and_generators_keep_target_routes_and_names_inside_sanit
         root_dir=str(tmp_path),
     )
     _, user_prompt = transport.prompts()[0]
-    blocks = re.findall(r'<untrusted_target_code nonce="[0-9a-f]{12}">\n(.*?)\n</untrusted_target_code nonce="[0-9a-f]{12}">', user_prompt, re.S)
+    blocks = re.findall(r'<untrusted_target_code nonce="[0-9a-f]{32}">\n(.*?)\n</untrusted_target_code nonce="[0-9a-f]{32}">', user_prompt, re.S)
     assert len(blocks) == 1
     outside = (user_prompt.split('<untrusted_target_code nonce="', 1)[0]
                + user_prompt.rsplit('</untrusted_target_code nonce="', 1)[1])

@@ -34,7 +34,7 @@ def _declaration_block(prompt, path):
     head = prompt.find(f"Declaration document {path} ")
     if head < 0:
         return None
-    start = re.compile(r'<untrusted_target_code nonce="[0-9a-f]{12}">').search(prompt, head).end()
+    start = re.compile(r'<untrusted_target_code nonce="[0-9a-f]{32}">').search(prompt, head).end()
     return prompt[start:prompt.index('</untrusted_target_code nonce="', start)]
 
 
