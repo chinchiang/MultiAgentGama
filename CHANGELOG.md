@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.19.3] - 2026-12-19
+
 ### 資安
 
 - 在 Linux 以外的平台（macOS、Windows 與其他平台），本機沙盒在第一個產生的測試執行前，若 harness 的環境裡有名稱像憑證的變數（名稱含 `API_KEY`、`APIKEY`、`SECRET`、`TOKEN`、`PASSWORD`、`PASSWD` 或 `CREDENTIAL`，不分大小寫），會記一則雙語 WARNING，只列出名稱、絕不列出值：在這些平台上，產生的測試或它匯入的目標程式碼讀得到 harness 啟動時的環境；Linux 上 harness 會讓自己變成不可 dump 來擋住這條路。在 macOS 或 Windows runner 上執行的 GitHub Action 也一樣。判定不變；不受信任的目標請用 `sandbox_provider: docker`（GHSA-392p-j6f3-vmcj）。
@@ -903,7 +905,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...HEAD
+[0.19.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
