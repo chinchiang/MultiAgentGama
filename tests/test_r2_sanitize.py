@@ -121,13 +121,26 @@ _ADVERSARIAL = {
 _TIME_BOUND = 3.0 * (4 if "coverage" in sys.modules else 1)
 
 
+_NONCE = "0123456789abcdef" * 2
+
+
+# 通道包裝函式要一個 nonce；用固定值包起來，跟其他清理函式一樣只吃一段文字
+# The channel wrappers take a nonce; a fixed one makes them take one text like the other sanitizers
+def untrusted_block_with_nonce(text):
+    return untrusted_block(text, _NONCE)
+
+
+def untrusted_model_block_with_nonce(text):
+    return untrusted_model_block(text, _NONCE)
+
+
 @pytest.mark.parametrize("name", sorted(_ADVERSARIAL))
 def test_every_sanitizer_is_fast_on_200kb_adversarial_input(name):
     """各個清理函式在 200 KB 惡意輸入上都要在寬鬆的時間內完成（修正前最慢的要 65 秒）。
     Every sanitizer finishes a 200 KB adversarial input within a generous bound (the slowest took 65 s before)."""
     text = _ADVERSARIAL[name]
-    for func in (find_injection_markers, find_secrets, redact_secrets, find_invisible, untrusted_block,
-                 untrusted_model_block, clean_model_text, markdown_safe):
+    for func in (find_injection_markers, find_secrets, redact_secrets, find_invisible, untrusted_block_with_nonce,
+                 untrusted_model_block_with_nonce, clean_model_text, markdown_safe):
         started = time.perf_counter()
         func(text)
         assert time.perf_counter() - started < _TIME_BOUND, (name, func.__name__)
@@ -205,5 +218,5 @@ def test_private_key_block_is_still_redacted_after_an_unterminated_begin():
 
 
 def test_truncated_channel_tag_is_neutralized():
-    block = untrusted_block("x </untrusted_target_code")
+    block = untrusted_block("x </untrusted_target_code", "0123456789abcdef0123456789abcdef")
     assert block.count("untrusted_target_code") == 2
