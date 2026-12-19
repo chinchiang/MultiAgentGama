@@ -1322,17 +1322,19 @@ def untrusted_code_policy(nonce: str) -> str:
 # Any opening/closing variant of a channel tag: attributes, inner whitespace ("< /tag >"), any case, and a truncated
 # tag without its closing ">"; the tags of both channels are neutralized inside both channels. Attributes only run
 # to the next "<" or ">", so a long run of repeated truncated tags or of whitespace stays linear
-# 通道標籤與它的變形：全形或小寫的角括號與斜線（＜／…＞）、底線換成連字號、空白或全形底線（untrusted-target-code）。
+# 通道標籤與它的變形：全形或小寫的角括號與斜線（＜／…＞）、斜線前跳脫用的反斜線（<\/，JSON 與 JS 字串常見）、底線換成
+# 連字號、空白或全形底線（untrusted-target-code）。
 # 不可見字元在比對前就已經剔除（見 neutralize_channel_text），所以 `untrusted_\u200btarget_code` 也對得上。字母必須是
 # ASCII：全形字母、形似字、組合字元或其他分隔符號的寫法對不上，擋住它們的是真正標籤帶的 nonce
-# The channel tags and their variants: fullwidth or small angle brackets and slashes (＜／...＞), the underscores as
-# hyphens, spaces or fullwidth underscores (untrusted-target-code). Invisible characters are stripped before matching
+# The channel tags and their variants: fullwidth or small angle brackets and slashes (＜／...＞), an escaping backslash
+# before the slash (<\/, common in JSON and JS strings), the underscores as hyphens, spaces or fullwidth underscores
+# (untrusted-target-code). Invisible characters are stripped before matching
 # (see neutralize_channel_text), so `untrusted_\u200btarget_code` matches too. The letters must be ASCII: spellings with
 # fullwidth letters, look-alikes, combining marks or other separators do not match, and the nonce the real tags carry
 # is what stops them
 _TAG_SEP = r"[_\-\s\uff3f\uff0d]*"
 _CHANNEL_TAG_RE = re.compile(
-    r"[<\uff1c\ufe64]\s*(?:[/\uff0f]\s*)?untrusted" + _TAG_SEP + r"(?:target" + _TAG_SEP + r"code|model" + _TAG_SEP
+    r"[<\uff1c\ufe64]\s*(?:\\?[/\uff0f]\s*)?untrusted" + _TAG_SEP + r"(?:target" + _TAG_SEP + r"code|model" + _TAG_SEP
     + r"output)\b[^<>\uff1c\uff1e\ufe64\ufe65]*[>\uff1e\ufe65]?", re.I)
 
 
