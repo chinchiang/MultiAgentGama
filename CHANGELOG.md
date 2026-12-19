@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.19.5] - 2026-12-20
+
 ### 資安
 
 - 每一次模型呼叫的不可信通道標籤都帶一個 nonce：`<untrusted_target_code nonce="…">` … `</untrusted_target_code nonce="…">`（`untrusted_model_output` 也一樣），系統提示詞的 policy 寫明這個 nonce，並說只有帶著這個 nonce 的結尾標籤才結束通道，所以目標程式碼或模型輸出裡沒被中和掉的結尾標籤不能再結束通道。nonce 是通道內容 sha256 的前 32 個十六進位字元（128 位元），所以同一個提示詞照樣得到同樣的文字，回應快取與 `prompt_sha256` 都可重現；每個提示詞都會改變一次，所以舊版快取的回答不會再被沿用。VH-AI-009 也會回報目標裡像通道標籤的文字（標籤開頭如 `<`、`&lt;`、`&#60;` 或 `%3c`，接著 `untrusted`、`target`、`code` 或 `untrusted`、`model`、`output`，中間至少隔一個不是 ASCII 字母或數字的字元、後面不再接識別字元（字母、數字、底線，或後面還接著這些字元的點與連字號）；比對前做 NFKC、去掉組合字元、casefold），所以這樣的目標會得到 `review_integrity` 證據缺口。`vibeharness.core.sanitize` 的常數 `UNTRUSTED_CODE_OPEN`、`UNTRUSTED_CODE_CLOSE`、`UNTRUSTED_CODE_POLICY`、`UNTRUSTED_MODEL_OPEN`、`UNTRUSTED_MODEL_CLOSE` 與 `UNTRUSTED_MODEL_POLICY` 改成以 nonce 為參數的函式（`channel_open`、`channel_close`、`untrusted_code_policy`、`untrusted_model_policy`），`untrusted_block` 與 `untrusted_model_block` 必須傳入 `nonce`，`_neutralized` 改名為 `neutralize_channel_text`。已知限制：只回報符合上述條件的文字，其他寫法都不回報（例如 NFKC 不會轉換的形似字，像西里爾字母 `е`），但 nonce 照樣有效；自己的檔案（例如文件或測試）裡就有這種標籤的專案，每次執行都會有這個缺口（GHSA-2mvq-w5j8-w44f）。
@@ -915,7 +917,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...HEAD
+[0.19.5]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...v0.19.2
