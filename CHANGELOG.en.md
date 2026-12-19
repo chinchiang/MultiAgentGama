@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Security
+
+- Redaction before code is shown to a model also covers credential-named assignments whose value is a prefixed string literal (`f"…"`, `r"…"`, `b"…"` and their combinations) or a JS/TS template literal, the Password / Pwd value of a `key=value;` connection string, and credential-named URL query parameters (`?api_key=…`, `&access_token=…`); these are redacted, not reported as VH-AI-007. An f-string, template literal or query parameter that opens with an interpolation keeps its text. `LLMGateway.safe_reason` now removes control and invisible characters before it redacts, a crashed call's error in `fan_out` goes through it, and an answer that is not valid JSON is redacted before it is cut to 200 characters for the log (GHSA-7frf-5m4j-f7v7).
+
 ## [0.19.3] - 2026-12-19
 
 ### Security

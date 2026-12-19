@@ -217,7 +217,9 @@ def test_redact_only_patterns_stay_linear_on_adversarial_input():
 
     from vibeharness.core.sanitize import redact_secrets
 
-    for text in ("password" * 25_000, "://" + "a" * 200_000, "Bearer " * 30_000, "api_key:" * 25_000):
+    for text in ("password" * 25_000, "://" + "a" * 200_000, "Bearer " * 30_000, "api_key:" * 25_000,
+                 ";password=" * 20_000, '"password=' * 20_000, "'pwd=" + "a" * 200_000, "token=f'" * 25_000,
+                 "secret=`" * 25_000, "&api_key=" * 25_000, "?" + "token" * 40_000, "?" + "a." * 100_000):
         start = time.monotonic()
         redact_secrets(text)
         assert time.monotonic() - start < 2.0
@@ -246,3 +248,96 @@ def test_plain_mentions_of_the_tag_words_are_kept():
     from vibeharness.core.sanitize import untrusted_model_block
 
     assert "untrusted_target_code is a word" in untrusted_model_block("untrusted_target_code is a word")
+
+
+# --- 機密遮蔽：憑證指定式的其他字串寫法（GHSA-7frf-5m4j-f7v7） ---------------------------------------
+# --- Secret redaction: other string spellings of a credential assignment (GHSA-7frf-5m4j-f7v7) -----------
+
+_ASSIGNED = "S3cr3t" + "P@ssw0rd"
+
+
+@pytest.mark.parametrize("line, name", [
+    (f'PASSWORD = f"{_ASSIGNED}"', "PASSWORD"),
+    (f'PASSWORD = r"{_ASSIGNED}"', "PASSWORD"),
+    (f"PASSWORD = b'{_ASSIGNED}'", "PASSWORD"),
+    (f'PASSWORD = rb"{_ASSIGNED}"', "PASSWORD"),
+    (f'api_key = Rb"{_ASSIGNED}"', "api_key"),
+    (f'token = u"{_ASSIGNED}"', "token"),
+    (f"const password = `{_ASSIGNED}`;", "password"),
+    (f"const config = {{ apiKey: `{_ASSIGNED}` }};", "apiKey"),
+])
+def test_a_credential_in_a_prefixed_string_or_a_template_literal_is_redacted(line, name):
+    """前綴字串（f/r/b/u 與組合）與 JS／TS 模板字面值裡的憑證，送給模型之前一樣只遮蔽值。
+    A credential in a prefixed string (f/r/b/u and their combinations) or a JS/TS template literal has its value
+    redacted before the code is shown to a model, as for a plain literal."""
+    from vibeharness.core.sanitize import prepare_untrusted_code
+
+    shown = prepare_untrusted_code(line)
+    assert "S3cr3t" not in shown and "ssw0rd" not in shown
+    assert "<REDACTED:credential-assignment>" in shown
+    assert name in shown
+
+
+@pytest.mark.parametrize("line", [
+    "PASSWORD = f\"{os.environ['DB_PASSWORD']}\"",
+    'token = f"{settings.api_token_value}"',
+    "const password = `${process.env.DB_PASSWORD}`;",
+    "const apiKey = `${config.providerApiKey}`;",
+])
+def test_an_interpolated_credential_reference_keeps_its_text(line):
+    """整段是插值的 f-string 或模板字面值只是參照，不是寫死的值，保持原文。
+    An f-string or template literal that is one interpolation is a reference, not a hard-coded value, and keeps
+    its text."""
+    from vibeharness.core.sanitize import prepare_untrusted_code
+
+    assert prepare_untrusted_code(line) == line
+
+
+@pytest.mark.parametrize("line", [
+    f'conn = "Server=db;User Id=admin;Password={_ASSIGNED};"',
+    f'conn = "Data Source=db;User ID=sa;Password={_ASSIGNED}"',
+    f'conn = "Password={_ASSIGNED};Server=db"',
+    f'conn = "Host=db;Username=app;Pwd={_ASSIGNED};Database=shop"',
+    f'url = "jdbc:sqlserver://db:1433;user=sa;password={_ASSIGNED};encrypt=true"',
+])
+def test_the_password_of_a_connection_string_is_redacted(line):
+    """`key=value;` 連線字串裡的 Password／Pwd 值，送給模型之前只遮蔽值，其他鍵保持原文。
+    The Password / Pwd value of a `key=value;` connection string is redacted before the code is shown to a model;
+    the other keys keep their text."""
+    from vibeharness.core.sanitize import prepare_untrusted_code
+
+    shown = prepare_untrusted_code(line)
+    assert "S3cr3t" not in shown and "ssw0rd" not in shown
+    assert "<REDACTED:connection-string-password>" in shown
+    assert "db" in shown
+
+
+@pytest.mark.parametrize("line", [
+    f'r = requests.get("https://api.example.com/v1/items?api_key={_ASSIGNED}&page=2")',
+    f'url = "https://api.example.com/v1/items?token={_ASSIGNED}"',
+    f"fetch(`https://api.example.com/v1/items?page=2&access_token={_ASSIGNED}#top`);",
+    f"GET /v1/items?apiKey={_ASSIGNED} HTTP/1.1",
+])
+def test_a_credential_named_query_parameter_is_redacted(line):
+    """URL 查詢字串裡名稱像憑證的參數，送給模型之前只遮蔽值，其他參數保持原文。
+    A credential-named query parameter in a URL has its value redacted before the code is shown to a model; the
+    other parameters keep their text."""
+    from vibeharness.core.sanitize import prepare_untrusted_code
+
+    shown = prepare_untrusted_code(line)
+    assert "S3cr3t" not in shown and "ssw0rd" not in shown
+    assert "<REDACTED:query-credential>" in shown
+    assert "/v1/items?" in shown
+
+
+@pytest.mark.parametrize("line", [
+    "url = f\"https://api.example.com/v1/items?api_key={api_key}\"",
+    "fetch(`https://api.example.com/v1/items?token=${token}`);",
+    'url = "https://api.example.com/v1/items?page=2&sort=created_at"',
+])
+def test_a_query_parameter_without_a_hard_coded_credential_keeps_its_text(line):
+    """插值參照或名稱不像憑證的查詢參數保持原文。
+    A query parameter that is an interpolated reference, or whose name is not credential-like, keeps its text."""
+    from vibeharness.core.sanitize import prepare_untrusted_code
+
+    assert prepare_untrusted_code(line) == line
