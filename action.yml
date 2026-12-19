@@ -376,13 +376,13 @@ runs:
           *) ;;
         esac
         # exec：bash（初始環境裡有供應商金鑰）被稽核行程取代，不再是 harness 的父行程，產生的測試讀不到它的
-        # /proc/<pid>/environ；Linux 上 harness 本身在啟動本機沙盒前變成不可 dump（macOS、Windows 上沒有這層防護，harness
-        # 會記一則警告）。outputs、step summary、警告與 fail-on
+        # /proc/<pid>/environ；Linux 上 harness 本身在啟動本機沙盒前變成不可 dump（macOS、Windows 上沒有這層防護，環境裡有名稱像
+        # 憑證的變數時 harness 會記一則警告）。outputs、step summary、警告與 fail-on
         # 由 vibeharness.action_runner 在同一個行程內處理（-I：不從工作目錄匯入）
         # exec: bash (whose initial environment holds the provider keys) is replaced by the audit process, so it is no
         # longer the harness's parent and a generated test cannot read its /proc/<pid>/environ; the harness itself turns
         # non-dumpable on Linux before it starts local sandboxes (macOS and Windows have no such protection; the harness
-        # logs a warning). vibeharness.action_runner handles the outputs, step summary,
+        # logs a warning when its environment holds variables with credential names). vibeharness.action_runner handles the outputs, step summary,
         # warnings and fail-on in the same process (-I: nothing is imported from the working directory)
         exec python -I -m vibeharness.action_runner "${args[@]}" "${extra[@]}" "${config_override[@]}"
 
