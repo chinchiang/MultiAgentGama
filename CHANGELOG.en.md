@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.19.3] - 2026-12-19
+
 ### Security
 
 - Off Linux (macOS, Windows and any other platform), the local sandboxes now log one bilingual WARNING before their first generated test runs when the harness's environment holds variables with credential names (`API_KEY`, `APIKEY`, `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD` or `CREDENTIAL` in the name, any case), naming them and never their values: there a generated test, or the target code it imports, can read the environment the harness started with, which on Linux the harness keeps out of reach by making itself non-dumpable. This includes the GitHub Action on a macOS or Windows runner. The verdict does not change; use `sandbox_provider: docker` for untrusted targets (GHSA-392p-j6f3-vmcj).
@@ -903,7 +905,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...HEAD
+[0.19.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
