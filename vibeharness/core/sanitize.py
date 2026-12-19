@@ -1167,20 +1167,22 @@ def _hot_lines(text: str, lines: List[str]) -> Dict[int, _Roles]:
 # 目標裡像通道標籤的文字（GHSA-2mvq-w5j8-w44f）：比對前每行已做 NFKC、去掉組合字元、casefold，所以全形字母、數學粗體字母、
 # 組合重音的寫法都對得上。名稱前要有標籤開頭：< 、&lt;、數字實體 &#60; 與 &#x3c;、URL 編碼 %3c、單書名號 U+2039、
 # U+3008 或 U+27E8（全形與小型的 < 經 NFKC 變成 <，U+2329 變成 U+3008），斜線前可以有跳脫用的反斜線；所以只寫通道名稱的
-# 程式碼不算。三個字之間至少隔一個非英數字元、名稱後面不能再接識別字，所以比較運算（a<untrusted_target_code_len）、
-# 泛型與元件名稱（List<UntrustedModelOutput>）不算。西里爾等形似字 NFKC 不轉，對不上（已知限制）
+# 程式碼不算。三個字之間至少隔一個非英數字元、名稱後面不能再接識別字（任何字母或數字、底線、點、連字號），所以比較運算
+# （a<untrusted_target_code_len）、泛型、元件名稱與自訂元素（List<UntrustedModelOutput>、<untrusted-target-code-view>）
+# 不算。西里爾等形似字 NFKC 不轉，對不上（已知限制）
 # Text in the target that looks like a channel tag (GHSA-2mvq-w5j8-w44f): each line is NFKC-normalized, stripped of
 # combining marks and casefolded before matching, so fullwidth, mathematical bold and combining-accent spellings match.
 # The name needs a tag opener before it: <, &lt;, the numeric entities &#60; and &#x3c;, the URL encoding %3c, the
 # single guillemet U+2039, U+3008 or U+27E8 (NFKC turns the fullwidth and small < into <, and U+2329 into U+3008),
 # with an optional escaping backslash before the slash; so code that only names a channel does not count. The three
-# words are separated by at least one non-alphanumeric and no identifier character follows the name, so a comparison
-# (a<untrusted_target_code_len), a generic type or a component name (List<UntrustedModelOutput>) does not count.
+# words are separated by at least one non-alphanumeric and no identifier character (any letter or digit, an underscore,
+# a dot or a hyphen) follows the name, so a comparison (a<untrusted_target_code_len), a generic type, a component name
+# or a custom element (List<UntrustedModelOutput>, <untrusted-target-code-view>) does not count.
 # Cyrillic and other look-alikes are left alone by NFKC and do not match (a known limit)
 _TAG_WORD_SEP = r"[^a-z0-9]+"
 _CHANNEL_TAG_MARKER_RE = re.compile(
     r"(?:<|&lt;|&#0*60;|&#x0*3c;|%3c|\u2039|\u3008|\u27e8)\s*\\?/?\s*untrusted" + _TAG_WORD_SEP
-    + r"(?:target" + _TAG_WORD_SEP + r"code|model" + _TAG_WORD_SEP + r"output)(?![a-z0-9_])")
+    + r"(?:target" + _TAG_WORD_SEP + r"code|model" + _TAG_WORD_SEP + r"output)(?![\w.\-])")
 
 
 def _folded_for_tags(text: str) -> str:

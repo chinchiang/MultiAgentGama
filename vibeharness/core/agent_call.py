@@ -27,7 +27,8 @@ from vibeharness.core.llm_gateway import LLMGateway, LLMGatewayError
 from vibeharness.core.models import CallKind  # 也從這裡匯出 ／ re-exported here too
 from vibeharness.core.model_output import OutputSchema
 from vibeharness.core.sanitize import (
-    channel_block, channel_nonce, neutralize_channel_text, untrusted_code_policy, untrusted_model_policy,
+    CODE_CHANNEL, MODEL_CHANNEL, channel_block, channel_nonce, neutralize_channel_text, untrusted_code_policy,
+    untrusted_model_policy,
 )
 
 _T = TypeVar("_T")
@@ -35,11 +36,11 @@ _N = TypeVar("_N", int, float)
 
 
 class Channel(Enum):
-    """標示來源的不可信通道；宣告順序就是它們的 policy 接在系統提示詞裡的順序。
+    """標示來源的不可信通道；宣告順序就是它們的 policy 接在系統提示詞裡的順序。值就是標籤名稱，和 policy 寫的同一個來源。
     The provenance-labeled untrusted channels; the declaration order is the order of their policies in the system
-    prompt."""
-    TARGET_CODE = "untrusted_target_code"
-    MODEL_OUTPUT = "untrusted_model_output"
+    prompt. The value is the tag name, from the same source the policies use."""
+    TARGET_CODE = CODE_CHANNEL
+    MODEL_OUTPUT = MODEL_CHANNEL
 
 
 class Content(Enum):

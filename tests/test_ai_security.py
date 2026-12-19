@@ -489,11 +489,17 @@ def test_an_escaped_or_encoded_channel_tag_is_reported(tag):
     "if a<untrusted_target_code_len: pass",
     "List<UntrustedModelOutput> outputs;",
     "const x = <UntrustedTargetCodeView />;",
+    "const v = <untrusted-target-code-view />;",
+    "html = '<untrusted-model-output-panel/>'",
+    "x = '<untrusted_target_code.view>'",
+    "x = '<untrusted_target_code\u0436 />'",
 ])
 def test_code_that_only_resembles_a_channel_tag_is_not_reported(line):
-    # 名稱的三個字之間要有分隔符號、名稱後面不能再接識別字，所以比較運算、泛型與元件名稱不算
-    # The name's three words need separators between them and no identifier character may follow the name, so a
-    # comparison, a generic type or a component name does not count
+    # 名稱的三個字之間要有分隔符號、名稱後面不能再接識別字（任何字母或數字、底線、點、連字號），所以比較運算、泛型、
+    # 元件名稱與自訂元素不算
+    # The name's three words need separators between them and no identifier character (any letter or digit, an
+    # underscore, a dot or a hyphen) may follow the name, so a comparison, a generic type, a component name or a custom
+    # element does not count
     assert find_injection_markers(line) == []
 
 
