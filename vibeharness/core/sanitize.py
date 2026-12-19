@@ -1167,7 +1167,7 @@ def _hot_lines(text: str, lines: List[str]) -> Dict[int, _Roles]:
 # 目標裡像通道標籤的文字（GHSA-2mvq-w5j8-w44f）：比對前每行已做 NFKC、去掉組合字元、casefold，所以全形字母、數學粗體字母、
 # 組合重音的寫法都對得上。名稱前要有標籤開頭：< 、&lt;、數字實體 &#60; 與 &#x3c;、URL 編碼 %3c、單書名號 U+2039、
 # U+3008 或 U+27E8（全形與小型的 < 經 NFKC 變成 <，U+2329 變成 U+3008），斜線前可以有跳脫用的反斜線；所以只寫通道名稱的
-# 程式碼不算。三個字之間至少隔一個非英數字元；名稱後面不能接識別字元：任何字母、數字、底線，或後面還接著這些字元的點與
+# 程式碼不算。三個字之間至少隔一個不是 ASCII 字母或數字的字元；名稱後面不能接識別字元：任何字母、數字、底線，或後面還接著這些字元的點與
 # 連字號。所以比較運算（a<untrusted_target_code_len）、泛型、元件名稱與自訂元素（List<UntrustedModelOutput>、
 # <untrusted-target-code-view>）不算，名稱後面直接接 --> 的結尾標籤則算。西里爾等形似字 NFKC 不轉，對不上（已知限制）
 # Text in the target that looks like a channel tag (GHSA-2mvq-w5j8-w44f): each line is NFKC-normalized, stripped of
@@ -1175,7 +1175,7 @@ def _hot_lines(text: str, lines: List[str]) -> Dict[int, _Roles]:
 # The name needs a tag opener before it: <, &lt;, the numeric entities &#60; and &#x3c;, the URL encoding %3c, the
 # single guillemet U+2039, U+3008 or U+27E8 (NFKC turns the fullwidth and small < into <, and U+2329 into U+3008),
 # with an optional escaping backslash before the slash; so code that only names a channel does not count. The three
-# words are separated by at least one non-alphanumeric, and no identifier character follows the name: any letter,
+# words are separated by at least one character that is not an ASCII letter or digit, and no identifier character follows the name: any letter,
 # digit or underscore, or a dot or hyphen with one of those after it. So a comparison (a<untrusted_target_code_len),
 # a generic type, a component name or a custom element (List<UntrustedModelOutput>, <untrusted-target-code-view>)
 # does not count, while a closing tag whose name runs straight into --> does. Cyrillic and other look-alikes are left
