@@ -93,12 +93,12 @@ inputs:
     default: ""
   sandbox:
     description: >-
-      生成測試的沙盒：local_subprocess（預設；沿用設定檔的 sandbox_provider，內建設定檔即為 local_subprocess，不是安全邊界）
+      生成測試的沙盒：local_subprocess（預設；沿用設定檔的 sandbox_provider，內建設定檔即為 local_subprocess，不是安全邊界；在 macOS 與 Windows runner 上，生成的測試讀得到稽核行程啟動時環境裡的金鑰）
       或 docker（從 action 自帶的 docker/sandbox.Dockerfile 與 sandbox-node.Dockerfile 建置沙盒映像，並以
       sandbox_provider: docker 與 sandbox_node_provider: docker 的設定檔覆本執行，Python 與 JS／TS 測試都在容器內；
       需要有 Docker 的 runner，例如 ubuntu-latest）。extra-args 有 --config 時，docker 以該設定檔為底稿 ／
       Sandbox for generated tests: local_subprocess (default; keeps the config's sandbox_provider, which is
-      local_subprocess in the bundled config and is NOT a security boundary) or docker (builds the sandbox images from
+      local_subprocess in the bundled config and is NOT a security boundary; on a macOS or Windows runner, generated tests can read the keys in the audit process's start-up environment) or docker (builds the sandbox images from
       the action's own docker/sandbox.Dockerfile and sandbox-node.Dockerfile and runs with a copy of the config set to
       sandbox_provider: docker and sandbox_node_provider: docker, so both Python and JS / TS tests run in containers;
       needs a runner with Docker, e.g. ubuntu-latest). With --config in extra-args, docker uses that file as the base
@@ -376,11 +376,13 @@ runs:
           *) ;;
         esac
         # exec：bash（初始環境裡有供應商金鑰）被稽核行程取代，不再是 harness 的父行程，產生的測試讀不到它的
-        # /proc/<pid>/environ；harness 本身在啟動本機沙盒前變成不可 dump。outputs、step summary、警告與 fail-on
+        # /proc/<pid>/environ；Linux 上 harness 本身在啟動本機沙盒前變成不可 dump（macOS、Windows 上沒有這層防護，harness
+        # 會記一則警告）。outputs、step summary、警告與 fail-on
         # 由 vibeharness.action_runner 在同一個行程內處理（-I：不從工作目錄匯入）
         # exec: bash (whose initial environment holds the provider keys) is replaced by the audit process, so it is no
         # longer the harness's parent and a generated test cannot read its /proc/<pid>/environ; the harness itself turns
-        # non-dumpable before it starts local sandboxes. vibeharness.action_runner handles the outputs, step summary,
+        # non-dumpable on Linux before it starts local sandboxes (macOS and Windows have no such protection; the harness
+        # logs a warning). vibeharness.action_runner handles the outputs, step summary,
         # warnings and fail-on in the same process (-I: nothing is imported from the working directory)
         exec python -I -m vibeharness.action_runner "${args[@]}" "${extra[@]}" "${config_override[@]}"
 

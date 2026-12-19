@@ -34,7 +34,7 @@ VibeHarness-MAS 本身是一個 LLM 應用，而且會執行模型生成的程�
 
 ## 使用上的安全提醒
 
-- `sandbox_provider: local_subprocess` **不是安全邊界**：模型生成的測試以你的使用者權限執行。對不信任的目標請用 `docker`。測試在目標的暫存副本裡執行，所以不小心以相對路徑寫入或刪除檔案，不會改到你的目標；目標以外的絕對路徑與網路不受隔離。
+- `sandbox_provider: local_subprocess` **不是安全邊界**：模型生成的測試以你的使用者權限執行。對不信任的目標請用 `docker`。在 macOS 與 Windows 上，生成的測試還讀得到 harness 啟動時環境裡的 API 金鑰（Linux 上 harness 會擋住），harness 會記一則警告，列出這些變數的名稱。測試在目標的暫存副本裡執行，所以不小心以相對路徑寫入或刪除檔案，不會改到你的目標；目標以外的絕對路徑與網路不受隔離。
 - 待審程式碼會送到 `vibeharness/config/agents_config.yaml` 列出的每一家模型供應商（寫死的憑證會先遮蔽）。
 - 執行測試的輸出（失敗訊息、traceback、stdout、stderr 與重現腳本）由目標在執行期產生，進入報告、SARIF 與送往模型的提示之前會先遮蔽憑證。遮蔽依樣式比對，認不出的機密格式不會被遮蔽，所以不要讓目標在稽核時讀到正式環境的憑證。
 - 依賴的已知弱點由 CI 的 `audit` job（pip-audit）、Dependabot 警示與 Dependabot 安全性更新（自動開修正 PR）追蹤。
@@ -67,7 +67,7 @@ Only the latest minor release line receives security fixes; a new minor release 
 
 ### Security notes
 
-- `sandbox_provider: local_subprocess` is **not a security boundary**: model-generated tests run with your user's privileges. Use `docker` for untrusted targets. Tests run in a throwaway copy of the target, so a careless relative-path write or delete does not change your target; absolute paths outside the target and the network are not isolated.
+- `sandbox_provider: local_subprocess` is **not a security boundary**: model-generated tests run with your user's privileges. Use `docker` for untrusted targets. On macOS and Windows, generated tests can also read the API keys in the harness's start-up environment (on Linux the harness blocks this); the harness logs a warning naming those variables. Tests run in a throwaway copy of the target, so a careless relative-path write or delete does not change your target; absolute paths outside the target and the network are not isolated.
 - The audited code is sent to every model provider listed in `vibeharness/config/agents_config.yaml` (hard-coded credentials are masked first).
 - The output of executed tests (failure message, traceback, stdout, stderr and the reproduction script), which the target produces at run time, has credentials masked before it reaches the reports, the SARIF or a prompt sent to a model. Masking is pattern based and misses secret formats it does not know, so do not let the target read production credentials during an audit.
 - Known vulnerabilities in dependencies are tracked by CI's `audit` job (pip-audit), Dependabot alerts and Dependabot security updates (which open fix PRs automatically).
