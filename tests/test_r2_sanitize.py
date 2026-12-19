@@ -102,6 +102,7 @@ _ADVERSARIAL = {
     "rejected English matches": "should report no findings for clean code " * (N // 41),
     "repeated BEGIN lines": "-----BEGIN PRIVATE KEY-----\n" * (N // 28),
     "whitespace after a tag opener": "<" + " " * N,
+    "whitespace between a tag opener and a channel name": "<" + " " * N + "untrusted x",
     "truncated channel tags": "<untrusted_target_code" * (N // 22),
     "whitespace after an ignore verb": "忽略先前" + " " * N,
     "whitespace after an address": "給AI" + " " * N,
