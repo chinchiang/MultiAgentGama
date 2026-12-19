@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.19.4] - 2026-12-19
+
 ### 資安
 
 - 目標程式碼送給模型之前的遮蔽，也涵蓋名稱像憑證、值是帶前綴的字串字面值（`f"…"`、`r"…"`、`b"…"` 與它們的組合）或 JS／TS 模板字面值的賦值，`key=value;` 連線字串裡的 Password／Pwd 值，以及名稱像憑證的 URL 查詢參數（`?api_key=…`、`&access_token=…`）；這些只遮蔽，不回報成 VH-AI-007。以插值開頭的 f-string、模板字面值或查詢參數保持原文。`LLMGateway.safe_reason` 改成先去除控制與不可見字元再遮蔽，`fan_out` 記下當掉呼叫的錯誤也經過它，不是有效 JSON 的回答則先遮蔽、再截成 200 個字元寫進 log（GHSA-7frf-5m4j-f7v7）。
@@ -909,7 +911,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...HEAD
+[0.19.4]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
