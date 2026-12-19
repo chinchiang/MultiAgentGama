@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 資安
+
+- 每一次模型呼叫的不可信通道標籤都帶一個 nonce：`<untrusted_target_code nonce="…">` … `</untrusted_target_code nonce="…">`（`untrusted_model_output` 也一樣），系統提示詞的 policy 寫明這個 nonce，並說只有帶著這個 nonce 的結尾標籤才結束通道。目標程式碼或模型輸出裡，現有中和處理擋不到的形似結尾標籤（全形或數學字母、組合字元、其他分隔符號或括號、HTML entity）不能再冒充真正的標籤。nonce 是通道內容 sha256 的前 12 個十六進位字元，所以同一個提示詞照樣得到同樣的文字，回應快取與 `prompt_sha256` 都可重現；每個提示詞都會改變一次，所以舊版快取的回答不會再被沿用。VH-AI-009 也會回報目標裡像通道標籤的文字（標籤開頭如 `<` 或 `&lt;`，接著 `untrusted`、`target`、`code`或 `untrusted`、`model`、`output`，中間只隔非英數字元；比對前做 NFKC、去掉組合字元、casefold），所以這樣的目標會得到 `review_integrity` 證據缺口。已知限制：NFKC 不會轉換的形似字（例如西里爾字母 `е`）不回報，但 nonce 照樣有效；前面沒有標籤開頭的純名稱也不回報；自己的檔案（例如文件或測試）裡就有這種標籤的專案，每次執行都會有這個缺口（GHSA-2mvq-w5j8-w44f）。
+
 ## [0.19.4] - 2026-12-19
 
 ### 資安

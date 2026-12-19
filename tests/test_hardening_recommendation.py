@@ -708,8 +708,8 @@ def test_a_floor_threat_with_fewer_than_two_verifiers_is_not_classified(clean_li
 
 def _inside_untrusted_code(prompt, text):
     """`text` 落在某一段 <untrusted_target_code> 通道裡。 ／ `text` sits inside an <untrusted_target_code> block."""
-    from vibeharness.core.sanitize import UNTRUSTED_CODE_CLOSE, UNTRUSTED_CODE_OPEN
-    return any(text in block.split(UNTRUSTED_CODE_CLOSE)[0] for block in prompt.split(UNTRUSTED_CODE_OPEN)[1:])
+    return any(text in block.split('</untrusted_target_code nonce="')[0]
+               for block in prompt.split('<untrusted_target_code nonce="')[1:])
 
 
 def test_the_threat_modeler_and_the_classifier_read_the_declaration_documents_as_untrusted_code(clean_live_run):

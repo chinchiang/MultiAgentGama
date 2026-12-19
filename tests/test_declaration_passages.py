@@ -4,11 +4,11 @@ Declaration passages (GLOSSARY: Declaration passage; #437, docs/adr/0004): a dec
 reaches each call's prompt as the passages its threats or code need, not as its opening. Runs the whole pipeline on
 `clean_live_run` and tests the selection directly."""
 import json
+import re
 
 from test_hardening_recommendation import _responder
 
 from vibeharness.core.codecontext import estimate_tokens
-from vibeharness.core.sanitize import UNTRUSTED_CODE_CLOSE, UNTRUSTED_CODE_OPEN
 
 # 與乾淨目標的威脅、符號都沒有共同詞的填充段落 ／ Filler sections sharing no term with the clean target's threat or symbols
 _FILLER = "Packaging rules for release artefacts number {n} are listed here in their published order. " * 6
@@ -34,8 +34,8 @@ def _declaration_block(prompt, path):
     head = prompt.find(f"Declaration document {path} ")
     if head < 0:
         return None
-    start = prompt.index(UNTRUSTED_CODE_OPEN, head) + len(UNTRUSTED_CODE_OPEN)
-    return prompt[start:prompt.index(UNTRUSTED_CODE_CLOSE, start)]
+    start = re.compile(r'<untrusted_target_code nonce="[0-9a-f]{12}">').search(prompt, head).end()
+    return prompt[start:prompt.index('</untrusted_target_code nonce="', start)]
 
 
 def _recording(prompts, **kwargs):

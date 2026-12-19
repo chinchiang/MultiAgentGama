@@ -25,13 +25,12 @@ from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.models import (
     FindingSeverity, ReviewFinding, STRIDECategory, TestExecutionResult, TestStatus, ThreatItem,
 )
-from vibeharness.core.sanitize import UNTRUSTED_CODE_CLOSE, UNTRUSTED_CODE_OPEN
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG = os.path.join(REPO_ROOT, "vibeharness", "config", "agents_config.yaml")
 _VALID_TEST = "def test_ok():\n    assert 1 == 1\n"
 _INVALID_TEST = "def test_broken(:\n"
-_LISTING_RE = re.compile(re.escape(UNTRUSTED_CODE_OPEN) + "\n(.*?)\n" + re.escape(UNTRUSTED_CODE_CLOSE), re.S)
+_LISTING_RE = re.compile(r'<untrusted_target_code nonce="[0-9a-f]{12}">\n(.*?)\n</untrusted_target_code nonce="[0-9a-f]{12}">', re.S)
 
 
 def _symbols(tmp_path, count):

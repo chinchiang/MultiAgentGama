@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Security
+
+- The untrusted channels of each model call now carry a nonce: `<untrusted_target_code nonce="…">` … `</untrusted_target_code nonce="…">` (and the same for `untrusted_model_output`), and the system prompt's policy names it and says that only a closing tag with exactly this nonce ends the channel. A look-alike closing tag in target code or model output that the existing neutralization does not catch (fullwidth or mathematical letters, combining marks, other separators or brackets, HTML entities) can no longer pose as the real one. The nonce is the first 12 hex digits of a sha256 of the channel contents, so the same prompt still gives the same text and the response cache and `prompt_sha256` stay reproducible; every prompt changes once, so cached answers from earlier versions are not reused. VH-AI-009 also reports text in the target that looks like a channel tag (a tag opener such as `<` or `&lt;`, then `untrusted`, `target`, `code` or `untrusted`, `model`, `output` with only non-alphanumerics between them, matched after NFKC, removing combining marks and casefolding), so such a target gets the `review_integrity` evidence gap. Known limits: look-alike letters that NFKC does not fold (Cyrillic `е`, say) are not reported, though the nonce still applies, and neither is the bare name without a tag opener; a project whose own files contain such a tag (its docs or tests, say) gets the gap on every run (GHSA-2mvq-w5j8-w44f).
+
 ## [0.19.4] - 2026-12-19
 
 ### Security

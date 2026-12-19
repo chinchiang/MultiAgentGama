@@ -384,11 +384,11 @@ class ThreatScenarioBuilder:
             "}"
         )
 
-        # 威脅模型的欄位是模型寫的（可能轉述目標程式碼中的注入文字），所以放進 <untrusted_model_output> 通道；
+        # 威脅模型的欄位是模型寫的（可能轉述目標程式碼中的注入文字），所以放進 untrusted_model_output 通道；
         # 模擬引擎寫的雙語欄位只送英文半（提示詞維持英文）；真實模型寫的文字原樣保留，即使它長得像「中文 ／ English」
         # （見 prompt_text）
         # The threat-model fields are model-written (and may relay injected text from the target code), so they go
-        # in the <untrusted_model_output> channel; bilingual fields the simulation engine wrote send their English half
+        # in the untrusted_model_output channel; bilingual fields the simulation engine wrote send their English half
         # only (prompts stay English), while text a real model wrote is kept whole even when it looks like
         # "中文 ／ English" (see prompt_text)
         def field(value: Optional[str]) -> str:
