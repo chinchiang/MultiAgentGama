@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.19.4] - 2026-12-19
+
 ### Security
 
 - Redaction before code is shown to a model also covers credential-named assignments whose value is a prefixed string literal (`f"…"`, `r"…"`, `b"…"` and their combinations) or a JS/TS template literal, the Password / Pwd value of a `key=value;` connection string, and credential-named URL query parameters (`?api_key=…`, `&access_token=…`); these are redacted, not reported as VH-AI-007. An f-string, template literal or query parameter that opens with an interpolation keeps its text. `LLMGateway.safe_reason` now removes control and invisible characters before it redacts, a crashed call's error in `fan_out` goes through it, and an answer that is not valid JSON is redacted before it is cut to 200 characters for the log (GHSA-7frf-5m4j-f7v7).
@@ -909,7 +911,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...HEAD
+[0.19.4]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
