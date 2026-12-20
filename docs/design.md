@@ -759,7 +759,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:10`�
 與 OWASP LLM Top 10 2026 的對照見 `README.md` 的「安全設計依據」表；本章是那張表每一列的程式位置。
 
 ---
-- 遮蔽分兩層：低誤判的形狀（含 gitlab、npm、SendGrid、Slack webhook 與 PGP 私鑰區塊）既遮蔽也回報成 VH-AI-007；寬鬆的形狀（`_REDACT_ONLY_PATTERNS`：名稱像憑證、被指定為字串字面值（有沒有 `f`、`r`、`b` 等前綴都算）或 JS／TS 模板字面值的賦值，以插值開頭的保持原文；`Bearer`／`Basic` 標頭；短的 `sk-` 金鑰；含未編碼 "/" 的 URL 密碼；名稱像憑證的 URL 查詢參數）只遮蔽不回報，`key=value;` 連線字串裡的 Password／Pwd 值也一樣（`_CONNECTION_STRING_PATTERNS`），在 URL 憑證掃描之前遮蔽。`redact_secrets` 比對前先 `strip_invisible`，插在金鑰中間的不可見字元不會讓後半段留下，輸出裡也沒有不可見字元。每個通道的內容都先 `strip_invisible` 再中和標籤（`neutralize_channel_text`），標籤樣式也認得全形角括號與斜線、連字號、空白與全形底線的變形；字母必須是 ASCII，其他寫法靠真正標籤帶的 nonce 擋住。日誌訊息由 CLI 的 `SafeLogFormatter` 清理成一行（`log_safe`；回溯保留換行，每行清理並縮排），模型文字不能注入 ANSI／OSC 序列或偽造 `::error::`。
+- 遮蔽分兩層：低誤判的形狀（含 gitlab、npm、SendGrid、Slack webhook 與 PGP 私鑰區塊）既遮蔽也回報成 VH-AI-007；寬鬆的形狀（`_REDACT_ONLY_PATTERNS`：名稱像憑證、被指定為字串字面值（有沒有 `f`、`r`、`b` 等前綴都算）或 JS／TS 模板字面值的賦值，以插值開頭的保持原文；`Bearer`／`Basic` 標頭；短的 `sk-` 金鑰；含未編碼 "/" 的 URL 密碼；名稱像憑證的 URL 查詢參數）只遮蔽不回報，`key=value;` 連線字串裡的 Password／Pwd 值也一樣（`_CONNECTION_STRING_PATTERNS`），在 URL 憑證掃描之前遮蔽。`redact_secrets` 比對前先 `strip_invisible`，插在金鑰中間、`strip_invisible` 剔除的不可見字元不會讓後半段留下，輸出裡也沒有不可見字元。每個通道的內容都先 `strip_invisible` 再中和標籤（`neutralize_channel_text`），標籤樣式也認得全形角括號與斜線、連字號、空白與全形底線的變形；字母必須是 ASCII，其他寫法靠真正標籤帶的 nonce 擋住。日誌訊息由 CLI 的 `SafeLogFormatter` 清理成一行（`log_safe`；回溯保留換行，每行清理並縮排），模型文字不能注入 ANSI／OSC 序列或偽造 `::error::`。
 
 ## 13. 設定與擴充點
 
