@@ -269,3 +269,77 @@ def test_cli_crash_exit_redacts_secrets_in_exception_and_traceback(capsys):
     err = capsys.readouterr().err
     assert API_KEY not in err
     assert "<REDACTED:" in err
+
+
+# --- 被不可見字元切開的金鑰（#457） ---------------------------------------------------------------------
+# --- A key split by an invisible character (#457) -----------------------------------------------------
+
+# 金鑰的前後兩段，中間插一個零寬空格；以串接組成，原始碼中不出現完整權杖
+# The two halves of a key with a zero-width space between them; built by concatenation so the source never holds a
+# whole token
+SPLIT_KEY_TAIL = "Ks1" + "Qy8Nc5Wb0Ue7Ga4Ti9Ro2Lp6Mx3Sv1Fz8Dk5"
+SPLIT_KEY = "sk-" + "ant-api03-" + "Hd6Jf3Zq7Xw2Lm9Pv4Rt" + "\u200b" + SPLIT_KEY_TAIL
+
+
+def test_a_key_split_by_an_invisible_character_in_test_output_is_redacted_whole(tmp_path):
+    """目標印出的金鑰中間插了不可見字元：結果的失敗原因與 stdout 裡沒有它的後半段，也沒有那個不可見字元。
+    A key the target prints with an invisible character inside: the result's failure reason and stdout hold neither
+    its second half nor the invisible character."""
+    result = _run(_junit_case(
+        message=f"AssertionError: login failed with {SPLIT_KEY}",
+        details=f"E       AssertionError: login failed with {SPLIT_KEY}\n",
+        stdout=f"ANTHROPIC_API_KEY={SPLIT_KEY}\n", stderr="",
+    ), tmp_path)
+    # 前提：兩個欄位都帶著目標的輸出 ／ Premise: both fields carry the target's output
+    assert "login failed" in (result.failure_reason or "") and "ANTHROPIC_API_KEY=" in result.stdout, result
+    leaking = {f: getattr(result, f) for f in ("failure_reason", "stdout")
+               if SPLIT_KEY_TAIL[:12] in (getattr(result, f) or "") or "\u200b" in (getattr(result, f) or "")}
+    assert leaking == {}, leaking
+
+
+def test_a_key_split_by_an_invisible_character_in_a_mutated_line_is_redacted_whole(tmp_path):
+    """原始碼行裡的金鑰中間插了不可見字元：突變結果記下的原始行與變異行裡沒有它的後半段，也沒有那個不可見字元。
+    A key with an invisible character inside, on a source line: the original and mutated lines a mutant records hold
+    neither its second half nor the invisible character."""
+    from vibeharness.core.models import CodeSymbol, GeneratedTest, ReviewFinding, TestExecutionResult
+    from vibeharness.core.mutation import run_mutation_testing
+
+    target = tmp_path / "target"
+    target.mkdir()
+    src = target / "auth.py"
+    src.write_text(f'def check(token):\n    return token == "{SPLIT_KEY}"\n', encoding="utf-8")
+    symbol = CodeSymbol(name="check", symbol_type="function", file_path=str(src), line_start=1, line_end=2,
+                        signature="check(token)", source_code=src.read_text(encoding="utf-8"))
+    finding = ReviewFinding(
+        finding_id="F1", reviewer_name="Claude", model_alias="claude", file_path=str(src), symbol_name="check",
+        severity="HIGH", title="Auth check", description="d", root_cause="r", suspected_vibe_flaw="v",
+        suggested_test_scenario="s",
+    )
+    test = GeneratedTest(test_id="T1", test_type="whitebox_unit", target_component="check", title="t",
+                         rationale="r", expected_outcome="pass", code="def test_check():\n    assert True\n",
+                         source_ref="F1")
+    result = TestExecutionResult(test_id="T1", test_type="whitebox_unit", status="PASSED")
+    report = run_mutation_testing(lambda tests, work, timeout: "survived", [test], [result], [finding], [symbol],
+                                  str(target), max_mutants=5, timeout_seconds=5)
+    # 前提：金鑰那一行產生了突變 ／ Premise: the key's line was mutated
+    assert any("<REDACTED:anthropic-key>" in m.original for m in report.mutants), report.mutants
+    leaking = [(m.original, m.mutated) for m in report.mutants
+               if any(SPLIT_KEY_TAIL[:12] in line or "\u200b" in line for line in (m.original, m.mutated))]
+    assert leaking == [], leaking
+
+
+def test_a_key_split_by_an_invisible_character_in_a_crash_is_redacted_whole(capsys):
+    """例外訊息裡的金鑰中間插了不可見字元：CLI 崩潰時印到 stderr 的訊息與 traceback 裡沒有它的後半段，也沒有那個不可見字元。
+    A key with an invisible character inside, in an exception message: the message and traceback the CLI prints to
+    stderr on a crash hold neither its second half nor the invisible character."""
+    from vibeharness.cli import _crash_exit
+
+    try:
+        raise RuntimeError(f"upstream failed with key {SPLIT_KEY}")
+    except RuntimeError as exc:
+        with pytest.raises(SystemExit):
+            _crash_exit("執行失敗", "run failed", exc)
+    err = capsys.readouterr().err
+    # 前提：訊息與 traceback 都印出來了 ／ Premise: the message and the traceback were both printed
+    assert "upstream failed with key" in err and "Traceback" in err, err
+    assert SPLIT_KEY_TAIL[:12] not in err and "\u200b" not in err, err
