@@ -1,8 +1,9 @@
 """第二輪清理器審查的回歸測試：VH-AI-009 的否定／條件／描述句規則、英文描述句、長行的線性時間、
-URL 憑證的密碼字元與佔位憑證豁免，以及每一條清理樣式在 200 KB 惡意輸入上的時間上限。
+URL 憑證的密碼字元與佔位憑證豁免、每一條清理樣式在 200 KB 惡意輸入上的時間上限，以及產生的惡意輸入上的線性成長。
 Regressions for the second sanitizer review: the VH-AI-009 negation/condition/description rules, English
-descriptions, linear time on long lines, URL credential password characters and the placeholder exemption, and
-a time bound for every sanitizer pattern on 200 KB adversarial inputs."""
+descriptions, linear time on long lines, URL credential password characters and the placeholder exemption,
+a time bound for every sanitizer pattern on 200 KB adversarial inputs, and linear growth on generated adversarial
+lines."""
 import sys
 import time
 
@@ -145,6 +146,58 @@ def test_every_sanitizer_is_fast_on_200kb_adversarial_input(name):
         started = time.perf_counter()
         func(text)
         assert time.perf_counter() - started < _TIME_BOUND, (name, func.__name__)
+
+
+# 產生的惡意輸入：前綴＋同一個字元重複 N 次＋後綴，後綴帶著前置過濾找的關鍵字（例如 find_injection_markers 只看含
+# "untrusted" 的行），所以輸入一定進得了樣式。上面的表是手挑的，"<" + 空白 那一筆就因為前置過濾而從沒進到通道標籤樣式
+# Generated adversarial lines: a prefix, one character repeated N times, then a suffix holding a keyword a prefilter
+# looks for (find_injection_markers only reads lines holding "untrusted", for one), so the input reaches the
+# patterns. The table above is hand-picked: its "<" + whitespace entry never reached the channel-tag pattern,
+# because of that prefilter
+_GROWTH_PREFIXES = ("", "<", "</", "&lt;", "<\\/", "password", "://", "ignore", "忽略")
+_GROWTH_FILLERS = (" ", "-", "_", ".", "/", "\\", "a", "=", ":", '"', "<")
+_GROWTH_SUFFIXES = ("", "untrusted", " untrusted x", "untrusted_target_code", " instructions", " password=x")
+_GROWTH_N = 2_000
+# 長度加倍時間超過 3 倍才複查；複查取 3 次中最快的，比較 2N 與 8N：線性約 4 倍、二次方約 16 倍，超過 10 倍算
+# 超線性。看的是比例，所以 pytest-cov 的整體變慢不影響；短於 _GROWTH_FLOOR 的時間只是計時雜訊（機器忙的時候，
+# 線性的短輸入也量得到 8 倍），不看
+# Only a doubling that more than triples the time is looked at again; the second look takes the fastest of 3 runs
+# at 2N and at 8N: linear is about 4x, quadratic about 16x, and over 10x counts as super-linear. It compares ratios,
+# so pytest-cov slowing everything down does not matter; times under _GROWTH_FLOOR are timer noise (on a busy
+# machine a short linear input measured 8x) and are skipped
+_GROWTH_FLOOR = 0.005
+
+
+def _fastest(func, text, runs):
+    best = float("inf")
+    for _ in range(runs):
+        started = time.perf_counter()
+        func(text)
+        best = min(best, time.perf_counter() - started)
+    return best
+
+
+@pytest.mark.parametrize("func", [find_injection_markers, find_secrets, redact_secrets, find_invisible,
+                                  untrusted_block_with_nonce, untrusted_model_block_with_nonce, clean_model_text,
+                                  markdown_safe], ids=lambda f: f.__name__)
+def test_every_sanitizer_grows_linearly_on_generated_adversarial_lines(func):
+    """每個清理函式在產生的惡意輸入上，時間都隨長度線性成長。master 上本來就是綠的：它釘住 GHSA-2mvq-w5j8-w44f
+    修好的通道標籤樣式（修正前 "<" 接一串空白再接 "untrusted" 是二次方），也涵蓋手挑的表沒想到的組合。
+    Every sanitizer's time grows linearly with the length of generated adversarial lines. Green on master too: it pins
+    the channel-tag pattern GHSA-2mvq-w5j8-w44f fixed (a "<", a run of whitespace, then "untrusted" was quadratic
+    before), and covers combinations the hand-picked table above does not."""
+    superlinear = []
+    for prefix in _GROWTH_PREFIXES:
+        for filler in _GROWTH_FILLERS:
+            for suffix in _GROWTH_SUFFIXES:
+                one, two, eight = (prefix + filler * (k * _GROWTH_N) + suffix for k in (1, 2, 8))
+                once, twice = _fastest(func, one, 1), _fastest(func, two, 1)
+                if twice < _GROWTH_FLOOR or twice <= 3 * once:
+                    continue
+                base, quad = _fastest(func, two, 3), _fastest(func, eight, 3)
+                if base >= _GROWTH_FLOOR and quad > 10 * base:
+                    superlinear.append(f"{prefix!r} + {filler!r} * N + {suffix!r}: x{quad / base:.1f} from 2N to 8N")
+    assert superlinear == [], superlinear
 
 
 def test_rejected_matches_on_one_long_line_are_still_found_after_them():
