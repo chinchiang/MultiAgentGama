@@ -9,6 +9,7 @@ import sys
 
 import pytest
 
+from split_key import SPLIT_KEY_HEAD, SPLIT_KEY_TAIL
 import vibeharness.core.sandbox as sandbox_mod
 from vibeharness.core import baseline as bl
 from vibeharness.core.i18n import bi
@@ -553,13 +554,6 @@ def test_json_parse_error_log_redacts_before_it_cuts_the_raw_answer(caplog, scri
     assert all(value[:6] not in message for message in logged), logged
 
 
-# 金鑰的前後兩段，中間插一個不可見字元；以串接組成，原始碼中不出現完整權杖
-# The two halves of a key with an invisible character between them; built by concatenation so the source never
-# holds a whole token
-_KEY_HEAD = "sk-" + "ant-api03-" + "Hd6Jf3Zq7Xw2Lm9Pv4Rt"
-_KEY_TAIL = "Ks1" + "Qy8Nc5Wb0Ue7Ga4Ti9Ro2Lp6Mx3Sv1Fz8Dk5Jh0Bn7Cw4Yt9Ea2Pu6Ig3Ol8Vr5Hq1Zs7Xm4Kd0Nf6Wj3Tb9"
-
-
 @pytest.mark.parametrize("invisible", ["\u200b", "\u2060", "\ufeff", "\u202e"])
 def test_safe_reason_redacts_a_key_split_by_an_invisible_character(invisible):
     """供應商錯誤文字裡被不可見字元切開的金鑰，整把都要遮蔽：先剔除不可見字元再遮蔽，否則剔除後後半段原文留下。
@@ -567,8 +561,8 @@ def test_safe_reason_redacts_a_key_split_by_an_invisible_character(invisible):
     redaction, or the second half is left in plain text once they are stripped."""
     from vibeharness.core.llm_gateway import LLMGateway
 
-    reason = LLMGateway.safe_reason(f"AuthenticationError: invalid x-api-key {_KEY_HEAD}{invisible}{_KEY_TAIL}")
-    assert _KEY_TAIL[:12] not in reason and _KEY_HEAD[-12:] not in reason
+    reason = LLMGateway.safe_reason(f"AuthenticationError: invalid x-api-key {SPLIT_KEY_HEAD}{invisible}{SPLIT_KEY_TAIL}")
+    assert SPLIT_KEY_TAIL[:12] not in reason and SPLIT_KEY_HEAD[-12:] not in reason
     assert "<REDACTED:anthropic-key>" in reason
     assert invisible not in reason
 

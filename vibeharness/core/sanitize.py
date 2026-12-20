@@ -1255,9 +1255,9 @@ def find_injection_markers(text: str) -> List[Tuple[int, str]]:
 
 
 def prepare_untrusted_code(text: str) -> str:
-    """可呈現給模型的目標原始碼：不可見字元已剔除、機密已遮蔽。
-    Target source as it may be shown to a model: invisible characters stripped, secrets redacted."""
-    return redact_secrets(strip_invisible(text))
+    """可呈現給模型的目標原始碼：不可見字元已剔除、機密已遮蔽（redact_secrets 比對前先剔除，#457）。
+    Target source as it may be shown to a model: invisible characters stripped, secrets redacted (both by redact_secrets, #457)."""
+    return redact_secrets(text)
 
 
 # 兩種通道的名稱；真正的開頭／結尾標籤帶一個 nonce 屬性（channel_open／channel_close），內容寫不出它（GHSA-2mvq-w5j8-w44f）

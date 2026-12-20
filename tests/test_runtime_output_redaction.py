@@ -12,6 +12,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 import pytest
 
+from split_key import SPLIT_KEY_HEAD, SPLIT_KEY_TAIL
 from vibeharness.agents.blackbox.hardening import HardeningClassifier, on_the_floor
 from vibeharness.agents.whitebox.debater import MultiModelDebater
 from vibeharness.core.llm_gateway import LLMGateway
@@ -274,11 +275,8 @@ def test_cli_crash_exit_redacts_secrets_in_exception_and_traceback(capsys):
 # --- 被不可見字元切開的金鑰（#457） ---------------------------------------------------------------------
 # --- A key split by an invisible character (#457) -----------------------------------------------------
 
-# 金鑰的前後兩段，中間插一個零寬空格；以串接組成，原始碼中不出現完整權杖
-# The two halves of a key with a zero-width space between them; built by concatenation so the source never holds a
-# whole token
-SPLIT_KEY_TAIL = "Ks1" + "Qy8Nc5Wb0Ue7Ga4Ti9Ro2Lp6Mx3Sv1Fz8Dk5"
-SPLIT_KEY = "sk-" + "ant-api03-" + "Hd6Jf3Zq7Xw2Lm9Pv4Rt" + "\u200b" + SPLIT_KEY_TAIL
+# 共用金鑰的前後兩段，中間插一個零寬空格 ／ The shared key's two halves with a zero-width space between them
+SPLIT_KEY = SPLIT_KEY_HEAD + "\u200b" + SPLIT_KEY_TAIL
 
 
 def test_a_key_split_by_an_invisible_character_in_test_output_is_redacted_whole(tmp_path):

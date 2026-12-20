@@ -303,6 +303,7 @@ MultiAgentGama/
 │   ├── conftest.py              # Shared fixtures: a fake litellm so the live paths run offline; git_repo builds test repos that ignore the global git config; clean_live_run runs the live pipeline on the clean target
 │   ├── node_marks.py            # Shared Node markers (node_only / node_feature): a missing Node fails under VIBEHARNESS_REQUIRE_NODE=1 and skips otherwise
 │   ├── planted_plugin.py        # Shared malicious targets (a pytest11 plugin in a dist-info, a coverage config declaring a coverage plugin): the sandboxes must load neither
+│   ├── split_key.py             # The two halves of a shared fake key: an invisible character goes between them to check that redaction leaves no second half (#457)
 │   ├── test_agent_call.py       # Agent calls through ask / ask_text: prompt assembly and channels, only usable items to the mapper, Simulated output, the plain-text call
 │   ├── test_ai_security.py      # OWASP LLM Top 10 2026 / ATLAS controls and the deterministic AI-security rules
 │   ├── test_baseline.py                # --baseline: loading and recomputing, known problems not counted, action.yml structure
