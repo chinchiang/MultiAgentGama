@@ -323,11 +323,11 @@ class LLMGateway:
     @staticmethod
     def safe_reason(text: str) -> str:
         """可供記錄或列入報告的供應商錯誤文字：憑證已遮蔽（HTTP 用戶端
-        可能回聲出帶有 API 金鑰的請求 URL 或標頭），控制字元已移除。不可見字元先剔除再遮蔽：
-        插在金鑰中間的不可見字元會讓樣式只比對到前半段。
+        可能回聲出帶有 API 金鑰的請求 URL 或標頭），終端機跳脫序列與控制字元由 clean_model_text 移除；
+        redact_secrets 比對前先剔除不可見字元，插在金鑰中間的不可見字元不會讓後半段留下（#457）。
         Provider error text as it may be logged or reported: credentials redacted (an HTTP client
-        can echo a request URL or header carrying the API key), control characters removed. Invisible characters
-        are removed before redaction: one inside a key would let a pattern match only its first half."""
+        can echo a request URL or header carrying the API key), terminal escapes and control characters removed by
+        clean_model_text; redact_secrets strips invisible characters before it matches (#457)."""
         return redact_secrets(clean_model_text(str(text)))
 
     def _reserve_live_call(self) -> bool:

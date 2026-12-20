@@ -303,6 +303,7 @@ MultiAgentGama/
 │   ├── conftest.py              # 共用 fixture：以假 litellm 讓 live 路徑離線執行；git_repo 建不受全域 git 設定影響的測試 repo；clean_live_run 跑乾淨目標的 live pipeline
 │   ├── node_marks.py            # 共用 Node 標記（node_only／node_feature）：VIBEHARNESS_REQUIRE_NODE=1 時缺少 Node 是失敗，否則略過
 │   ├── planted_plugin.py        # 共用的惡意目標（dist-info 裡的 pytest11 外掛、宣告 coverage 外掛的 coverage 設定檔）：沙盒兩者都不能載入
+│   ├── split_key.py             # 共用的假金鑰前後兩段：中間插不可見字元，檢查遮蔽不會讓後半段留下（#457）
 │   ├── test_agent_call.py       # 透過 ask／ask_text 測試代理呼叫：提示組裝與通道、只有可用的 items 到 mapper、模擬輸出、純文字呼叫
 │   ├── test_ai_security.py      # OWASP LLM Top 10 2026／ATLAS 控制與確定性 AI 安全規則
 │   ├── test_baseline.py                # --baseline：載入與重算、已知問題不計入、action.yml 結構

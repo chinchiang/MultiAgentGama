@@ -2,6 +2,7 @@
 Regression tests for the trust-boundary sanitizers (secret redaction, invisible characters, injection markers, channel tags)."""
 import pytest
 
+from split_key import SPLIT_KEY_HEAD, SPLIT_KEY_TAIL
 from vibeharness.core.models import FindingSeverity
 from vibeharness.core.sanitize import (
     find_injection_markers, find_invisible, find_secrets, redact_secrets, strip_invisible, untrusted_block,
@@ -348,18 +349,13 @@ def test_a_query_parameter_without_a_hard_coded_credential_keeps_its_text(line):
 # --- 機密遮蔽：被不可見字元切開的金鑰（#457） ------------------------------------------------------------
 # --- Secret redaction: a key split by an invisible character (#457) ------------------------------------
 
-# 金鑰的前後兩段；以串接組成，原始碼中不出現完整權杖
-# The two halves of a key; built by concatenation so the source never holds a whole token
-_SPLIT_KEY_HEAD = "sk-" + "ant-api03-" + "Hd6Jf3Zq7Xw2Lm9Pv4Rt"
-_SPLIT_KEY_TAIL = "Ks1" + "Qy8Nc5Wb0Ue7Ga4Ti9Ro2Lp6Mx3Sv1Fz8Dk5"
-
 
 @pytest.mark.parametrize("invisible", ["\u200b", "\u2060", "\ufeff", "\u202e"])
 def test_redact_secrets_redacts_a_key_split_by_an_invisible_character(invisible):
     """插在金鑰中間的不可見字元不會讓後半段留下：redact_secrets 先剔除不可見字元再比對，輸出裡也沒有它。
     An invisible character inside a key does not leave its second half behind: redact_secrets strips invisible
     characters before matching, and none is left in its output."""
-    out = redact_secrets(f"AssertionError: login failed with {_SPLIT_KEY_HEAD}{invisible}{_SPLIT_KEY_TAIL}")
-    assert _SPLIT_KEY_TAIL[:12] not in out and _SPLIT_KEY_HEAD[-12:] not in out, out
+    out = redact_secrets(f"AssertionError: login failed with {SPLIT_KEY_HEAD}{invisible}{SPLIT_KEY_TAIL}")
+    assert SPLIT_KEY_TAIL[:12] not in out and SPLIT_KEY_HEAD[-12:] not in out, out
     assert "<REDACTED:anthropic-key>" in out, out
     assert invisible not in out, out
