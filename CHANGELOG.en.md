@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- `redact_secrets` removes invisible characters (`strip_invisible`) before it matches: a zero-width space, a word joiner, a BOM or a bidi control inside a credential no longer lets a pattern match only its first half and leave the rest in the output of executed tests (failure reason, traceback, stdout, stderr and the reproduction script), in the source lines a mutant records, or in the message the CLI prints on a crash. That text holds no invisible characters once through `redact_secrets`, so neither does the test output in the JSON report (#457).
+
 ## [0.19.5] - 2026-12-20
 
 ### Security
