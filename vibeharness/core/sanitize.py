@@ -468,10 +468,14 @@ def _replace_spans(text: str, spans: List[Tuple[int, int]], marker: str) -> str:
 
 
 def redact_secrets(text: str) -> str:
-    """把每個找到的憑證換成 <REDACTED:類型>；有變數名稱在前的格式只換掉值本身。
-    Replaces every credential found with <REDACTED:kind>; formats preceded by a variable name keep it."""
+    """把每個找到的憑證換成 <REDACTED:類型>；有變數名稱在前的格式只換掉值本身。比對前先剔除不可見字元
+    （strip_invisible），所以輸出裡沒有不可見字元：插在金鑰中間的不可見字元會讓樣式只比對到前半段（#457）。
+    Replaces every credential found with <REDACTED:kind>; formats preceded by a variable name keep it. Invisible
+    characters are stripped before matching (strip_invisible), so the output holds none: one inside a key would let a
+    pattern match only its first half (#457)."""
     if not text:
         return text
+    text = strip_invisible(text)
     for kind, pattern in _REDACTION_PATTERNS:
         group = "v" if "v" in pattern.groupindex else 0
         spans = [(m.start(group), m.end(group)) for m in pattern.finditer(text)]

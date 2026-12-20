@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修正
+
+- `redact_secrets` 比對前先剔除不可見字元（`strip_invisible`）：插在憑證中間的零寬空格、word joiner、BOM 或雙向控制字元，不再讓樣式只比對到前半段，使後半段留在執行測試的輸出（失敗原因、traceback、stdout、stderr 與重現腳本）、突變測試記下的原始碼行、import 順序證據缺口訊息裡的路徑，以及 CLI 崩潰時印出的訊息裡。這些文字經過 `redact_secrets` 之後不再含有不可見字元，所以 JSON 報告裡的測試輸出也不再含有不可見字元；正常文字裡的不可見字元也一樣會被拿掉，例如 emoji 序列裡的 ZWJ 與波斯文裡的 ZWNJ（#457）。
+
 ## [0.19.5] - 2026-12-20
 
 ### 資安
