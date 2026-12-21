@@ -443,8 +443,9 @@ def _decision(rules, command):
     # 推送一個版本 tag 的確切形式要問：權限提示就是那次發布的同意（open-items 73）
     # The exact form of pushing one version tag asks: the permission prompt is the consent for that release
     ("git push origin v0.19.6", "ask"),
-    # tag 前後多了東西（強制推送、多個 ref、-u）、所有 tag、刪除與 refspec 仍然擋下
-    # Anything before or after the tag (a force push, more refs, -u), every tag, deletions and refspecs stay denied
+    # tag 前後以空白多接一個參數（強制推送、多個 ref、-u）、所有 tag、刪除、refspec、URL remote 與 upstream 仍然擋下
+    # A space-separated extra argument before or after the tag (a force push, more refs, -u), every tag, deletions,
+    # refspecs, URL remotes and upstream stay denied
     ("git push -f origin v0.19.6", "deny"),
     ("git push --force-with-lease origin v0.19.6", "deny"),
     ("git push origin v0.19.6 --force", "deny"),
@@ -455,6 +456,13 @@ def _decision(rules, command):
     ("git push origin v0.19.6:v0.19.6", "deny"),
     ("git push origin --delete v0.19.6", "deny"),
     ("git push origin master", "deny"),
+    ("git push https://github.com/x/y v0.19.6", "deny"),
+    ("git push git@github.com:x/y v0.19.6", "deny"),
+    ("git push upstream v0.19.6", "deny"),
+    # 已知限制：以 tab 分隔的參數對不上兩條 deny，落到 ask（仍然會跳權限提示，不會直接放行）
+    # A known limit: an argument separated by a tab matches neither deny and falls to ask (still a permission prompt,
+    # never a silent pass)
+    ("git push origin v0.19.6\t--force", "ask"),
     # 分支照舊由允許清單放行 ／ Branches are still allowed by the allow list
     ("git push -u origin fix/x", "allow"),
 ])

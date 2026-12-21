@@ -39,6 +39,7 @@
       "Bash(git push *refs/tags/*)",
       "Bash(git push * * v*)",
       "Bash(git push * v* *)",
+      "Bash(git push upstream *)",
       "Bash(git push *--all*)",
       "Bash(git push *--mirror*)",
       "Bash(git push *--delete*)"
