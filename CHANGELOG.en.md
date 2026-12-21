@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- `untrusted_block` and `untrusted_model_block` are removed from `vibeharness.core.sanitize`: nothing in the package calls them any more, and `ask` / `ask_text` use `channel_block`. Code that wraps a channel itself calls `channel_block(CODE_CHANNEL, neutralize_channel_text(text), nonce)` instead (`MODEL_CHANNEL` for the model-output channel), with the same result (#464).
+
 ### Fixed
 
 - `redact_secrets` removes invisible characters (`strip_invisible`) before it matches: a zero-width space, a word joiner, a BOM or a bidi control inside a credential no longer lets a pattern match only its first half and leave the rest in the output of executed tests (failure reason, traceback, stdout, stderr and the reproduction script), in the source lines a mutant records, in the paths an import-order evidence gap message shows, or in the message the CLI prints on a crash. That text holds no invisible characters once through `redact_secrets`, so neither does the test output in the JSON report; invisible characters in ordinary text are removed too, such as the ZWJ in an emoji sequence or the ZWNJ in Persian text (#457).
