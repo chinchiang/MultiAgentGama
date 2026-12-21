@@ -37,14 +37,16 @@
       "Bash(git push *--tags*)",
       "Bash(git push *--follow-tags*)",
       "Bash(git push *refs/tags/*)",
-      "Bash(git push * v*)",
+      "Bash(git push * * v*)",
+      "Bash(git push * v* *)",
       "Bash(git push *--all*)",
       "Bash(git push *--mirror*)",
       "Bash(git push *--delete*)"
     ],
     "ask": [
       "Bash(gh pr merge * --merge)",
-      "Bash(git stash drop *)"
+      "Bash(git stash drop *)",
+      "Bash(git push origin v*)"
     ]
   }
 }
