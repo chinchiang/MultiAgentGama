@@ -22,6 +22,8 @@ from itertools import accumulate
 from functools import lru_cache
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
+from vibeharness.core.i18n import bi
+
 # 一般渲染下看不見、卻能夾帶指令或走私位元組的字元
 # （OWASP LLM01:2026 緩解措施 #5）：Unicode 標籤區塊、變體選擇器（含用於
 # 位元組走私的補充區）、零寬字元、雙向控制字元（Trojan Source）、其他不可見的格式字元，
@@ -1168,6 +1170,29 @@ def _hot_lines(text: str, lines: List[str]) -> Dict[int, _Roles]:
         pos = starts[idx + 1]
 
 
+# 兩種通道的名稱；真正的開頭／結尾標籤帶一個 nonce 屬性（channel_open／channel_close），內容寫不出它（GHSA-2mvq-w5j8-w44f）
+# The two channels' names; the real opening/closing tags carry a nonce attribute (channel_open / channel_close) that
+# the content cannot spell (GHSA-2mvq-w5j8-w44f)
+CODE_CHANNEL = "untrusted_target_code"
+MODEL_CHANNEL = "untrusted_model_output"
+# 兩個名稱共同的第一個字：樣式由它開頭，find_injection_markers 也只看含有它的行
+# The first word both names share: the patterns start with it, and find_injection_markers only reads lines holding it
+_CHANNEL_LEAD = CODE_CHANNEL.split("_")[0]
+if not MODEL_CHANNEL.startswith(_CHANNEL_LEAD + "_"):
+    raise ValueError(bi(f"MODEL_CHANNEL {MODEL_CHANNEL!r} 要和 CODE_CHANNEL 以同一個字 {_CHANNEL_LEAD!r} 開頭",
+                        f"MODEL_CHANNEL {MODEL_CHANNEL!r} must start with the same word as CODE_CHANNEL, {_CHANNEL_LEAD!r}"))
+
+
+def _channel_name_pattern(sep: str) -> str:
+    """兩種通道的名稱在樣式裡的寫法：共同的第一個字，再接其中一種通道其餘的字，字與字之間是 sep（偵測與中和各用自己的
+    分隔字元）。名稱只寫在 CODE_CHANNEL／MODEL_CHANNEL；兩個名稱以同一個字 _CHANNEL_LEAD 開頭（import 時檢查）。
+    The two channels' names as a pattern: their shared first word, then the remaining words of either channel, with
+    sep between words (reporting and neutralizing each use their own separator). The names are spelled only in
+    CODE_CHANNEL / MODEL_CHANNEL; both start with the same word, _CHANNEL_LEAD (checked at import)."""
+    rests = [name[len(_CHANNEL_LEAD) + 1:].split("_") for name in (CODE_CHANNEL, MODEL_CHANNEL)]
+    return re.escape(_CHANNEL_LEAD) + sep + "(?:" + "|".join(sep.join(map(re.escape, rest)) for rest in rests) + ")"
+
+
 # 目標裡像通道標籤的文字（GHSA-2mvq-w5j8-w44f）：比對前每行已做 NFKC、去掉組合字元、casefold，所以全形字母、數學粗體字母、
 # 組合重音的寫法都對得上。名稱前要有標籤開頭：< 、&lt;、數字實體 &#60; 與 &#x3c;、URL 編碼 %3c、單書名號 U+2039、
 # U+3008 或 U+27E8（全形與小型的 < 經 NFKC 變成 <，U+2329 變成 U+3008），斜線前可以有跳脫用的反斜線；所以只寫通道名稱的
@@ -1184,10 +1209,10 @@ def _hot_lines(text: str, lines: List[str]) -> Dict[int, _Roles]:
 # a generic type, a component name or a custom element (List<UntrustedModelOutput>, <untrusted-target-code-view>)
 # does not count, while a closing tag whose name runs straight into --> does. Cyrillic and other look-alikes are left
 # alone by NFKC and do not match (a known limit)
-_TAG_WORD_SEP = r"[^a-z0-9]+"
+_REPORT_TAG_SEP = r"[^a-z0-9]+"
 _CHANNEL_TAG_MARKER_RE = re.compile(
-    r"(?:<|&lt;|&#0*60;|&#x0*3c;|%3c|\u2039|\u3008|\u27e8)\s*(?:\\?/\s*)?untrusted" + _TAG_WORD_SEP
-    + r"(?:target" + _TAG_WORD_SEP + r"code|model" + _TAG_WORD_SEP + r"output)(?!\w|[.\-]\w)")
+    r"(?:<|&lt;|&#0*60;|&#x0*3c;|%3c|\u2039|\u3008|\u27e8)\s*(?:\\?/\s*)?" + _channel_name_pattern(_REPORT_TAG_SEP)
+    + r"(?!\w|[.\-]\w)")
 
 
 def _folded_for_tags(text: str) -> str:
@@ -1246,7 +1271,7 @@ def find_injection_markers(text: str) -> List[Tuple[int, str]]:
     # Text that looks like a channel tag, at most one per line; a line that already has a phrase hit is not counted twice
     already = {line for line, _ in hits}
     for idx, line in enumerate(_folded_for_tags(clean).split("\n")):
-        if idx + 1 in already or "untrusted" not in line:
+        if idx + 1 in already or _CHANNEL_LEAD not in line:
             continue
         tag = _CHANNEL_TAG_MARKER_RE.search(line)
         if tag:
@@ -1260,11 +1285,6 @@ def prepare_untrusted_code(text: str) -> str:
     return redact_secrets(text)
 
 
-# 兩種通道的名稱；真正的開頭／結尾標籤帶一個 nonce 屬性（channel_open／channel_close），內容寫不出它（GHSA-2mvq-w5j8-w44f）
-# The two channels' names; the real opening/closing tags carry a nonce attribute (channel_open / channel_close) that
-# the content cannot spell (GHSA-2mvq-w5j8-w44f)
-CODE_CHANNEL = "untrusted_target_code"
-MODEL_CHANNEL = "untrusted_model_output"
 # nonce 的十六進位字元數（128 位元）。nonce 由內容決定、算法公開（快取與 prompt_sha256 因此可重現），所以目標若想
 # 讓內容含有它自己的 nonce，只能暴力搜尋；128 位元讓這件事不可行，碰巧出現在內容裡的機率也可以忽略
 # The nonce's hex digits (128 bits). The nonce is set by the content with a public algorithm (which keeps the cache
@@ -1336,10 +1356,10 @@ def untrusted_code_policy(nonce: str) -> str:
 # (see neutralize_channel_text), so `untrusted_\u200btarget_code` matches too. The letters must be ASCII: spellings with
 # fullwidth letters, look-alikes, combining marks or other separators do not match, and the nonce the real tags carry
 # is what stops them
-_TAG_SEP = r"[_\-\s\uff3f\uff0d]*"
+_NEUTRALIZE_TAG_SEP = r"[_\-\s\uff3f\uff0d]*"
 _CHANNEL_TAG_RE = re.compile(
-    r"[<\uff1c\ufe64]\s*(?:\\?[/\uff0f]\s*)?untrusted" + _TAG_SEP + r"(?:target" + _TAG_SEP + r"code|model" + _TAG_SEP
-    + r"output)\b[^<>\uff1c\uff1e\ufe64\ufe65]*[>\uff1e\ufe65]?", re.I)
+    r"[<\uff1c\ufe64]\s*(?:\\?[/\uff0f]\s*)?" + _channel_name_pattern(_NEUTRALIZE_TAG_SEP)
+    + r"\b[^<>\uff1c\uff1e\ufe64\ufe65]*[>\uff1e\ufe65]?", re.I)
 
 
 def neutralize_channel_text(content: str) -> str:
