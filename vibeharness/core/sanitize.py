@@ -22,6 +22,8 @@ from itertools import accumulate
 from functools import lru_cache
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
+from vibeharness.core.i18n import bi
+
 # 一般渲染下看不見、卻能夾帶指令或走私位元組的字元
 # （OWASP LLM01:2026 緩解措施 #5）：Unicode 標籤區塊、變體選擇器（含用於
 # 位元組走私的補充區）、零寬字元、雙向控制字元（Trojan Source）、其他不可見的格式字元，
@@ -1173,17 +1175,22 @@ def _hot_lines(text: str, lines: List[str]) -> Dict[int, _Roles]:
 # the content cannot spell (GHSA-2mvq-w5j8-w44f)
 CODE_CHANNEL = "untrusted_target_code"
 MODEL_CHANNEL = "untrusted_model_output"
+# 兩個名稱共同的第一個字：樣式由它開頭，find_injection_markers 也只看含有它的行
+# The first word both names share: the patterns start with it, and find_injection_markers only reads lines holding it
+_CHANNEL_LEAD = CODE_CHANNEL.split("_")[0]
+if not MODEL_CHANNEL.startswith(_CHANNEL_LEAD + "_"):
+    raise ValueError(bi(f"MODEL_CHANNEL {MODEL_CHANNEL!r} 要和 CODE_CHANNEL 以同一個字 {_CHANNEL_LEAD!r} 開頭",
+                        f"MODEL_CHANNEL {MODEL_CHANNEL!r} must start with the same word as CODE_CHANNEL, {_CHANNEL_LEAD!r}"))
 
 
 def _channel_name_pattern(sep: str) -> str:
     """兩種通道的名稱在樣式裡的寫法：共同的第一個字，再接其中一種通道其餘的字，字與字之間是 sep（偵測與中和各用自己的
-    分隔字元）。名稱只寫在 CODE_CHANNEL／MODEL_CHANNEL；兩個名稱要以同一個字開頭（untrusted）。
+    分隔字元）。名稱只寫在 CODE_CHANNEL／MODEL_CHANNEL；兩個名稱以同一個字 _CHANNEL_LEAD 開頭（import 時檢查）。
     The two channels' names as a pattern: their shared first word, then the remaining words of either channel, with
     sep between words (reporting and neutralizing each use their own separator). The names are spelled only in
-    CODE_CHANNEL / MODEL_CHANNEL; both start with the same word (untrusted)."""
-    lead = CODE_CHANNEL.split("_")[0]
-    rests = [name[len(lead) + 1:].split("_") for name in (CODE_CHANNEL, MODEL_CHANNEL)]
-    return re.escape(lead) + sep + "(?:" + "|".join(sep.join(map(re.escape, rest)) for rest in rests) + ")"
+    CODE_CHANNEL / MODEL_CHANNEL; both start with the same word, _CHANNEL_LEAD (checked at import)."""
+    rests = [name[len(_CHANNEL_LEAD) + 1:].split("_") for name in (CODE_CHANNEL, MODEL_CHANNEL)]
+    return re.escape(_CHANNEL_LEAD) + sep + "(?:" + "|".join(sep.join(map(re.escape, rest)) for rest in rests) + ")"
 
 
 # 目標裡像通道標籤的文字（GHSA-2mvq-w5j8-w44f）：比對前每行已做 NFKC、去掉組合字元、casefold，所以全形字母、數學粗體字母、
@@ -1264,7 +1271,7 @@ def find_injection_markers(text: str) -> List[Tuple[int, str]]:
     # Text that looks like a channel tag, at most one per line; a line that already has a phrase hit is not counted twice
     already = {line for line, _ in hits}
     for idx, line in enumerate(_folded_for_tags(clean).split("\n")):
-        if idx + 1 in already or "untrusted" not in line:
+        if idx + 1 in already or _CHANNEL_LEAD not in line:
             continue
         tag = _CHANNEL_TAG_MARKER_RE.search(line)
         if tag:
