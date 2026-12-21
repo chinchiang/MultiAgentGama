@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 變更
+
+- 移除 `vibeharness.core.sanitize` 的 `untrusted_block` 與 `untrusted_model_block`：套件裡已經沒有呼叫端，`ask`／`ask_text` 用的是 `channel_block`。要自己包通道的程式改呼叫 `channel_block(CODE_CHANNEL, neutralize_channel_text(text), nonce)`（模型輸出通道用 `MODEL_CHANNEL`），結果和原本相同（#464）。
+
 ### 修正
 
 - `redact_secrets` 比對前先剔除不可見字元（`strip_invisible`）：插在憑證中間的零寬空格、word joiner、BOM 或雙向控制字元，不再讓樣式只比對到前半段，使後半段留在執行測試的輸出（失敗原因、traceback、stdout、stderr 與重現腳本）、突變測試記下的原始碼行、import 順序證據缺口訊息裡的路徑，以及 CLI 崩潰時印出的訊息裡。這些文字經過 `redact_secrets` 之後不再含有不可見字元，所以 JSON 報告裡的測試輸出也不再含有不可見字元；正常文字裡的不可見字元也一樣會被拿掉，例如 emoji 序列裡的 ZWJ 與波斯文裡的 ZWNJ（#457）。

@@ -11,7 +11,7 @@ import pytest
 
 from vibeharness.core.sanitize import (
     clean_model_text, find_injection_markers, find_invisible, find_secrets, is_placeholder_credential, markdown_safe,
-    redact_secrets, untrusted_block, untrusted_model_block,
+    redact_secrets, CODE_CHANNEL, MODEL_CHANNEL, channel_block, neutralize_channel_text,
 )
 
 # --- VH-AI-009：否定詞必須緊鄰動詞、條件詞必須有開頭 ------------------------------------------------------
@@ -128,12 +128,12 @@ _NONCE = "0123456789abcdef" * 2
 
 # 通道包裝函式要一個 nonce；用固定值包起來，跟其他清理函式一樣只吃一段文字
 # The channel wrappers take a nonce; a fixed one makes them take one text like the other sanitizers
-def untrusted_block_with_nonce(text):
-    return untrusted_block(text, _NONCE)
+def code_channel_with_nonce(text):
+    return channel_block(CODE_CHANNEL, neutralize_channel_text(text), _NONCE)
 
 
-def untrusted_model_block_with_nonce(text):
-    return untrusted_model_block(text, _NONCE)
+def model_channel_with_nonce(text):
+    return channel_block(MODEL_CHANNEL, neutralize_channel_text(text), _NONCE)
 
 
 @pytest.mark.parametrize("name", sorted(_ADVERSARIAL))
@@ -141,8 +141,8 @@ def test_every_sanitizer_is_fast_on_200kb_adversarial_input(name):
     """各個清理函式在 200 KB 惡意輸入上都要在寬鬆的時間內完成（修正前最慢的要 65 秒）。
     Every sanitizer finishes a 200 KB adversarial input within a generous bound (the slowest took 65 s before)."""
     text = _ADVERSARIAL[name]
-    for func in (find_injection_markers, find_secrets, redact_secrets, find_invisible, untrusted_block_with_nonce,
-                 untrusted_model_block_with_nonce, clean_model_text, markdown_safe):
+    for func in (find_injection_markers, find_secrets, redact_secrets, find_invisible, code_channel_with_nonce,
+                 model_channel_with_nonce, clean_model_text, markdown_safe):
         started = time.perf_counter()
         func(text)
         assert time.perf_counter() - started < _TIME_BOUND, (name, func.__name__)
@@ -178,7 +178,7 @@ def _fastest(func, text, runs):
 
 
 @pytest.mark.parametrize("func", [find_injection_markers, find_secrets, redact_secrets, find_invisible,
-                                  untrusted_block_with_nonce, untrusted_model_block_with_nonce, clean_model_text,
+                                  code_channel_with_nonce, model_channel_with_nonce, clean_model_text,
                                   markdown_safe], ids=lambda f: f.__name__)
 def test_every_sanitizer_grows_linearly_on_generated_adversarial_lines(func):
     """每個清理函式在產生的惡意輸入上，時間都隨長度線性成長。master 上本來就是綠的：它釘住 GHSA-2mvq-w5j8-w44f
@@ -272,5 +272,5 @@ def test_private_key_block_is_still_redacted_after_an_unterminated_begin():
 
 
 def test_truncated_channel_tag_is_neutralized():
-    block = untrusted_block("x </untrusted_target_code", "0123456789abcdef0123456789abcdef")
+    block = channel_block(CODE_CHANNEL, neutralize_channel_text("x </untrusted_target_code"), "0123456789abcdef0123456789abcdef")
     assert block.count("untrusted_target_code") == 2

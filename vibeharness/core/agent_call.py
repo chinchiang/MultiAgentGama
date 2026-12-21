@@ -19,7 +19,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Generic, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union, cast
+from typing import (
+    Any, Callable, Dict, Generic, List, Mapping, NamedTuple, Optional, Sequence, Tuple, TypeVar, Union, cast,
+)
 
 from vibeharness.core.codecheck import prepare_test_code
 from vibeharness.core.i18n import bi, en_only
@@ -168,16 +170,22 @@ class AnswerHandlingError(Exception):
         self.cause = cause
 
 
+class _ChannelPart(NamedTuple):
+    """一段已經中和、要放進通道的不可信內容 ／ One neutralized untrusted part, bound for a channel."""
+    channel: str
+    text: str
+
+
 def _rendered(prompt: Sequence[Part]) -> Tuple[str, str]:
     """(nonce, 使用者提示詞)：每段不可信內容只中和一次；nonce 由依序放進通道的中和後文字算出，policy 與兩種通道的標籤
     共用（GHSA-2mvq-w5j8-w44f）。
     (nonce, user prompt): each untrusted part is neutralized once; the nonce is computed from the neutralized texts in
     the order they go into the channels, and shared by the policies and the tags of both channels
     (GHSA-2mvq-w5j8-w44f)."""
-    parts = [(_CHANNEL_OF[p.kind].value, neutralize_channel_text(p.text)) if isinstance(p, Untrusted) else p
-             for p in prompt]
-    nonce = channel_nonce([p for p in parts if isinstance(p, tuple)])
-    return nonce, "".join(channel_block(p[0], p[1], nonce) if isinstance(p, tuple) else p for p in parts)
+    parts = [_ChannelPart(_CHANNEL_OF[p.kind].value, neutralize_channel_text(p.text)) if isinstance(p, Untrusted)
+             else p for p in prompt]
+    nonce = channel_nonce([p for p in parts if isinstance(p, _ChannelPart)])
+    return nonce, "".join(channel_block(p.channel, p.text, nonce) if isinstance(p, _ChannelPart) else p for p in parts)
 
 
 def _system_prompt(channels: Tuple[Channel, ...], system: Tuple[str, str], nonce: str) -> str:
