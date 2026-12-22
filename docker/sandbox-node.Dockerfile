@@ -15,7 +15,11 @@
 # Base image pinned by its multi-arch index digest (supply-chain hardening); bump tag and digest together
 # (Dependabot's docker ecosystem proposes bumps):
 #   docker buildx imagetools inspect node:22-slim
-FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+
+# 執行測試只需要 Node。 ／ Only Node is required at runtime.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
 ENV NODE_ENV=test \
     NODE_OPTIONS=
