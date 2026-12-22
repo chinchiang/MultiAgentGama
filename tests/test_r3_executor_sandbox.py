@@ -201,11 +201,11 @@ def _chain(depth, leaf):
 
 
 def test_deep_helper_chain_is_walked_without_recursion():
-    assert check_test_code(_chain(3000, "assert 1")) == (True, None)
+    assert check_test_code(_chain(3000, "assert __name__")) == (True, None)
     ok, problem = check_test_code(_chain(3000, "pass"))
     assert not ok and "without any assertion" in problem
     methods = "".join(f"    def m{i}(self):\n        self.m{i + 1}()\n" for i in range(3000))
-    cls = f"class TestDeep:\n{methods}    def m3000(self):\n        assert 1\n    def test_a(self):\n        self.m0()\n"
+    cls = f"class TestDeep:\n{methods}    def m3000(self):\n        assert __name__\n    def test_a(self):\n        self.m0()\n"
     assert check_test_code(cls) == (True, None)
 
 

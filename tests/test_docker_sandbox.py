@@ -342,7 +342,7 @@ def test_container_records_an_import_through_an_entry_another_module_added(tmp_p
     (target / "lib").mkdir()
     (target / "lib" / "helper.py").write_text("X = 1\n", encoding="utf-8")
     suite = TestSuiteExecutor(DockerSandbox(timeout_seconds=120)).execute_test_suite([
-        _test("A", "import scripts.adder\n\ndef test_a():\n    assert True\n"),
+        _test("A", "import scripts.adder\n\ndef test_a():\n    assert scripts.adder.__file__\n"),
         _test("B", "import helper\n\ndef test_b():\n    assert helper.X == 1\n"),
     ], working_dir=str(target))
     assert [r.status for r in suite.results] == [TestStatus.PASSED, TestStatus.PASSED], [

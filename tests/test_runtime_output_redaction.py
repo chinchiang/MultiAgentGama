@@ -41,7 +41,7 @@ _THREAT = ThreatItem(
 )
 _TEST = GeneratedTest(
     test_id="BB-1", test_type="blackbox_security", target_component="svc.connect", title="config tampering probe",
-    code="def test_a():\n    assert False\n", rationale="r", expected_outcome="e", source_ref="T1",
+    code="def test_a():\n    assert not __name__\n", rationale="r", expected_outcome="e", source_ref="T1",
 )
 
 
@@ -238,7 +238,7 @@ def test_mutant_result_redacts_secrets_from_source_lines(tmp_path):
         suggested_test_scenario="s",
     )
     test = GeneratedTest(test_id="T1", test_type="whitebox_unit", target_component="check", title="t",
-                         rationale="r", expected_outcome="pass", code="def test_check():\n    assert True\n",
+                         rationale="r", expected_outcome="pass", code="def test_check():\n    assert __name__\n",
                          source_ref="F1")
     result = TestExecutionResult(test_id="T1", test_type="whitebox_unit", status="PASSED")
 
@@ -314,7 +314,7 @@ def test_a_key_split_by_an_invisible_character_in_a_mutated_line_is_redacted_who
         suggested_test_scenario="s",
     )
     test = GeneratedTest(test_id="T1", test_type="whitebox_unit", target_component="check", title="t",
-                         rationale="r", expected_outcome="pass", code="def test_check():\n    assert True\n",
+                         rationale="r", expected_outcome="pass", code="def test_check():\n    assert __name__\n",
                          source_ref="F1")
     result = TestExecutionResult(test_id="T1", test_type="whitebox_unit", status="PASSED")
     report = run_mutation_testing(lambda tests, work, timeout: "survived", [test], [result], [finding], [symbol],

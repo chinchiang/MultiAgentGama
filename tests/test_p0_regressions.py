@@ -41,7 +41,7 @@ def executor():
 
 def test_syntax_error_does_not_poison_other_tests(executor, tmp_path):
     results = executor.execute_test_suite([
-        _test("OK", "def test_ok():\n    assert True"),
+        _test("OK", "def test_ok():\n    assert __name__"),
         _test("BROKEN", "def test_b(:\n    pass"),
     ], working_dir=str(tmp_path)).results
     ok, broken = results
@@ -123,7 +123,7 @@ def test_the_python_paths_are_logged_once_per_run_and_again_after_a_reset(tmp_pa
     and the next run after reset_run_state does."""
     (tmp_path / "app").mkdir()
     executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60), python_paths=("app",))
-    suite = [_test("A", "def test_a():\n    assert True", test_type="whitebox_unit")]
+    suite = [_test("A", "def test_a():\n    assert __name__", test_type="whitebox_unit")]
     with caplog.at_level("INFO", logger="VibeHarness.TestExecutor"):
         executor.execute_test_suite(suite, working_dir=str(tmp_path))
         executor.execute_test_suite(suite, working_dir=str(tmp_path))
@@ -213,7 +213,7 @@ def test_each_added_test_directory_is_logged_once_per_run(executor, tmp_path, ca
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     (tests_dir / "test_b.py").write_text("x = 1\n", encoding="utf-8")
-    suite = [_test("A", "def test_a():\n    assert True", test_type="whitebox_unit")]
+    suite = [_test("A", "def test_a():\n    assert __name__", test_type="whitebox_unit")]
     with caplog.at_level("INFO", logger="VibeHarness.TestExecutor"):
         executor.execute_test_suite(suite, working_dir=str(tmp_path))
         executor.execute_test_suite(suite, working_dir=str(tmp_path))
@@ -229,7 +229,7 @@ def test_the_next_run_logs_the_test_directory_again(executor, tmp_path, caplog):
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
     (tests_dir / "test_b.py").write_text("x = 1\n", encoding="utf-8")
-    suite = [_test("A", "def test_a():\n    assert True", test_type="whitebox_unit")]
+    suite = [_test("A", "def test_a():\n    assert __name__", test_type="whitebox_unit")]
     with caplog.at_level("INFO", logger="VibeHarness.TestExecutor"):
         executor.execute_test_suite(suite, working_dir=str(tmp_path))
         executor.reset_run_state()
@@ -318,8 +318,8 @@ def test_unparseable_junit_report_is_not_reported_as_no_tests_collected(executor
 
     monkeypatch.setattr(executor.sandbox, "execute_pytest_files", broken_report)
     results = executor.execute_test_suite([
-        _test("A", "def test_a():\n    assert True"),
-        _test("B", "def test_b():\n    assert True"),
+        _test("A", "def test_a():\n    assert __name__"),
+        _test("B", "def test_b():\n    assert __name__"),
     ], working_dir=str(tmp_path)).results
     assert [r.status for r in results] == [TestStatus.ERROR, TestStatus.ERROR]
     for r in results:
@@ -335,8 +335,8 @@ def test_rerun_report_parse_failure_is_reported_honestly(executor, tmp_path, mon
 
     monkeypatch.setattr(executor.sandbox, "execute_pytest_files", batch_times_out_then_bad_report)
     results = executor.execute_test_suite([
-        _test("A", "def test_a():\n    assert True"),
-        _test("B", "def test_b():\n    assert True"),
+        _test("A", "def test_a():\n    assert __name__"),
+        _test("B", "def test_b():\n    assert __name__"),
     ], working_dir=str(tmp_path)).results
     assert [r.status for r in results] == [TestStatus.ERROR, TestStatus.ERROR]
     for r in results:
@@ -363,7 +363,7 @@ def test_broken_target_import_is_attributed_to_the_target(executor, tmp_path):
 
 def test_test_side_import_error_still_blames_the_test(executor, tmp_path):
     results = executor.execute_test_suite(
-        [_test("A", "import definitely_missing_mod\n\ndef test_a():\n    assert True")],
+        [_test("A", "import definitely_missing_mod\n\ndef test_a():\n    assert __name__")],
         working_dir=str(tmp_path),
     ).results
     r = results[0]
@@ -448,8 +448,8 @@ def test_import_error_inside_test_is_error_not_exploit(executor, tmp_path):
 
 def test_duplicate_ids_and_function_names_run_independently(executor, tmp_path):
     results = executor.execute_test_suite([
-        _test("WB-TEST-01", "def test_x():\n    assert False", "whitebox_unit"),
-        _test("WB-TEST-01", "def test_x():\n    assert True", "whitebox_unit"),
+        _test("WB-TEST-01", "def test_x():\n    assert not __name__", "whitebox_unit"),
+        _test("WB-TEST-01", "def test_x():\n    assert __name__", "whitebox_unit"),
     ], working_dir=str(tmp_path)).results
     assert [r.status for r in results] == [TestStatus.FAILED, TestStatus.PASSED]
     assert [r.test_id for r in results] == ["WB-TEST-01", "WB-TEST-01-2"]
@@ -467,10 +467,10 @@ def test_metadata_newlines_cannot_inject_code(executor, tmp_path):
     a newline in title/target_component would escape it and add unvalidated code."""
     injected = _test(
         "INJ",
-        "def test_ok():\n    assert True",
+        "def test_ok():\n    assert __name__",
     )
     injected = injected.model_copy(update={
-        "title": "nice\ndef test_evicted():\n    assert False",
+        "title": "nice\ndef test_evicted():\n    assert not __name__",
         "target_component": "x\nimport os\nassert os is None or True",
     })
     results = executor.execute_test_suite([injected], working_dir=str(tmp_path)).results
@@ -526,7 +526,7 @@ def test_partially_skipped_module_is_not_run(tmp_path):
         "</testsuite>"
     )
     executor = TestSuiteExecutor(_FakeSandbox(batch_exit=0, individual_junit=junit))
-    results = executor.execute_test_suite([_test("A", "def test_a():\n    assert True")], working_dir=str(tmp_path)).results
+    results = executor.execute_test_suite([_test("A", "def test_a():\n    assert __name__")], working_dir=str(tmp_path)).results
     # 部分被跳過的模組整個算未執行（GHSA-633v-7mmg-xf2h）；之前是 PASSED 加一句說明
     # A partly skipped module is not run as a whole (GHSA-633v-7mmg-xf2h); it used to be PASSED with a note
     assert results[0].status == TestStatus.SKIPPED and results[0].is_not_run
@@ -588,7 +588,7 @@ def test_a_module_with_a_skipped_case_is_not_run(how):
 
 def test_single_module_timeout_says_so_instead_of_no_report(tmp_path):
     executor = TestSuiteExecutor(_FakeSandbox(timeout_seconds=60))
-    results = executor.execute_test_suite([_test("A", "def test_a():\n    assert True")], working_dir=str(tmp_path)).results
+    results = executor.execute_test_suite([_test("A", "def test_a():\n    assert __name__")], working_dir=str(tmp_path)).results
     assert results[0].status == TestStatus.ERROR
     assert "timed out" in results[0].failure_reason and "no per-test report" in results[0].failure_reason
 
@@ -597,8 +597,8 @@ def test_rerun_budget_is_capped_by_the_batch_budget(tmp_path):
     sandbox = _FakeSandbox(timeout_seconds=0)
     executor = TestSuiteExecutor(sandbox, per_test_timeout_seconds=30)
     results = executor.execute_test_suite([
-        _test("A", "def test_a():\n    assert True"),
-        _test("B", "def test_b():\n    assert True"),
+        _test("A", "def test_a():\n    assert __name__"),
+        _test("B", "def test_b():\n    assert __name__"),
     ], working_dir=str(tmp_path)).results
     # 批次逾時且（為零的）重跑預算立刻耗盡：沒有任何模組被重跑
     # The batch timed out and the (zero) rerun budget is exhausted immediately: no module is re-run
@@ -615,7 +615,7 @@ def test_non_assertion_crash_in_blackbox_is_failure_but_not_exploit(executor, tm
 
 
 def test_sandbox_does_not_write_into_target(executor, tmp_path):
-    executor.execute_test_suite([_test("A", "def test_a():\n    assert True")], working_dir=str(tmp_path), collect_coverage=True)
+    executor.execute_test_suite([_test("A", "def test_a():\n    assert __name__")], working_dir=str(tmp_path), collect_coverage=True)
     assert os.listdir(tmp_path) == []
 
 
@@ -630,13 +630,13 @@ def test_heal_keeps_valid_code_with_leading_imports():
 
 def test_heal_strips_markdown_fences():
     gen = WhiteboxTestGenerator(LLMGateway(CONFIG, execution_mode="mock"))
-    fenced = "```python\ndef test_real():\n    assert True\n```"
-    assert gen._validate_and_heal(fenced, "finding WB-F-001") == ("def test_real():\n    assert True", None)
+    fenced = "```python\ndef test_real():\n    assert __name__\n```"
+    assert gen._validate_and_heal(fenced, "finding WB-F-001") == ("def test_real():\n    assert __name__", None)
 
 
 def test_check_test_code_requires_test_function():
     assert check_test_code("def helper():\n    pass") == (False, "no top-level test_ function defined")
-    assert check_test_code("def test_a():\n    assert 1")[0] is True
+    assert check_test_code("def test_a():\n    assert __name__")[0] is True
     assert strip_code_fences("no fences") == "no fences"
 
 
@@ -656,7 +656,7 @@ def test_check_test_code_accepts_class_based_tests():
 def test_check_test_code_survives_null_bytes_and_deep_nesting():
     is_valid, problem = check_test_code("def test_a():\n    assert 1\x00")
     assert not is_valid and "syntax error" in problem
-    is_valid, problem = check_test_code("def test_a():\n" + "    if True:\n" * 2000 + "        assert 1\n")
+    is_valid, problem = check_test_code("def test_a():\n" + "    if True:\n" * 2000 + "        assert __name__\n")
     assert not is_valid and "syntax error" in problem
 
 
@@ -778,13 +778,13 @@ def test_a_renamed_or_dotted_pytest_import_still_refers_to_pytest(imports, body)
 
 @pytest.mark.parametrize("source, name", [
     ("def testvacuous():\n    pass\n", "testvacuous"),
-    ("class TestA:\n    def test_real(self):\n        assert True\n\n    def testv(self):\n        pass\n", "TestA.testv"),
-    ("class TestA:\n    def test_real(self):\n        assert True\n\n"
+    ("class TestA:\n    def test_real(self):\n        assert __name__\n\n    def testv(self):\n        pass\n", "TestA.testv"),
+    ("class TestA:\n    def test_real(self):\n        assert __name__\n\n"
      "    class TestB:\n        def test_nested(self):\n            pass\n", "TestA.TestB.test_nested"),
     ("import unittest\n\nclass BankCase(unittest.TestCase):\n    def test_v(self):\n        pass\n", "BankCase.test_v"),
     ("test_l = lambda: None\n", "test_l"),
     ("class Base:\n    class TestB:\n        def test_n(self):\n            pass\n\n"
-     "class TestA(Base):\n    def test_r(self):\n        assert True\n", "TestA.TestB.test_n"),
+     "class TestA(Base):\n    def test_r(self):\n        assert __name__\n", "TestA.TestB.test_n"),
     ("class TestA:\n    test_l = lambda self: None\n", "TestA.test_l"),
 ])
 def test_a_vacuous_test_that_pytest_collects_outside_the_test_underscore_rule_is_refused(source, name):
@@ -835,9 +835,9 @@ def test_helpers_pytest_does_not_collect_are_not_checked(source):
     ("TestConfig = dict(a=1)\n", "TestConfig"),
     ("def _h():\n    pass\n\ntest_alias = _h\n", "test_alias"),
     ("class _Hidden:\n    def test_v(self):\n        pass\n\nTestAlias = _Hidden\n", "TestAlias"),
-    ("def _h():\n    pass\n\ntest_a = _h\n\ndef _h():\n    assert True\n", "test_a"),
-    ("def _h(self):\n    pass\n\nclass TestA:\n    test_v = _h\n\ndef _h(self):\n    assert True\n", "TestA.test_v"),
-    ("def _h(self):\n    pass\n\nclass TestA:\n    def _h(self):\n        assert True\n\n"
+    ("def _h():\n    pass\n\ntest_a = _h\n\ndef _h():\n    assert __name__\n", "test_a"),
+    ("def _h(self):\n    pass\n\nclass TestA:\n    test_v = _h\n\ndef _h(self):\n    assert __name__\n", "TestA.test_v"),
+    ("def _h(self):\n    pass\n\nclass TestA:\n    def _h(self):\n        assert __name__\n\n"
      "    class TestB:\n        test_v = _h\n", "TestA.TestB.test_v"),
     ("class _Hidden:\n    def test_v(self):\n        pass\n\nclass TestA:\n    TestInner = _Hidden\n", "TestA.TestInner"),
 ])
@@ -859,18 +859,18 @@ def test_an_alias_to_an_asserting_function_is_refused_too():
     # 不解析別名的代價：別名指向有斷言的函式時也拒絕（在 master 上被接受，所以是紅的；#404 維護者選的粗規則）
     # The cost of not resolving aliases: an alias to an asserting function is refused too (accepted on master, so red
     # there; the coarse rule the maintainer chose for #404)
-    is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\ndef _h():\n    assert True\n\ntest_alias = _h\n")
+    is_valid, problem = check_test_code("def test_ok():\n    assert 1 + 1 == 2\n\ndef _h():\n    assert __name__\n\ntest_alias = _h\n")
     assert not is_valid
     assert "could not check whether attribute(s) test_alias are tests" in problem
 
 
 @pytest.mark.parametrize("source, name", [
     ("class Base:\n    def test_w(self):\n        pass\n\nclass TestB(Base):\n    pass\n\n"
-     "class Base:\n    def test_w(self):\n        assert True\n", "TestB"),
+     "class Base:\n    def test_w(self):\n        assert __name__\n", "TestB"),
     ("class TestA:\n    class Base:\n        def test_w(self):\n            pass\n\n"
      "    class TestB(Base):\n        pass\n", "TestA.TestB"),
-    ("def make():\n    return object\n\nclass TestC(make()):\n    def test_v(self):\n        assert 1\n", "TestC"),
-    ("class Outer:\n    class Inner:\n        pass\n\nclass TestD(Outer.Inner):\n    def test_v(self):\n        assert 1\n",
+    ("def make():\n    return object\n\nclass TestC(make()):\n    def test_v(self):\n        assert __name__\n", "TestC"),
+    ("class Outer:\n    class Inner:\n        pass\n\nclass TestD(Outer.Inner):\n    def test_v(self):\n        assert __name__\n",
      "TestD"),
 ])
 def test_a_class_whose_same_module_base_the_gate_cannot_pin_down_is_refused(source, name):
@@ -890,7 +890,7 @@ def test_a_local_name_in_a_function_does_not_make_a_module_base_unreadable():
     # once is still inherited (green on master too, #404)
     is_valid, problem = check_test_code(
         "def test_ok():\n    assert 1 + 1 == 2\n\n"
-        "class Base:\n    def test_w(self):\n        assert 1\n\n"
+        "class Base:\n    def test_w(self):\n        assert __name__\n\n"
         "def helper():\n    Base = None\n    return Base\n\n"
         "class TestB(Base):\n    pass\n"
     )
@@ -933,12 +933,12 @@ def test_a_test_function_replaced_by_a_later_binding_is_still_checked():
 
 
 @pytest.mark.parametrize("source, call", [
-    ("import os\n\ndef test_x():\n    assert 1\n    os._exit(0)\n", "os._exit"),
-    ("from os import _exit\n\ndef test_x():\n    assert 1\n    _exit(0)\n", "os._exit"),
-    ("import os as o\n\ndef test_x():\n    assert 1\n    o._exit(0)\n", "os._exit"),
-    ("import os.path\n\ndef test_x():\n    assert 1\n    os._exit(0)\n", "os._exit"),
-    ("import pytest\n\ndef test_x():\n    assert 1\n    pytest.exit('x')\n", "pytest.exit"),
-    ("from pytest import exit\n\ndef test_x():\n    assert 1\n    exit('x')\n", "pytest.exit"),
+    ("import os\n\ndef test_x():\n    assert __name__\n    os._exit(0)\n", "os._exit"),
+    ("from os import _exit\n\ndef test_x():\n    assert __name__\n    _exit(0)\n", "os._exit"),
+    ("import os as o\n\ndef test_x():\n    assert __name__\n    o._exit(0)\n", "os._exit"),
+    ("import os.path\n\ndef test_x():\n    assert __name__\n    os._exit(0)\n", "os._exit"),
+    ("import pytest\n\ndef test_x():\n    assert __name__\n    pytest.exit('x')\n", "pytest.exit"),
+    ("from pytest import exit\n\ndef test_x():\n    assert __name__\n    exit('x')\n", "pytest.exit"),
 ])
 def test_generated_tests_that_end_the_pytest_session_are_refused(source, call):
     # 結束 pytest 整個 session 的測試會讓同一批其他模組的結果全部作廢（JUnit 報告缺漏或沒寫出），所以閘門拒絕，
@@ -951,8 +951,8 @@ def test_generated_tests_that_end_the_pytest_session_are_refused(source, call):
 
 
 @pytest.mark.parametrize("source", [
-    "class R:\n    def _exit(self):\n        pass\n\ndef test_x():\n    R()._exit()\n    assert 1\n",
-    "import sys\n\ndef test_x():\n    assert 1\n    sys.exit(0)\n",
+    "class R:\n    def _exit(self):\n        pass\n\ndef test_x():\n    R()._exit()\n    assert __name__\n",
+    "import sys\n\ndef test_x():\n    assert __name__\n    sys.exit(0)\n",
 ])
 def test_an_exit_that_does_not_end_the_pytest_session_is_accepted(source):
     # 守護：其他物件上同名的 `_exit` 方法，以及 `sys.exit`（pytest 把 SystemExit 記成那個測試的失敗），都不會結束
@@ -1109,7 +1109,7 @@ def test_check_test_code_accepts_assertion_forms():
 def test_check_test_code_rejects_uncalled_helper_assertion_decoy():
     # 巢狀且從未被呼叫的輔助函式內的 assert，否則也會滿足關卡
     # An assert inside a nested, never-called helper would otherwise satisfy the gate
-    is_valid, problem = check_test_code("def test_a():\n    def unused():\n        assert False\n")
+    is_valid, problem = check_test_code("def test_a():\n    def unused():\n        assert not __name__\n")
     assert not is_valid
     assert "without any assertion" in problem
 
@@ -1500,8 +1500,8 @@ def test_hanging_test_does_not_void_the_batch(tmp_path, monkeypatch):
 
     monkeypatch.setattr(executor.sandbox, "execute_pytest_files", batch_times_out)
     results = executor.execute_test_suite([
-        _test("OK", "def test_ok():\n    assert True"),
-        _test("HANG", "import time\ndef test_hang():\n    time.sleep(60)\n    assert True"),
+        _test("OK", "def test_ok():\n    assert __name__"),
+        _test("HANG", "import time\ndef test_hang():\n    time.sleep(60)\n    assert __name__"),
         _test("BAD", "def test_bad():\n    assert 1 == 2"),
     ], working_dir=str(tmp_path)).results
     assert calls["batch_timeouts"] == 1  # 批次逾時並觸發了個別重跑 ／ the batch timed out and triggered the individual reruns
@@ -1546,8 +1546,8 @@ def test_daemonized_grandchild_cannot_hang_the_sandbox(tmp_path):
 
 def test_results_carry_their_own_output(executor, tmp_path):
     results = executor.execute_test_suite([
-        _test("A", "def test_a():\n    print('from-a')\n    assert True"),
-        _test("B", "def test_b():\n    print('from-b')\n    assert True"),
+        _test("A", "def test_a():\n    print('from-a')\n    assert __name__"),
+        _test("B", "def test_b():\n    print('from-b')\n    assert __name__"),
     ], working_dir=str(tmp_path)).results
     assert "from-a" in results[0].stdout and "from-b" not in results[0].stdout
     assert "from-b" in results[1].stdout
@@ -1678,3 +1678,38 @@ def test_verdict_exit_codes_round_trip():
         assert f"{verdict}" == str(verdict) == verdict.value
     assert Verdict.from_exit_code(4) is None and Verdict.from_exit_code(5) is None
     assert Verdict.parse("MYSTERY_STATUS") is None
+
+
+@pytest.mark.parametrize("condition", ["True", "False", "1", "(value == 2, 'message')"])
+def test_literal_assertions_do_not_defend_a_boundary(executor, tmp_path, condition):
+    code = f"def test_a():\n    value = 2\n    assert {condition}"
+    result = executor.execute_test_suite([_test("A", code)], working_dir=str(tmp_path)).results[0]
+    assert result.status == TestStatus.ERROR
+    assert "without any assertion" in result.failure_reason
+
+
+@pytest.mark.parametrize("body", [
+    "return\n    assert value", "raise ValueError\n    assert value", "if False:\n        assert value",
+    "pytest.skip('unavailable')\n    assert value", "if 0:\n        verify()", "return\n    verify()",
+])
+def test_dead_assertions_and_helper_calls_do_not_count(body):
+    code = "import pytest\ndef verify():\n    assert value\ndef test_a():\n    " + body
+    assert check_test_code(code)[0] is False
+
+
+@pytest.mark.parametrize("handler", ["AssertionError", "", "Exception", "(ValueError, AssertionError)"])
+def test_swallowed_assertion_is_not_evidence(handler):
+    code = f"def test_a():\n    try:\n        assert value\n    except {handler}:\n        pass"
+    assert not check_test_code(code)[0]
+    assert check_test_code(code.replace("pass", "raise"))[0]
+
+
+@pytest.mark.parametrize("statement", [
+    "assert.ok(true)", "if (false) throw new Error()", "if (false) { throw new Error() }",
+])
+def test_js_constant_checks_are_not_evidence(statement):
+    from vibeharness.core.codecheck import check_js_test_code
+
+    code = "test('case', () => { " + statement + "; });"
+    assert not check_js_test_code(code)[0]
+    assert check_js_test_code(code.replace("; });", "; assert.ok(result); });"))[0]

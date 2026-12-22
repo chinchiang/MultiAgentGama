@@ -37,7 +37,7 @@ def test_an_import_through_an_entry_an_earlier_module_added_is_recorded(tmp_path
     helper: B resolves only through the entry A added, which is recorded naming B, A and the entry (as a host path)."""
     _adder_target(tmp_path)
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite([
-        _test("A", "import scripts.adder\n\ndef test_a():\n    assert True\n"),
+        _test("A", "import scripts.adder\n\ndef test_a():\n    assert __name__\n"),
         _test("B", "import helper\n\ndef test_b():\n    assert helper.X == 1\n"),
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
@@ -54,7 +54,7 @@ def test_a_package_imported_through_an_entry_another_module_added_is_recorded(tm
     (tmp_path / "lib" / "pkg").mkdir()
     (tmp_path / "lib" / "pkg" / "__init__.py").write_text("P = 1\n", encoding="utf-8")
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite([
-        _test("A", "import scripts.adder\n\ndef test_a():\n    assert True\n"),
+        _test("A", "import scripts.adder\n\ndef test_a():\n    assert __name__\n"),
         _test("B", "import pkg\n\ndef test_b():\n    assert pkg.P == 1\n"),
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
@@ -106,7 +106,7 @@ def test_the_entries_the_header_inserts_never_trigger(tmp_path):
     (tmp_path / "src" / "listed.py").write_text("L = 1\n", encoding="utf-8")
     executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60), python_paths=("src",))
     suite = executor.execute_test_suite([
-        _test("A", "def test_a():\n    assert True\n"),
+        _test("A", "def test_a():\n    assert __name__\n"),
         _test("B", "import root_mod, sibling, listed\n\ndef test_b():\n    assert (root_mod.R, sibling.S, listed.L) == (1, 1, 1)\n"),
     ], working_dir=str(tmp_path))
     assert [r.status.value for r in suite.results] == ["PASSED", "PASSED"], [r.failure_reason for r in suite.results]
@@ -115,7 +115,7 @@ def test_the_entries_the_header_inserts_never_trigger(tmp_path):
 
 def _two_modules():
     return [
-        _test("A", "import scripts.adder\n\ndef test_a():\n    assert True\n"),
+        _test("A", "import scripts.adder\n\ndef test_a():\n    assert __name__\n"),
         _test("B", "import helper\n\ndef test_b():\n    assert helper.X == 1\n"),
     ]
 
@@ -226,7 +226,7 @@ def test_a_batch_timeout_with_per_module_reruns_leaves_no_module_unchecked(tmp_p
     _adder_target(tmp_path)
     executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=3), per_test_timeout_seconds=3)
     suite = executor.execute_test_suite([
-        _test("A", "import time\n\ndef test_a():\n    time.sleep(10)\n    assert True\n"),
+        _test("A", "import time\n\ndef test_a():\n    time.sleep(10)\n    assert __name__\n"),
         _test("B", "def test_b():\n    assert 1 == 1\n"),
     ], working_dir=str(tmp_path))
     assert "timed out" in (suite.results[0].failure_reason or ""), suite.results[0].failure_reason
@@ -238,7 +238,7 @@ def test_a_single_module_batch_needs_no_record(tmp_path):
     #375: a batch of one module cannot leak across modules; when it times out with no record it is not unchecked."""
     executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=2), per_test_timeout_seconds=2)
     suite = executor.execute_test_suite([
-        _test("A", "import time\n\ndef test_a():\n    time.sleep(10)\n    assert True\n"),
+        _test("A", "import time\n\ndef test_a():\n    time.sleep(10)\n    assert __name__\n"),
     ], working_dir=str(tmp_path))
     assert "timed out" in (suite.results[0].failure_reason or ""), suite.results[0].failure_reason
     assert suite.import_order.unchecked_modules == 0
@@ -338,7 +338,7 @@ def test_a_step_that_inserts_an_entry_already_added_imports_through_it_itself(tm
     not depend on order and is not recorded."""
     _adder_target(tmp_path)
     suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite([
-        _test("A", "import scripts.adder\n\ndef test_a():\n    assert True\n"),
+        _test("A", "import scripts.adder\n\ndef test_a():\n    assert __name__\n"),
         _test("B", f"import sys\nsys.path.insert(0, {str(tmp_path / 'lib')!r})\nimport helper\n\n"
                    "def test_b():\n    assert helper.X == 1\n"),
     ], working_dir=str(tmp_path))

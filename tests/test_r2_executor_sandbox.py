@@ -79,7 +79,7 @@ def test_target_load_failures_during_a_test_are_target_broken_not_defects(target
         _test("SUB_IN_TEST", "def test_a():\n    import r2_badsub\n    assert r2_badsub.x\n"),
         _test("PARSE", "import r2_app\n\ndef test_a():\n    assert r2_app.parse('x = (')\n"),
         _test("NAME", "import r2_app\n\ndef test_a():\n    assert r2_app.ne()\n"),
-        _test("TEST_IMPORT", "def test_a():\n    import missingpkg_vh_abc\n    assert 1\n"),
+        _test("TEST_IMPORT", "def test_a():\n    import missingpkg_vh_abc\n    assert __name__\n"),
     ], working_dir=str(target)).results
     by_id = {r.test_id: r for r in results}
     for test_id in ("LAZY", "SUB_IN_TARGET", "SUB_IN_TEST"):
@@ -166,7 +166,7 @@ def test_noisy_test_hits_the_cap_while_junit_and_coverage_still_work(tmp_path, m
         "def test_noisy(tmp_path):\n"
         "    with open(os.path.join(str(tmp_path), 'big.bin'), 'wb') as f:\n"
         "        f.write(b'x' * (4 * 1024 * 1024))\n"
-        "    assert True\n"
+        "    assert __name__\n"
     )
     suite = executor.execute_test_suite([
         _test("OK", "from r2_cov import add\n\ndef test_a():\n    assert add(1, 2) == 3\n"),
@@ -379,7 +379,7 @@ _RERUN_BOUND = (3.0 + 4.0) * (2 if "coverage" in sys.modules else 1)
 def test_python_rerun_timeouts_are_capped_by_the_remaining_budget(tmp_path):
     sandbox = _BatchHangsPySandbox()
     executor = TestSuiteExecutor(sandbox=sandbox, per_test_timeout_seconds=2)
-    tests = [_test(f"P{i}", f"def test_{i}():\n    assert 1\n") for i in range(3)]
+    tests = [_test(f"P{i}", f"def test_{i}():\n    assert __name__\n") for i in range(3)]
     start = time.monotonic()
     results = executor.execute_test_suite(tests, working_dir=str(tmp_path)).results
     assert sandbox.budgets == [None, 2, 1]
@@ -400,7 +400,7 @@ def test_a_batch_whose_junit_report_misses_modules_reruns_each_module(tmp_path, 
     # reruns each module on its own and each gets its own result (#405)
     (tmp_path / "quit_app.py").write_text(ending, encoding="utf-8")
     innocent = _test("A", "def test_a():\n    assert 1 + 1 == 2\n")
-    ender = _test("B", "import quit_app\n\ndef test_b():\n    quit_app.shutdown()\n    assert 1\n")
+    ender = _test("B", "import quit_app\n\ndef test_b():\n    quit_app.shutdown()\n    assert __name__\n")
     tests = [innocent, ender] if order == "a_first" else [ender, innocent]
     executor = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60))
     by_id = {r.test_id: r for r in executor.execute_test_suite(tests, working_dir=str(tmp_path)).results}
@@ -434,7 +434,7 @@ def test_a_batch_whose_junit_report_cannot_be_parsed_reruns_each_module(tmp_path
     sandbox = _GarbledBatchReportSandbox()
     executor = TestSuiteExecutor(sandbox=sandbox)
     results = executor.execute_test_suite(
-        [_test(f"P{i}", "def test_a():\n    assert 1\n") for i in range(2)], working_dir=str(tmp_path)).results
+        [_test(f"P{i}", "def test_a():\n    assert __name__\n") for i in range(2)], working_dir=str(tmp_path)).results
     assert len(sandbox.calls) == 3
     assert [r.status for r in results] == [TestStatus.PASSED, TestStatus.PASSED], [r.failure_reason for r in results]
 
@@ -462,7 +462,7 @@ def test_a_module_not_rerun_after_an_incomplete_report_names_that_cause(tmp_path
     # "after the batch timeout": nothing timed out (#405 review)
     sandbox = _NoReportThenHangsPySandbox()
     executor = TestSuiteExecutor(sandbox=sandbox, per_test_timeout_seconds=2)
-    tests = [_test(f"P{i}", f"def test_{i}():\n    assert 1\n") for i in range(3)]
+    tests = [_test(f"P{i}", f"def test_{i}():\n    assert __name__\n") for i in range(3)]
     results = executor.execute_test_suite(tests, working_dir=str(tmp_path)).results
     assert sandbox.budgets == [None, 2, 1]
     assert "incomplete batch report" in results[2].failure_reason, results[2].failure_reason
@@ -489,7 +489,7 @@ def test_a_batch_the_sandbox_failed_to_run_is_not_rerun(tmp_path):
     # rerun and every module is still a sandbox problem (#405 review)
     sandbox = _FailingSandbox()
     results = TestSuiteExecutor(sandbox=sandbox).execute_test_suite(
-        [_test(f"P{i}", "def test_a():\n    assert 1\n") for i in range(3)], working_dir=str(tmp_path)).results
+        [_test(f"P{i}", "def test_a():\n    assert __name__\n") for i in range(3)], working_dir=str(tmp_path)).results
     assert sandbox.calls == 1
     assert all(r.status == TestStatus.ERROR for r in results)
 
@@ -516,7 +516,7 @@ def test_a_batch_whose_report_covers_every_module_runs_no_rerun(tmp_path):
     results = executor.execute_test_suite([
         _test("PASS", "def test_a():\n    assert 1 + 1 == 2\n"),
         _test("FAIL", "def test_a():\n    assert 1 + 1 == 3\n"),
-        _test("BROKEN", "import missingpkg_vh_405\n\ndef test_a():\n    assert 1\n"),
+        _test("BROKEN", "import missingpkg_vh_405\n\ndef test_a():\n    assert __name__\n"),
     ], working_dir=str(tmp_path)).results
     assert sandbox.calls == 1
     by_id = {r.test_id: r.status for r in results}

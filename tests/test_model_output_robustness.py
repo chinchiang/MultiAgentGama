@@ -256,7 +256,7 @@ def test_generator_tracks_findings_with_and_without_model_tests(fake_live, tmp_p
     generated = gen.generate_tests_for_findings([finding], symbols, root_dir=str(tmp_path))
     assert generated.findings_without_model_tests == ["A"]
 
-    fake_live(lambda s, u: json.dumps({"code": "def test_ok():\n    assert True\n", "title": "t"}))
+    fake_live(lambda s, u: json.dumps({"code": "def test_ok():\n    assert __name__\n", "title": "t"}))
     generated = gen.generate_tests_for_findings([finding], symbols, root_dir=str(tmp_path))
     assert [t.test_type for t in generated.tests] == ["whitebox_unit"]
     assert generated.findings_without_model_tests == []

@@ -155,7 +155,7 @@ class _FailingSandbox:
         junit = (
             "<testsuites><testsuite>"
             "<testcase classname='test_vh_000' name='test_a' time='0.1'>"
-            "<failure message='AssertionError: boundary breached'>def test_a():\n&gt;       assert False\n"
+            "<failure message='AssertionError: boundary breached'>def test_a():\n&gt;       assert not __name__\n"
             "E       AssertionError: boundary breached\n\ntest_vh_000.py:5: AssertionError</failure></testcase>"
             "<testcase classname='test_vh_001' name='test_b' time='0.1'>"
             "<error message='collection failure'>svc.py:1: in &lt;module&gt;\n"
@@ -170,7 +170,7 @@ def test_failed_executor_result_reason_and_poc_are_bilingual(tmp_path):
     executor = TestSuiteExecutor(sandbox=_FailingSandbox())
     tests = [
         GeneratedTest(test_id="BB-1", test_type="blackbox_security", target_component="svc.f",
-                      title="BOLA probe", code="def test_a():\n    assert False\n", rationale="r",
+                      title="BOLA probe", code="def test_a():\n    assert not __name__\n", rationale="r",
                       expected_outcome="e", source_ref="T1"),
         GeneratedTest(test_id="WB-1", test_type="whitebox_unit", target_component="svc.f",
                       title="import probe", code="import svc\n\ndef test_b():\n    assert svc\n", rationale="r",

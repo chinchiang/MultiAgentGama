@@ -449,7 +449,7 @@ def test_executor_js_timeout_and_unparseable_report(tmp_path):
 
 def test_executor_without_js_runner_reports_every_js_test_as_not_run(tmp_path):
     executor = TestSuiteExecutor(sandbox=_PySandbox())
-    results = executor.execute_test_suite([_js_test("J", GOOD), _py_test("P", "def test_a():\n    assert 1\n")],
+    results = executor.execute_test_suite([_js_test("J", GOOD), _py_test("P", "def test_a():\n    assert __name__\n")],
                                           working_dir=str(tmp_path)).results
     assert results[0].status == TestStatus.ERROR
     assert "test was not run: " in results[0].failure_reason
@@ -1115,7 +1115,7 @@ def test_whitebox_test_generator_heal_uses_finding_file_path_not_first_symbol(tm
                             suggested_test_scenario="s")
     calls = iter([
         {"tests": [{"title": "t", "code": "def broken(:", "rationale": "r", "expected_outcome": "e"}]},
-        "def test_ok():\n    assert True\n",
+        "def test_ok():\n    assert __name__\n",
     ])
     transport = scripted({"whitebox_test_generator": lambda req: next(calls)})
     gw = LLMGateway(CONFIG, execution_mode="live", transport=transport)
