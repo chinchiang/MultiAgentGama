@@ -477,7 +477,8 @@ def test_image_review_is_scoped_and_expires(tmp_path):
                             f"sandbox-node,CVE-2026-0001,lib,1,HIGH,affected,maintainers,pending fix,{expires}\n",
                             encoding="utf-8")
         return subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "check_image_scan.py"),
-                               "sandbox-node", str(scan), str(register)]).returncode == 0
+                               "sandbox-node", str(scan), str(register)],
+                              env={**os.environ, "PYTHONIOENCODING": "cp1252"}).returncode == 0
 
     assert accepted()
     assert not accepted(0)

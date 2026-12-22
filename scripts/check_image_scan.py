@@ -36,5 +36,6 @@ def check(image: str, report: Path, register: Path) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     image, report, register = sys.argv[1:]
     sys.exit(check(image, Path(report), Path(register)))
