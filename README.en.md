@@ -290,6 +290,7 @@ MultiAgentGama/
 │       └── triage-labels.md     # Label names for the triage roles
 ├── scripts/
 │   ├── check_all.py             # The full check before a PR (single source): runs each step in order, exit codes and key lines to scratch/checks-<HEAD>.log
+│   ├── update_dependencies.py  # Synchronize tool, hook and hash pins
 │   ├── check_image_scan.py  # Container finding and review expiry checks
 │   ├── release_evidence.py      # Release checksums and smoke environment inventory
 │   ├── check_bi_english.py      # bi-english's logic: compare every bi() English half with the base commit; changed or removed ones must be in both CHANGELOGs

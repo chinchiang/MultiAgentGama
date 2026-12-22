@@ -256,6 +256,7 @@ def test_dependabot_pip_updates_only_the_root_directory():
     config = yaml.safe_load(_read(".github", "dependabot.yml"))
     (pip,) = [u for u in config["updates"] if u["package-ecosystem"] == "pip"]
     assert pip.get("directories", [pip.get("directory")]) == ["/"], pip
+    assert "docker/**" in pip.get("exclude-paths", [])
 
 
 @needs_github
@@ -450,10 +451,13 @@ def test_release_evidence_is_separate_from_publication():
     jobs = yaml.safe_load(_read(".github", "workflows", "publish.yml"))["jobs"]
     assert jobs["release"]["needs"] == "attest"
     job = jobs["attest"]
-    assert job["needs"] == "build"
+    assert job["needs"] == "verify"
+    assert jobs["verify"]["needs"] == "build"
+    assert "permissions" not in jobs["verify"]
     assert job["permissions"] == {"contents": "read", "attestations": "write", "id-token": "write"}
     assert all(step["uses"].startswith(("actions/download-artifact@", "actions/attest@")) for step in job["steps"])
     assert job["steps"][-1]["with"]["subject-path"] == "dist/*"
+    assert all(s["with"].get("create-storage-record") is False for s in job["steps"] if s["uses"].startswith("actions/attest@"))
 
 
 def test_image_review_is_scoped_and_expires(tmp_path):
@@ -528,3 +532,98 @@ def test_release_files_and_inventory_are_verified_before_signing(tmp_path):
         assert run("--verify") != 0
         file.write_bytes(original)
     assert run("--verify") == 0
+
+
+def test_image_review_reports_deadlines_and_changes_and_rejects_bad_records(tmp_path):
+    """以命令列驗證審查到期及差異。 ／ Verify review deadlines and changes through the CLI."""
+    import json
+    import subprocess
+    import sys
+    from datetime import datetime, timedelta, timezone
+
+    today = datetime.now(timezone.utc).date()
+    finding = dict(VulnerabilityID="CVE-2026-0001", PkgName="lib", InstalledVersion="1", Severity="HIGH", Status="affected")
+    scan = tmp_path / "scan.json"
+    register = tmp_path / "reviews.csv"
+    header = "image,cve,package,version,severity,status,owner,reason,expires\n"
+    row = "sandbox-node,CVE-2026-0001,lib,1,HIGH,affected,maintainers,pending fix,"
+
+    def run(days, findings, prefix=row, duplicate=False):
+        record = prefix + str(today + timedelta(days=days)) + "\n"
+        register.write_text(header + record * (2 if duplicate else 1), encoding="utf-8")
+        scan.write_text(json.dumps({"SchemaVersion": 2, "ArtifactName": "local/sandbox-node:scan",
+                                   "Results": [{"Class": "os-pkgs", "Type": "debian", "Vulnerabilities": findings}]}),
+                        encoding="utf-8")
+        return subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "check_image_scan.py"),
+                               "sandbox-node", str(scan), str(register)], capture_output=True, encoding="utf-8")
+
+    for days, status in [(8, "reviewed"), (7, "due-7d"), (3, "due-3d"), (0, "expired")]:
+        result = run(days, [finding])
+        assert status in result.stdout and result.returncode == int(days == 0)
+    assert "removed" in run(5, []).stdout
+    for update, status in [({"Severity": "CRITICAL"}, "changed"), ({"PkgName": "other"}, "new"),
+                           ({"FixedVersion": "2"}, "fixable")]:
+        result = run(7, [{**finding, **update}])
+        assert status in result.stdout and result.returncode == 1
+    assert run(7, [finding], duplicate=True).returncode != 0
+    for key in ("CVE-2026-0001", "maintainers", "pending fix", "HIGH", "sandbox-node"):
+        assert run(7, [], row.replace(key, "")).returncode != 0
+    assert run(7, [], row.replace("sandbox-node", "sandbox-typo")).returncode != 0
+
+
+@needs_github
+def test_schema_tools_use_a_separate_environment():
+    """開發工具不進入建置和冒煙測試環境。 ／ Keep schema tools out of the build and smoke environments."""
+    for file, job in (("publish.yml", "build"), ("tests.yml", "package")):
+        steps = yaml.safe_load(_read(".github", "workflows", file))["jobs"][job]["steps"]
+        step, = [s["run"] for s in steps if "release_evidence.py --schema" in s.get("run", "")]
+        assert 'python -m venv "$RUNNER_TEMP/schema"' in step
+        assert '"$RUNNER_TEMP/schema/bin/python" -m pip install --require-hashes -r requirements-dev.lock' in step
+        assert '"$RUNNER_TEMP/schema/bin/python" scripts/release_evidence.py --schema' in step
+
+
+@needs_github
+@pytest.mark.skipif(os.name == "nt", reason="Ubuntu release job")
+def test_artifact_handoff_and_retry_are_verified_offline(tmp_path):
+    """執行 workflow 的交接與重試步驟，模擬遠端狀態。 ／ Exercise workflow handoff and retry with offline release data."""
+    import hashlib
+    import json
+    import subprocess
+
+    jobs = yaml.safe_load(_read(".github", "workflows", "publish.yml"))["jobs"]
+    verify = jobs["verify"]["steps"][-1]["run"]
+    retry = jobs["release"]["steps"][-1]["run"]
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "evidence").mkdir()
+    files = [tmp_path / name for name in ("dist/demo.whl", "dist/demo.tar.gz", "evidence/sbom.cdx.json")]
+    for path in files:
+        path.write_bytes(path.name.encode())
+    manifest = tmp_path / "evidence" / "SHA256SUMS"
+    manifest.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files), encoding="utf-8")
+    env = {**os.environ, "GITHUB_REF_NAME": "v0.0.0", "RUNNER_TEMP": str(tmp_path), "GH_REPO": "offline/demo"}
+
+    def execute(script):
+        stub = """
+        gh() {
+          case "$1 $2" in
+            'release view') return 0 ;;
+            'release upload') echo "$@" >> uploaded ;;
+            'api '*) cat remote.json ;;
+            *) return 1 ;;
+          esac
+        }
+        """
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", stub + script], env=env, cwd=tmp_path).returncode
+
+    assert execute(verify) == 0
+    remote = tmp_path / "remote.json"
+    remote.write_text(json.dumps({"assets": [{"name": files[0].name,
+                                               "digest": "sha256:" + hashlib.sha256(files[0].read_bytes()).hexdigest()}]}),
+                      encoding="utf-8")
+    assert execute(retry) == 0
+    uploaded = tmp_path / "uploaded"
+    assert "demo.whl" not in uploaded.read_text() and "demo.tar.gz" in uploaded.read_text()
+    uploaded.unlink()
+    files[0].write_bytes(b"changed")
+    assert execute(verify) != 0
+    assert execute(retry) != 0 and not uploaded.exists()

@@ -162,3 +162,42 @@ Run in a clean build directory. Set `$smoke_python` to the separate interpreter 
 "$smoke_python" scripts/release_evidence.py --verify
 python scripts/release_evidence.py --schema
 ```
+
+#### 工具同步 ／ Coordinated tool updates
+
+根目錄 pip 的版本更新排除 `docker/**`。獨立的 Docker 更新與四份鎖檔稽核仍會執行。從乾淨分支選擇要更新的版本，檢查差異並確認只有指定套件及必要的相依套件改變。Ruff 會透過 gh 查詢上游標籤。uv 會在暫存目錄完成解析後才複製檔案。只執行檢查時不需要網路。
+Root pip proposals exclude `docker/**`. Docker updates and the four-lock audit remain separate. Start on a clean branch, specify only the tools being changed and inspect the resulting pins and hashes. Ruff uses gh to resolve the upstream tag. uv resolves the staged files before copying them back. Check mode works offline and reuses the build and pin consistency tests.
+
+```sh
+python scripts/update_dependencies.py --ruff 0.17.8 --mypy 2.5.0 --hypothesis 6.177.1
+python scripts/update_dependencies.py --check
+```
+
+#### 映像例外審查 ／ Image review decisions
+
+每日、PR 與發布掃描會在工作摘要顯示數量，完整差異在工作紀錄。剩 4–7 天標記 due-7d，剩 1–3 天標記 due-3d，UTC 到期日當天阻擋。new、changed、fixable、expired 都會阻擋，即使舊紀錄仍有效。removed 表示這次 HIGH／CRITICAL 掃描沒有該項，需核對後移除紀錄，不代表上游一定已修補。維護者應逐筆查核 Debian 與實際映像，不得整批延長期限。兩個映像、版本或狀態不符時不共用審查結論。
+
+Daily, PR and release scans summarize counts per job and list details in the log. Warnings distinguish 4–7 days (due-7d) and 1–3 days (due-3d). A new, changed, fixable or expired finding blocks the check. Removed means absent from the current HIGH/CRITICAL scan. Check why before deleting the record. Keep each review tied to its image, package version and status. Renew individually only after a new assessment.
+
+2026-12-22 以 [master 手動掃描／manual scan](https://github.com/chinchiang/MultiAgentGama/actions/runs/51069368569) 比對 65 筆紀錄與 Debian 公告，兩個基底摘要均未變更。下表是本次判讀，期限仍為 2026-12-29 00:00 UTC。完整編號均以 CVE- 開頭。
+On 2026-12-22 both base digests matched their upstream tags. All 65 records matched the scan. The following review covers the 18 advisories without extending the 2026-12-29 UTC deadline. Numbers below use the CVE prefix.
+
+| 套件 ／ Package | 公告 ／ Advisory | 審查結論 ／ Decision |
+|---|---|---|
+| zlib1g | [2023-45853](https://security-tracker.debian.org/tracker/CVE-2023-45853) | Bookworm 未建置該元件 ／ Debian excludes the affected minizip code from this binary. |
+| glibc | [2026-146838](https://security-tracker.debian.org/tracker/CVE-2026-146838) | 套件受影響，基底未提供相關語系 ／ Affected package. Reassess if locales change. |
+| SQLite | [2026-119373](https://security-tracker.debian.org/tracker/CVE-2026-119373), [119374](https://security-tracker.debian.org/tracker/CVE-2026-119374), [119379](https://security-tracker.debian.org/tracker/CVE-2026-119379), [119586](https://security-tracker.debian.org/tracker/CVE-2026-119586), [154739](https://security-tracker.debian.org/tracker/CVE-2026-154739), [154740](https://security-tracker.debian.org/tracker/CVE-2026-154740) | Trixie 受影響，使用範圍依目標而異 ／ Affected on Trixie. Target-specific use remains unknown. |
+| util-linux | [2026-76642](https://security-tracker.debian.org/tracker/CVE-2026-76642), [78408](https://security-tracker.debian.org/tracker/CVE-2026-78408), [78409](https://security-tracker.debian.org/tracker/CVE-2026-78409), [78410](https://security-tracker.debian.org/tracker/CVE-2026-78410) | 保留 Trixie 紀錄，維持非特權執行 ／ Retain Trixie findings under non-root, capability-free execution. |
+| ncurses, systemd, ACL | [2025-69720](https://security-tracker.debian.org/tracker/CVE-2025-69720), [2026-16742](https://security-tracker.debian.org/tracker/CVE-2026-16742), [54369](https://security-tracker.debian.org/tracker/CVE-2026-54369) | 兩個映像保留紀錄，實際功能使用待確認 ／ Keep both image records pending exposure review. |
+| gzip, dpkg, Perl | [2026-41992](https://security-tracker.debian.org/tracker/CVE-2026-41992), [91094](https://security-tracker.debian.org/tracker/CVE-2026-91094), [9538](https://security-tracker.debian.org/tracker/CVE-2026-9538) | gzip 僅 Bookworm，其他兩者保留兩個映像的紀錄 ／ gzip on Bookworm only. Both images retain dpkg and Perl findings pending fixes. |
+
+CycloneDX 清單目前涵蓋 wheel 測試環境。上述映像審查與此清單分開保存。若加入 VEX，需先對應映像摘要與套件識別碼，未確認適用性的項目不可標為不受影響。
+The wheel smoke inventory and image reviews describe different environments. Bind any future VEX statement to an image digest and package identifier. Leave uncertain cases under investigation.
+
+#### 發布重試 ／ Publication retries
+
+建置、wheel 冒煙測試與 CycloneDX 格式驗證各自使用獨立環境。唯讀工作重新下載兩份產物，核對檔名與 SHA-256 後才允許簽署。簽署工作只寫入來源證明，不建立額外的儲存紀錄。GitHub Release 重試時只補齊缺少的檔案，已存在的同名檔案必須有相同摘要。若摘要缺漏或不符，停止並比對原始工作產物、來源證明與 PyPI 狀態。優先重跑失敗的工作，避免重新建置。若已發布錯誤版本，需另行核准新版本，不移動原標籤。
+Use distinct environments for build, wheel smoke and CycloneDX validation. A read-only job verifies filenames and SHA-256 after downloading both artifacts. Signing creates provenance without additional storage records. A GitHub Release retry uploads missing files only. Missing or conflicting digests on existing names require checking the original artifacts, provenance and PyPI state. Prefer rerunning failed jobs over rebuilding. A published error requires approval for a new version. Never move the original tag.
+
+PyPI 的 OIDC 發布工作僅使用 pypi 環境、發行包與短效身分權杖。發版前核對環境的版本標籤限制與 PyPI 信任的儲存庫、工作流程及環境。離線演練無法驗證遠端信任交換。
+The PyPI OIDC job receives only the distributions and requests a short-lived identity token in the pypi environment. Before release confirm the tag policy and PyPI trusted repository, workflow and environment. Offline rehearsal cannot establish that the remote trust exchange works.

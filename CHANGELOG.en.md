@@ -12,6 +12,12 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Separate build, smoke and schema environments. Recheck downloaded files before signing. Release retries upload only missing assets and stop on digest mismatch (#493).
+
+- Check duplicate and malformed image reviews, report new, changed and removed findings and warn within seven and three days of expiry (#492).
+
+- Synchronize Ruff, mypy and Hypothesis pins and locks. Exclude Docker manifests from root pip proposals and add coordinated update and offline check commands (#491).
+
 - Align Ruff, Hypothesis and CodeQL. Require both image scans for merges and releases, with expiring, version-specific reviews. Verify checksums, the installed inventory and the CycloneDX schema before signing (#486–#488).
 
 - Lock development dependencies, scan sandbox images and produce an inventory, checksums and provenance for releases (#473–#475).
