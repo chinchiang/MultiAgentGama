@@ -193,6 +193,7 @@ MultiAgentGama/
 │       ├── tests.yml            # CI: lint (ruff / mypy), audit (pip-audit), package (sdist + wheel: wheel smoke test, suite run from the sdist), test (Ubuntu / Windows × Python 3.11–3.14 plus macOS × 3.12, 93% coverage floor)
 │       ├── audit.yml            # Daily (master) and by hand (the chosen ref): the same pip-audit as tests.yml's audit, so a new advisory turns master red first (not run on PRs)
 │       ├── publish.yml          # Release: on tag push, run tests.yml first, verify the version matches, build sdist / wheel, smoke-test the wheel in a clean venv, upload to the GitHub Release (its body taken from the matching CHANGELOG.en.md section) and publish to PyPI via Trusted Publishing
+│       ├── sandbox-scan.yml     # Daily and PR sandbox image scans
 │       ├── pr-issue-link.yml    # A behaviour-changing PR (fix / feat / perf, refactor touching vibeharness/) must link an issue; issue-link is a required check on master
 │       └── live-smoke.yml       # Manual: one live / hybrid run of a target (default examples) with the repo's provider secrets, reports uploaded
 ├── docker/
@@ -288,6 +289,7 @@ MultiAgentGama/
 │       └── triage-labels.md     # Label names for the triage roles
 ├── scripts/
 │   ├── check_all.py             # The full check before a PR (single source): runs each step in order, exit codes and key lines to scratch/checks-<HEAD>.log
+│   ├── release_evidence.py      # Release checksums and smoke environment inventory
 │   ├── check_bi_english.py      # bi-english's logic: compare every bi() English half with the base commit; changed or removed ones must be in both CHANGELOGs
 │   ├── check_new_tests_red_on_base.py # For branches that add regression tests: run the new and changed tests on the merge-base's code and list the green or skipped ones
 │   ├── check_pr_issue_link.py   # pr-issue-link's logic: which PRs need an issue, whether the description and commits link an existing one
@@ -405,6 +407,7 @@ MultiAgentGama/
 ├── pyproject.toml               # Package metadata, the vibeharness entry point, pytest / ruff / mypy settings
 ├── requirements.txt             # Runtime dependencies
 ├── requirements-dev.txt         # Development dependencies (ruff, mypy, pytest-cov, build, pip-audit; pinned)
+├── requirements-dev.lock       # Hashed development tool lock
 ├── requirements-build.in        # Build backend (setuptools, the same range as pyproject's [build-system])
 ├── requirements-build.txt       # Hash-locked build backend (the action and CI install it with --require-hashes and build without isolation)
 ├── requirements.lock            # Fully locked, hashed versions (CI installs with --require-hashes; pip-audit)

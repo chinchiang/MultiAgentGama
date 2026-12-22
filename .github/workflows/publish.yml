@@ -67,6 +67,7 @@ jobs:
           # Run a real (mock-mode) audit from outside the checkout, so the installed package must
           # find its own bundled config; verdict exit codes 0-3 are fine, 4/5 mean a broken install
           mkdir -p "$RUNNER_TEMP/smoke" && cp examples/vibe_sample_app.py "$RUNNER_TEMP/smoke/"
+          "$RUNNER_TEMP/venv/bin/python" scripts/release_evidence.py
           cd "$RUNNER_TEMP/smoke"
           set +e; "$RUNNER_TEMP/venv/bin/vibeharness" --target . --mode mock -o report.md; rc=$?; set -e
           if [ "$rc" -gt 3 ]; then echo "::error::installed wheel failed to run (exit $rc)"; exit 1; fi
@@ -77,6 +78,11 @@ jobs:
       # The Release body = this version's section of CHANGELOG.en.md (from `## [X.Y.Z]` to the next `## [` or the
       # link definitions at the bottom, leading/trailing blank lines trimmed); without a section the file is empty and
       # the release job falls back to --generate-notes. tests/test_r3_repo_meta.py runs this awk over the CHANGELOG
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidence
+          path: evidence/
+          if-no-files-found: error
       - name: Extract release notes from CHANGELOG.en.md ／ 從 CHANGELOG.en.md 取出 Release 內文
         run: |
           mkdir -p "$RUNNER_TEMP/notes"
@@ -108,8 +114,32 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  release:
+  attest:
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evidence
+          path: evidence/
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: evidence/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
+  release:
+    needs: attest
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -129,6 +159,10 @@ jobs:
       # The body is the CHANGELOG section; when the Release already exists (e.g. a re-run) its notes are rewritten.
       # Without a section a new Release uses --generate-notes and an existing one keeps its notes (gh release edit
       # has no --generate-notes)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: evidence
+          path: evidence/
       - name: Create or update the release and upload artifacts ／ 建立或更新 Release 並上傳產物
         env:
           GH_TOKEN: ${{ github.token }}
@@ -150,7 +184,7 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
           fi
-          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          gh release upload "$GITHUB_REF_NAME" dist/* evidence/* --clobber
 
   # 以 Trusted Publishing（OIDC）發布到 PyPI：repo 裡不存任何 API token。
   # 本 repo 已啟用：每個版本 tag 都會自動發布到 PyPI 的 vibeharness-mas（pypi.org 上的 Trusted Publisher 為

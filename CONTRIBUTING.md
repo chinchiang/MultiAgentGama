@@ -127,3 +127,19 @@ CI（`.github/workflows/tests.yml`）跑的是同一組指令，加上 Ubuntu／
 6. Open the PR and merge it into `master` once CI is green (merge commit; the release branch is deleted automatically after the merge). This version's section of CHANGELOG.en.md becomes the GitHub Release body, so write it for a public audience.
 7. Tag the merge commit on `master` and push the tag: `git tag vX.Y.Z <merge-sha> && git push origin vX.Y.Z` (a tag ruleset lets only admins create, move or delete `v*` tags). `publish.yml` first runs the full tests workflow on the tagged commit, then verifies the tag matches the version, builds, smoke-tests the wheel in a clean venv, uploads the GitHub Release (only the `release` job gets `contents: write`; the body is the `## [X.Y.Z]` section of `CHANGELOG.en.md`, falling back to generated notes when it is missing, and an existing Release has its body rewritten); after `release`, the `pypi-publish` job publishes `vibeharness-mas` to PyPI via Trusted Publishing in the `pypi` environment (whose deployment policy accepts `v*` tags only), with `id-token: write` only and only when the repository variable `ENABLE_PYPI_PUBLISH=true` is set (no token is stored in the repo).
 8. **PyPI versions are immutable.** A bad release is fixed with a new patch version (`X.Y.Z+1`); never delete or re-tag. A fork that should not publish to PyPI leaves the repository variable `ENABLE_PYPI_PUBLISH` unset, which skips the `pypi-publish` job.
+
+### 開發鎖檔與發布證據 ／ Development lock and release evidence
+
+修改開發或共用版本後，從根目錄重跑 `requirements-dev.lock` 檔頭的指令，檢查差異，再執行下列安裝。發布時從同一份乾淨的 wheel 測試環境產生 CycloneDX 清單（含安裝工具，不涵蓋其他平台）。下載 Release 全部產物後執行校驗和來源驗證。
+After changing development or shared pins, repeat the command in the header of `requirements-dev.lock` at the repository root, review the diff and install as below. The CycloneDX inventory covers the clean wheel smoke environment including installation tools, limited to that platform. After downloading all release assets, verify checksums and provenance.
+
+```sh
+python -m pip install --require-hashes -r requirements-dev.lock
+sha256sum -c SHA256SUMS
+for file in *.whl *.tar.gz sbom.cdx.json SHA256SUMS; do
+  gh attestation verify "$file" --repo chinchiang/MultiAgentGama --signer-workflow chinchiang/MultiAgentGama/.github/workflows/publish.yml || exit 1
+done
+```
+
+每日與 PR 掃描保留兩個映像的高風險及重大公告。掃描失敗或有可修補項目時阻擋該檢查。無修補版本時由維護者每週重查，發布前再評估；沒有永久忽略清單。
+Daily and PR scans retain HIGH and CRITICAL advisories for both images. Scanner errors and fixable findings fail the check. Maintainers review unfixed findings weekly and before release. No permanent ignore list is used.

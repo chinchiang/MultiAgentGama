@@ -42,10 +42,10 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
-            requirements-dev.txt
+            requirements-dev.lock
       # 與本機開發相同的釘版 lint 工具（requirements-dev.txt），不用未釘版的最新版
       # Same pinned lint tools as local development (requirements-dev.txt), not unpinned latest
-      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pip install --require-hashes -r requirements-dev.lock
       - run: ruff check .
       - run: mypy vibeharness/ main.py
       # 幾秒內跑完的 repo 結構與釘版一致性測試：釘版或文件不同步時在這裡即刻失敗，不必起整個測試矩陣
@@ -67,12 +67,12 @@ jobs:
           python-version: "3.12"
       # 和其他工具一樣釘在 requirements-dev.txt（Dependabot 會提議升版）
       # Pinned in requirements-dev.txt like every other tool (Dependabot proposes bumps)
-      - run: python -m pip install "$(grep '^pip-audit==' requirements-dev.txt)"
+      - run: python -m pip install --require-hashes -r requirements-dev.lock
       # 三份鎖定檔（requirements.lock、requirements-build.txt 與沙盒映像的 docker/sandbox-requirements.txt）都含完整解析後、帶雜湊的相依樹；
       # --require-hashes 讓沒有雜湊的項目直接失敗（重新產生：見各自檔頭的 uv pip compile 指令）
       # All three locks (requirements.lock, requirements-build.txt and the sandbox image's docker/sandbox-requirements.txt) hold the fully resolved,
       # hashed tree; --require-hashes fails on any unhashed entry (regenerate with the uv pip compile command in each header)
-      - run: python -m pip_audit -r requirements.lock -r docker/sandbox-requirements.txt -r requirements-build.txt --disable-pip --require-hashes
+      - run: python -m pip_audit -r requirements-dev.lock -r requirements.lock -r docker/sandbox-requirements.txt -r requirements-build.txt --disable-pip --require-hashes
 
   # 安裝後的 wheel 必須在沒有原始碼 checkout 的情況下能跑（曾經漏掉 config/*.yaml）
   # The installed wheel must run without the source checkout (it once shipped without config/*.yaml)
@@ -96,12 +96,20 @@ jobs:
       - name: Install the wheel and run a mock audit outside the checkout ／ 安裝 wheel 並在 checkout 之外跑一次 mock 稽核
         run: |
           python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install dist/*.whl
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes -r requirements.lock
+          "$RUNNER_TEMP/venv/bin/pip" install --no-deps dist/*.whl
+          "$RUNNER_TEMP/venv/bin/pip" check
           mkdir -p "$RUNNER_TEMP/smoke" && cp examples/vibe_sample_app.py "$RUNNER_TEMP/smoke/"
+          "$RUNNER_TEMP/venv/bin/python" scripts/release_evidence.py
           cd "$RUNNER_TEMP/smoke"
           set +e; "$RUNNER_TEMP/venv/bin/vibeharness" --target . --mode mock -o report.md; rc=$?; set -e
           if [ "$rc" -gt 3 ]; then echo "::error::installed wheel failed to run (exit $rc)"; exit 1; fi
           test -s report.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-evidence
+          path: evidence/
+          if-no-files-found: error
       # sdist 必須自給自足：解開後（沒有 checkout）以鎖定的相依套件跑完整測試套件，
       # tests/test_review_build.py 另外比對 VIBEHARNESS_SDIST 指向的封存檔內容
       # The sdist must be self-contained: extract it (no checkout) and run the full suite against the locked
