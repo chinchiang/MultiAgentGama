@@ -162,3 +162,13 @@ Run in a clean build directory. Set `$smoke_python` to the separate interpreter 
 "$smoke_python" scripts/release_evidence.py --verify
 python scripts/release_evidence.py --schema
 ```
+
+#### 工具同步 ／ Coordinated tool updates
+
+根目錄 pip 的版本更新排除 `docker/**`。獨立的 Docker 更新與四份鎖檔稽核仍會執行。從乾淨分支選擇要更新的版本，檢查差異並確認只有指定套件及必要的相依套件改變。Ruff 會透過 gh 查詢上游標籤。uv 會在暫存目錄完成解析後才複製檔案。只執行檢查時不需要網路。
+Root pip proposals exclude `docker/**`. Docker updates and the four-lock audit remain separate. Start on a clean branch, specify only the tools being changed and inspect the resulting pins and hashes. Ruff uses gh to resolve the upstream tag. uv resolves the staged files before copying them back. Check mode works offline and reuses the build and pin consistency tests.
+
+```sh
+python scripts/update_dependencies.py --ruff 0.17.8 --mypy 2.5.0 --hypothesis 6.177.1
+python scripts/update_dependencies.py --check
+```

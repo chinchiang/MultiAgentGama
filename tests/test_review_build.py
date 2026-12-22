@@ -256,6 +256,7 @@ def test_dependabot_pip_updates_only_the_root_directory():
     config = yaml.safe_load(_read(".github", "dependabot.yml"))
     (pip,) = [u for u in config["updates"] if u["package-ecosystem"] == "pip"]
     assert pip.get("directories", [pip.get("directory")]) == ["/"], pip
+    assert "docker/**" in pip.get("exclude-paths", [])
 
 
 @needs_github

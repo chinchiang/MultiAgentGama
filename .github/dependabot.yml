@@ -27,6 +27,8 @@ updates:
     # as CONTRIBUTING describes; an advisory for hypothesis or sortedcontainers, which only it holds, turns tests.yml's
     # audit and the daily audit.yml red.
     directories: ["/"]
+    # 根目錄搜尋也會找到子目錄（#490）。 ／ Root scans also reach nested manifests (#490).
+    exclude-paths: ["docker/**"]
     schedule:
       interval: weekly
     groups:

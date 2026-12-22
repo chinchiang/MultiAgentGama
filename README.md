@@ -290,6 +290,7 @@ MultiAgentGama/
 │       └── triage-labels.md     # triage 角色對應的標籤名稱
 ├── scripts/
 │   ├── check_all.py             # 開 PR 前的完整檢查（單一來源）：依序跑每一項，結束碼與關鍵行寫到 scratch/checks-<HEAD>.log
+│   ├── update_dependencies.py  # 同步工具、掛鉤與雜湊鎖檔
 │   ├── check_image_scan.py  # 容器公告與例外期限檢查
 │   ├── release_evidence.py      # 發布產物校驗碼及測試環境清單
 │   ├── check_bi_english.py      # bi-english 的判斷：與基準 commit 比對每個 bi() 的英文半，改了或移除的要寫進兩份 CHANGELOG
