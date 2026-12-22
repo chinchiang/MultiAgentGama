@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-22
+
 ### 變更
 
 - 宣告段落現在挑得到英文威脅點名、或以資安詞描述的中文條文（#441，`docs/adr/0004-declaration-passages-per-threat.md`）。信任模型段落之後，自己的標題以查詢裡的條文編號開頭（例如 `TK-IDN-005`）的段落先放入，最多 1,000 token，放不下的跳過；其餘預算才由 BM25 輪流挑。每個查詢先以內建的英文資安詞對照表（約 60 組，例如 credential／憑證、environment variable／環境變數、supply chain／供應鏈）補上繁體中文詞，中文二字組因此啟用；對照表不是設定。威脅建模批次的查詢另外取這批符號原始碼引用的條文編號，原始碼的其他文字不取。MultiAgentZeta 的真實模型執行裡，10 個威脅有 6 個對判斷它的條文 BM25 分數是 0，標題寫著 `TK-IDN-005` 的威脅把它排在第 19。簡體中文不在範圍內。
@@ -937,7 +939,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...v0.20.0
 [0.19.5]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...v0.19.3
