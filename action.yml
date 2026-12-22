@@ -329,7 +329,7 @@ runs:
           docker)
             cfg="$RUNNER_TEMP/vibeharness-sandbox-config.yaml"
             python -I - "$RUNNER_TEMP/vh_extra_args" "$cfg" <<'PY' || vh_fail5 "could not write the docker sandbox config"
-        import sys, yaml
+        import os, sys, yaml
         from vibeharness.action_runner import config_from_extra_args
         from vibeharness.core.llm_gateway import DEFAULT_CONFIG_PATH
         with open(sys.argv[1], encoding="utf-8") as f:
@@ -351,6 +351,8 @@ runs:
         # JS／TS 測試也進 docker：底稿的 sandbox_node_provider: local_subprocess 不能把它們留在 runner 上
         # JS / TS tests go to docker too: a base's sandbox_node_provider: local_subprocess must not keep them on the runner
         config["global"] = {**(config.get("global") or {}), "sandbox_provider": "docker", "sandbox_node_provider": "docker"}
+        if os.environ.get("VH_FAIL_ON") == "inconclusive":
+            config["global"]["docker_network"] = "none"
         with open(sys.argv[2], "w", encoding="utf-8") as f:
             yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False)
         print(f"sandbox: docker (config based on {base})")

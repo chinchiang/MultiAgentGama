@@ -93,7 +93,8 @@ def test_runner_refuses_check_models_before_running_and_names_it(monkeypatch, tm
 
 
 @pytest.mark.parametrize("summary", [None, {"tool": "vibeharness", "exit_code": 1}, {"exit_code": 0}, ["not", "a dict"]])
-def test_a_verdict_code_without_a_matching_audit_summary_is_an_error(monkeypatch, tmp_path, capsys, summary):
+@pytest.mark.parametrize("policy", ["never", "inconclusive"])
+def test_a_verdict_code_without_a_matching_audit_summary_is_an_error(monkeypatch, tmp_path, capsys, summary, policy):
     """CLI 以 0 結束卻沒有寫出對應的稽核摘要（或摘要不符）：verdict=ERROR、exit 5，絕不是 READY_TO_SHIP。
     The CLI exits 0 without writing a matching audit summary (or a mismatching one): verdict=ERROR, exit 5, never
     READY_TO_SHIP."""
@@ -106,7 +107,7 @@ def test_a_verdict_code_without_a_matching_audit_summary_is_an_error(monkeypatch
     monkeypatch.setattr(action_runner, "run_cli", fake_cli)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "r.md").write_text("stale report from the checkout\n", encoding="utf-8")
-    for name, value in {"RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "out"), "VH_FAIL_ON": "never",
+    for name, value in {"RUNNER_TEMP": str(tmp_path), "GITHUB_OUTPUT": str(tmp_path / "out"), "VH_FAIL_ON": policy,
                         "VH_OUTPUT": "r.md", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")}.items():
         monkeypatch.setenv(name, value)
     assert action_runner.main(["--target", "."]) == 5
@@ -229,17 +230,18 @@ def test_docker_config_copy_moves_js_tests_into_docker_too(tmp_path, extra):
     Reproduction: a base's sandbox_node_provider: local_subprocess kept JS tests on the runner; the copy now sets both
     to docker, and a --config in combined short flags is used as the base."""
     base = tmp_path / "custom.yaml"
-    base.write_text("global:\n  max_files: 7\n  sandbox_node_provider: local_subprocess\n", encoding="utf-8")
+    base.write_text("global:\n  max_files: 7\n  docker_network: host\n  sandbox_node_provider: local_subprocess\n", encoding="utf-8")
     script = tmp_path / "snippet.py"
     script.write_text(_sandbox_config_snippet(), encoding="utf-8")
     args_file = tmp_path / "args"
     args_file.write_text("".join(a.format(base=base) + "\0" for a in extra), encoding="utf-8")
     out = tmp_path / "out.yaml"
-    subprocess.run([sys.executable, str(script), str(args_file), str(out)], check=True, env=_env(tmp_path),
+    subprocess.run([sys.executable, str(script), str(args_file), str(out)], check=True, env=_env(tmp_path, VH_FAIL_ON="inconclusive"),
                    capture_output=True, text=True, cwd=str(tmp_path))
     config = yaml.safe_load(out.read_text(encoding="utf-8"))["global"]
     assert config["sandbox_provider"] == "docker" and config["sandbox_node_provider"] == "docker"
     assert config["max_files"] == 7
+    assert config["docker_network"] == "none"
 
 
 def test_sandbox_input_documents_the_node_provider():
@@ -612,3 +614,18 @@ def test_action_runner_uses_private_mkdtemp_for_summary_json(tmp_path, monkeypat
     if os.name == "posix":
         assert seen["mode"] == 0o700
     assert not os.path.exists(seen["dir"])
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 3, 4, 5])
+def test_strict_job_requires_ready_evidence(tmp_path, monkeypatch, code):
+    def run(argv):
+        if code < 4:
+            with open(argv[-1], "w", encoding="utf-8") as f:
+                json.dump({"tool": "vibeharness", "exit_code": code, "verdict": action_runner.Verdict.from_exit_code(code)}, f)
+        return code
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("VH_FAIL_ON", "inconclusive")
+    monkeypatch.setattr(action_runner, "run_cli", run)
+    assert (action_runner.main(["--target", "."]) == 0) == (code == 0)

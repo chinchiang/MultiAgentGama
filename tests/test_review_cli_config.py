@@ -516,3 +516,14 @@ def test_cli_sandbox_override_also_overrides_sandbox_node_provider(tmp_path):
     settings = load_settings(cfg, origin="discovered", overrides=Overrides(sandbox_provider="docker"))
     assert settings.sandbox.provider == "docker"
     assert settings.node.provider == "docker"
+
+
+def test_discovered_docker_policy_cannot_leave_node_on_host(tmp_path):
+    from vibeharness.core.settings import ConfigError, Overrides, load_settings
+
+    path = _write_config(tmp_path, "global:\n  sandbox_provider: docker\n  sandbox_node_provider: local_subprocess\n")
+    with pytest.raises(ConfigError, match="sandbox_node_provider"):
+        load_settings(path, origin="discovered")
+    assert load_settings(path, origin="explicit").node.provider == "local_subprocess"
+    settings = load_settings(path, origin="discovered", overrides=Overrides(sandbox_provider="docker"))
+    assert settings.node.provider == settings.sandbox.provider == "docker"

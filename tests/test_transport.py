@@ -276,3 +276,26 @@ def test_old_blank_text_cache_entry_is_a_miss_even_in_cache_only_mode(tmp_path, 
     gateway.cache_only = False
     assert gateway.generate(*args, json_output=False).text == "valid"
     assert len(transport.requests) == 2
+
+
+def test_primary_fallback_cache_and_mock_keep_the_same_data_boundary(keys, tmp_path):
+    secret = "sk-" + "proj-" + "Zq7" * 12
+    gw = LLMGateway(CONFIG, execution_mode="live")
+    model = gw.models_config["claude"]
+    gw.transport = transport = _Recording(text='{"ok":"evidence ' + secret + '"}', fail={model["model"]})
+    gw.set_cache_dir(str(tmp_path))
+    args = ("whitebox_reviewer_claude", "system " + secret, "keep this " + secret)
+    answer = gw.generate(*args)
+    assert [r.model for r in transport.requests] == [model["model"], model["fallback_model"]]
+    for request in transport.requests:
+        assert secret not in str(request.messages)
+        assert "keep this" in request.messages[-1]["content"]
+    assert "evidence" in answer.data["ok"] and secret not in answer.data["ok"]
+    assert gw.generate(*args).cached
+    assert secret not in str(gw.call_log)
+    cache, = tmp_path.glob("*.json")
+    assert secret not in cache.read_text(encoding="utf-8")
+    mock = LLMGateway(CONFIG, execution_mode="mock", transport=transport)
+    mock.set_cache_dir(str(tmp_path))
+    assert mock.generate(*args).simulated
+    assert len(transport.requests) == 2

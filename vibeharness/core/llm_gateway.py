@@ -429,6 +429,8 @@ class LLMGateway:
         # A re-ask always starts from the primary: model_name later becomes the model that actually answered
         # (possibly the fallback); using it as the next primary would skip the primary and call the fallback twice
         primary_model = model_name
+        system_prompt = redact_secrets(system_prompt)
+        user_prompt = redact_secrets(user_prompt)
         prompt_hash = hashlib.sha256(f"{system_prompt}\x00{user_prompt}".encode("utf-8")).hexdigest()
 
         # 決定要呼叫線上 API 還是模擬引擎
@@ -503,6 +505,7 @@ class LLMGateway:
                 # 必須明確失敗，而不是被掩蓋成退回模擬。
                 # Only the network call is guarded above: a bug in parsing/validation/booking
                 # must fail loudly instead of being masked as a fallback to simulation.
+                raw_text = redact_secrets(raw_text)
                 result = parse_json_object(raw_text) if json_output else ({} if raw_text.strip() else None)
                 if json_output and result is None:
                     shown = self.safe_reason(raw_text.strip())[:200]
