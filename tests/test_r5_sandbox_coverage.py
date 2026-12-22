@@ -449,5 +449,6 @@ def test_failed_limit_is_reported_to_the_parent(monkeypatch, tmp_path, caplog, l
     run = sandbox.execute_pytest_files({"test_limit.py": "def test_limit():\n    assert 2 + 2 == 4\n"},
                                        working_dir=str(tmp_path))
     assert marker.exists()
-    assert run.exit_code == 0
+    assert run.exit_code == sandbox_mod.EXECUTION_FAILURE_EXIT_CODE
+    assert not run.junit_xml and limit in run.stderr
     assert limit in caplog.text

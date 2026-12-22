@@ -777,6 +777,8 @@ class LocalSubprocessSandbox:
                 return SandboxRun(TIMEOUT_EXIT_CODE, stdout, (
                     f"Execution timed out after {timeout} seconds; module(s) attempted: {', '.join(sorted(files))}."
                 ), duration)
+            if returncode == EXECUTION_FAILURE_EXIT_CODE:
+                return SandboxRun(returncode, stdout, stderr, duration)
             if stderr.endswith(OUTPUT_CAP_NOTE) and self._after_output_cap(cmd):
                 # 輸出超過上限、結果不可信（例如 docker CLI 寫不下輸出就先結束了，容器可能還在寫報告）：不讀報告
                 # The output exceeded the cap and the outcome cannot be trusted (e.g. the docker CLI quit when it could
@@ -1087,6 +1089,11 @@ class LocalSubprocessSandbox:
                       "The sandbox could not obtain the test process's exit status (it was reaped elsewhere); "
                       "the outcome is unknown")
             return EXECUTION_FAILURE_EXIT_CODE, stdout, f"{stderr}\n{note}" if stderr else note
+        # macOS 無法可靠限制位址空間。 ／ macOS cannot reliably limit address space.
+        failures = [name for name in failed.split() if not (sys.platform == "darwin" and name == "RLIMIT_AS")]
+        if finished and failures:
+            note = bi("沙盒無法設定資源上限", "Could not set sandbox resource limits")
+            return EXECUTION_FAILURE_EXIT_CODE, stdout, f"{note}: {' '.join(failures)}\n{stderr}"
         return (proc.returncode if finished else None), stdout, stderr
 
     @staticmethod

@@ -301,7 +301,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             os.rmdir(summary_dir)
         except OSError:
             pass
-    if Verdict.from_exit_code(rc) is not None and not (summary and summary.get("tool") == "vibeharness" and summary.get("exit_code") == rc):
+    expected = Verdict.from_exit_code(rc)
+    if expected is not None and not (
+        summary and summary.get("tool") == "vibeharness" and type(summary.get("exit_code")) is int
+        and summary["exit_code"] == rc
+        and (fail_on != "inconclusive" or summary.get("verdict") == expected)
+    ):
         # 判定碼卻沒有對應的稽核摘要：CLI 沒有執行稽核（例如漏網的非稽核旗標），絕不能讀成判定
         # A verdict code without a matching audit summary: the CLI did not run an audit (e.g. a non-audit flag that
         # slipped through), so it must never read as a verdict

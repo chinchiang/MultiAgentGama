@@ -890,6 +890,9 @@ def load_settings(path: str, *, origin: Origin, overrides: Optional[Overrides] =
         if overrides.sandbox_provider is not None else g
     )
     sandbox, node = _sandbox_settings(sandbox_cfg)
+    if origin == "discovered" and sandbox.provider == "docker" and node.provider != "docker":
+        raise ConfigError(bi("自動發現的設定不可透過 sandbox_node_provider 改回本機，請明確指定 --config",
+                             "A discovered sandbox_node_provider cannot switch back to local execution. Use --config explicitly."))
     mutation = _mutation_settings(g, sandbox.per_test_timeout)
     scope = ScopeSettings(
         max_files=positive_int(g.get("max_files"), "max_files") or DEFAULT_MAX_FILES,

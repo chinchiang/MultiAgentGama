@@ -208,6 +208,10 @@ def test_summary_json_reports_the_verdict_and_whether_every_call_was_simulated(m
     assert data["exit_code"] == code and data["verdict"] == Verdict.from_exit_code(code)
     assert data["execution_mode"] == "mock" and data["all_simulated"] is True
     assert data["sandbox_provider"] == "local_subprocess"
+    policy = data["sandbox_policy"]
+    assert policy["platform"] == sys.platform and policy["config_origin"] == "explicit"
+    assert policy["docker"] is None and policy["local"]["security_boundary"] is False
+    assert policy["local"]["posix_limits"] == (sys.platform != "win32")
     assert data["model_calls"]["total"] == data["model_calls"]["simulated"] > 0 and data["model_calls"]["live"] == 0
     # 6. 沒有套用跨模型驗證：證據缺口說「未經驗證」，不是「已確認」。模擬的發現沒有符號，所以是對不上符號的缺口（#349）
     # 6. Cross-model verification was not applied: the evidence gap says "unverified", not "confirmed". Simulated
@@ -444,7 +448,7 @@ def _run_runner(monkeypatch, tmp_path, rc, summary, fail_on="needs-fixes"):
             for name in ("r.md", "r.sarif"):
                 (tmp_path / name).write_text("x", encoding="utf-8")
             with open(argv[argv.index("--summary-json") + 1], "w", encoding="utf-8") as f:
-                json.dump({"tool": "vibeharness", "exit_code": rc, **summary}, f)
+                json.dump({"tool": "vibeharness", "exit_code": rc, "verdict": Verdict.from_exit_code(rc), **summary}, f)
         return rc
 
     monkeypatch.setattr(action_runner, "run_cli", fake_cli)
@@ -672,3 +676,9 @@ def test_action_output_collision_preserves_existing_summary_before_cleanup(tmp_p
     assert action_runner.main(["--target", str(tmp_path), "--output", str(summary)]) == 5
     assert summary.read_bytes() == previous
     assert "--output and --summary-json refer to the same output file" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("verdict", [None, "INCONCLUSIVE"])
+def test_strict_action_rejects_missing_or_conflicting_verdict(monkeypatch, tmp_path, verdict):
+    code, _, _ = _run_runner(monkeypatch, tmp_path, 0, {"verdict": verdict}, "inconclusive")
+    assert code == 5

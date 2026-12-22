@@ -542,11 +542,33 @@ def parse_args_for_inspection(argv: List[str]) -> argparse.Namespace:
     return _build_parser(inspection=True).parse_args(argv)
 
 
+def _sandbox_policy(settings: Any, override: Optional[str]) -> dict[str, Any]:
+    """列出設定的限制，不保證執行結果。 ／ Report configured controls without claiming enforcement."""
+    sandbox = settings.sandbox
+    providers = (sandbox.provider, settings.node.provider)
+    docker = sandbox.docker
+    return {
+        "platform": sys.platform, "config_origin": settings.origin, "override": override,
+        "timeout_seconds": sandbox.timeout,
+        "local": {
+            "network": "host", "security_boundary": False,
+            "posix_limits": sys.platform != "win32",
+            "python_address_space_mb": sandbox.memory_mb if sandbox.provider == "local_subprocess"
+            and sys.platform.startswith("linux") else None,
+            "node_old_space_mb": sandbox.memory_mb if settings.node.provider == "local_subprocess" else None,
+        } if "local_subprocess" in providers else None,
+        "docker": {
+            "network": docker.network, "memory": docker.memory, "cpus": docker.cpus, "pids": docker.pids_limit,
+        } if "docker" in providers else None,
+    }
+
+
 def _summary_json(
     summary: Any,
     execution_mode: str,
     sandbox_provider: Optional[str] = None,
     sandbox_node_provider: Optional[str] = None,
+    sandbox_policy: Optional[dict[str, Any]] = None,
 ) -> str:
     """--summary-json 的內容：判定、exit code、執行模式與每種模式的模型呼叫數（"retried" 是同一次呼叫的中間詢問，不計入 total）。
     all_simulated 為 True 表示有模型呼叫、而且每一次都是模擬的（例如 hybrid 模式下沒有任何供應商金鑰）。
@@ -566,6 +588,7 @@ def _summary_json(
         "execution_mode": execution_mode,
         "sandbox_provider": sandbox_provider,
         "sandbox_node_provider": sandbox_node_provider,
+        "sandbox_policy": sandbox_policy,
         "model_calls": {"total": len(calls), **counts, "cached": sum(1 for c in calls if c.cached)},
         "all_simulated": bool(calls) and counts["simulated"] == len(calls),
         "inconclusive_reasons": list(summary.inconclusive_reasons),
@@ -777,7 +800,7 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             with open(args.summary_json, "w", encoding="utf-8") as f:
                 f.write(_summary_json(
                     summary, commander.gateway.execution_mode, commander.sandbox_provider,
-                    commander.sandbox_node_provider,
+                    commander.sandbox_node_provider, _sandbox_policy(settings, args.sandbox),
                 ))
         except OSError as e:
             # 報告已經寫好：摘要寫不出來只是警告，不改變判定的 exit code
