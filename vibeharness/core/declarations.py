@@ -13,7 +13,7 @@ import os
 import re
 import threading
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
 
 from vibeharness.core.agent_call import Content, Part, Untrusted
@@ -80,7 +80,6 @@ _CODE_SPAN = re.compile(r"(`+).*?\1")
 # 標題第一個詞開頭的那段識別字字元（ASCII 英數字、`_`、`-`、`.`、`/`）；之後的任何字元都算結束（#441）
 # The run of identifier characters (ASCII letters, digits, `_`, `-`, `.`, `/`) opening a heading's first word; any
 # character after it ends it (#441)
-_LEADING_RUN = re.compile(r"[A-Za-z0-9_./-]+")
 _RUN = re.compile(r"[A-Za-z0-9_./-]+")
 _WORD = re.compile(r"[A-Za-z]+")
 _CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]+")
@@ -109,6 +108,7 @@ class Passage:
     text: str
     tokens: int
     trust_model: bool = False
+    title: str = ""
 
     def rendered(self) -> str:
         """送進提示的樣子：標頭（標題路徑與行號範圍）加原文。
@@ -188,7 +188,7 @@ def split_passages(text: str, cap: int = PASSAGE_TOKENS) -> List[Passage]:
     fence does not count), the heading path naming the passage and any text before the first heading forming one of
     its own; a document without headings is split at blank lines. A passage over `cap` is split further (`_capped`)."""
     lines = [line.rstrip("\r") for line in text.split("\n")]
-    sections: List[Tuple[str, bool, List[Tuple[int, str]]]] = [("", False, [])]
+    sections: List[Tuple[str, str, List[Tuple[int, str]]]] = [("", "", [])]
     stack: List[Tuple[int, str]] = []
     fence = ""
     for number, line in enumerate(lines, start=1):
@@ -206,16 +206,15 @@ def split_passages(text: str, cap: int = PASSAGE_TOKENS) -> List[Passage]:
                     stack.pop()
                 stack.append((level, title))
                 path = " > ".join(t for _, t in stack)
-                trust = _names_the_trust_model(title)
-                sections.append((path, trust, []))
+                sections.append((path, title, []))
         sections[-1][2].append((number, line))
     if len(sections) == 1:
-        sections = [("", False, para) for para in _paragraphs(sections[0][2])]
+        sections = [("", "", para) for para in _paragraphs(sections[0][2])]
     out: List[Passage] = []
-    for heading, trust, numbered in sections:
+    for heading, title, numbered in sections:
         body = _trimmed(numbered)
         if body:
-            out += _capped(heading, body, trust, cap)
+            out.extend(replace(p, title=title) for p in _capped(heading, body, _names_the_trust_model(title), cap))
     return out
 
 
@@ -242,14 +241,13 @@ def _identifiers(text: str) -> List[str]:
 
 
 def clause_id(passage: Passage) -> str:
-    """段落的條文編號（#441）：自己標題第一個詞開頭、最長的一段識別字字元，去掉結尾的 `.`、`/`、`-`，後面接任何其他
+    """段落的條文編號（#441）：自己標題第一個詞開頭、最長的一段識別字字元，去掉兩端的 `.`、`/`、`-`，後面接任何其他
     字元都算結束（例如「TK-IDN-005：標題」「TK-IDN-005（說明）」）；這一段本身要含數字與 `-`、至少 3 個字元，否則是空字串。
     The passage's clause id (#441): the longest run of identifier characters opening its own heading's first word,
-    with trailing `.`, `/`, `-` dropped, ended by any other character ("TK-IDN-005：title", "TK-IDN-005（note）"); the
+    with leading and trailing `.`, `/`, `-` dropped, ended by any other character ("TK-IDN-005：title", "TK-IDN-005（note）"); the
     run itself must hold a digit and a `-` and be at least 3 characters, else an empty string."""
-    words = passage.heading.rsplit(" > ", 1)[-1].split()
-    match = _LEADING_RUN.match(words[0]) if words else None
-    run = match.group(0).rstrip("./-") if match else ""
+    match = _RUN.match(passage.title)
+    run = match.group(0).strip("./-") if match else ""
     return run if len(run) >= 3 and "-" in run and any(ch.isdigit() for ch in run) else ""
 
 

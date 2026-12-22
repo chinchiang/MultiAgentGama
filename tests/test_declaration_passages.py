@@ -463,3 +463,10 @@ def test_a_clause_id_ends_at_any_non_identifier_character_and_holds_a_digit_and_
     }
     got = {h: clause_id(_split(f"## {h}\n\nx\n")[0]) for h in cases}
     assert got == cases
+
+
+def test_only_the_original_heading_can_name_a_clause():
+    from vibeharness.core.declarations import clause_id
+
+    sections = _split("# Parent\n## TK-A-001 Foo > Bar\n## Other > TK-A-001 Foo\n## ./TK-B-002. Title")
+    assert [clause_id(p) for p in sections] == ["", "TK-A-001", "", "TK-B-002"]

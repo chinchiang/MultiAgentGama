@@ -8,6 +8,8 @@
 
 ### 變更
 
+- 宣告段落現在挑得到英文威脅點名、或以資安詞描述的中文條文（#441，`docs/adr/0004-declaration-passages-per-threat.md`）。信任模型段落之後，自己的標題以查詢裡的條文編號開頭（例如 `TK-IDN-005`）的段落先放入，最多 1,000 token，放不下的跳過；其餘預算才由 BM25 輪流挑。每個查詢先以內建的英文資安詞對照表（約 60 組，例如 credential／憑證、environment variable／環境變數、supply chain／供應鏈）補上繁體中文詞，中文二字組因此啟用；對照表不是設定。威脅建模批次的查詢另外取這批符號原始碼引用的條文編號，原始碼的其他文字不取。MultiAgentZeta 的真實模型執行裡，10 個威脅有 6 個對判斷它的條文 BM25 分數是 0，標題寫著 `TK-IDN-005` 的威脅把它排在第 19。簡體中文不在範圍內。
+
 - 移除 `vibeharness.core.sanitize` 的 `untrusted_block` 與 `untrusted_model_block`：套件裡已經沒有呼叫端，`ask`／`ask_text` 用的是 `channel_block`。要自己包通道的程式改呼叫 `channel_block(CODE_CHANNEL, neutralize_channel_text(text), nonce)`（模型輸出通道用 `MODEL_CHANNEL`），結果和原本相同（#464）。
 
 ### 修正
@@ -67,8 +69,6 @@
 - 超過 4,000 token 的宣告文件，送進提示時不再只取開頭 4,000 token：每個威脅建模批次與每次強化建議分類呼叫，每份文件最多 4,000 token，放的是與那次呼叫的威脅或程式碼相符的段落（#437，`docs/adr/0004-declaration-passages-per-threat.md`）。文件依 `#` 標題切段（沒有標題時依空行），每段最多 1,000 token。自己的標題（不含上層標題，反引號片段不算）含「信任邊界」、「trust boundar」、「威脅模型」、「threat model」、「攻擊者」、「attacker」、「security」、「安全」之一（英文不分大小寫）的段落依原文順序先放入，最多 2,000 token，放不下的跳過、繼續看下一段（#440）；接著列出的威脅（或這批符號）輪流拿 BM25 分數最高的段落，比對識別字、英文單字，查詢含中日韓文字時再加二字組，不呼叫模型或嵌入。每段前面寫出標題路徑與行號範圍。放得下的文件整份放入。MultiAgentZeta 的真實模型執行中，判斷 10 個底線資安突破的條文都在舊的截斷點之後。Markdown 報告的「攻擊者模型檢查」段落，每份文件改為寫出整份放入，或列出至少放入過一次的段落與行號範圍，以及約多少 token 從未放入任何提示；取代原本的「送進提示時截斷」那一行（英文原文 "Cut in prompts"、"about {} tokens, about {} cut (cap {})"）。`summary.run.declarations` 以 `documents` 與 `calls`（每次呼叫放了哪些段落）取代 `truncated`。回應快取裡這類文件的威脅建模與分類項目不再命中，下一次真實模型執行會重新呼叫這些模型。
 
 - `--estimate` 把宣告文件算進每次威脅建模與強化建議分類呼叫：每份文件在提示 token 加上 `min(文件的 token 數, 4,000)`；#431 沒有算進去（#437）。
-
-- 宣告段落現在挑得到英文威脅點名、或以資安詞描述的中文條文（#441，`docs/adr/0004-declaration-passages-per-threat.md`）。信任模型段落之後，自己的標題以查詢裡的條文編號開頭（例如 `TK-IDN-005`）的段落先放入，最多 1,000 token，放不下的跳過；其餘預算才由 BM25 輪流挑。每個查詢先以內建的英文資安詞對照表（約 60 組，例如 credential／憑證、environment variable／環境變數、supply chain／供應鏈）補上繁體中文詞，中文二字組因此啟用；對照表不是設定。威脅建模批次的查詢另外取這批符號原始碼引用的條文編號，原始碼的其他文字不取。MultiAgentZeta 的真實模型執行裡，10 個威脅有 6 個對判斷它的條文 BM25 分數是 0，標題寫著 `TK-IDN-005` 的威脅把它排在第 19。簡體中文不在範圍內。
 
 - `hardening` 票現在要寫出依據（`never_promised` 或 `attacker_model`），並從目標程式碼檔或 `trust_boundary_docs` 的文件引用至少 20 個非空白字元、附上那個檔案的路徑。空白正規化後引文必須逐字出現；依據或引文沒通過的票算 `unsure`（#431）。沒有這些的票以前會算數，現在不算。
 
