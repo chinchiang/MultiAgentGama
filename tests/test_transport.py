@@ -299,3 +299,23 @@ def test_primary_fallback_cache_and_mock_keep_the_same_data_boundary(keys, tmp_p
     mock.set_cache_dir(str(tmp_path))
     assert mock.generate(*args).simulated
     assert len(transport.requests) == 2
+
+
+def test_legacy_cache_masks_credentials_without_contacting_a_provider(keys, tmp_path):
+    """只讀舊快取時仍要遮蔽憑證。 ／ Redact credentials even on cache-only reads of legacy entries."""
+    import json
+
+    transport = _Recording()
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    gateway.set_cache_dir(str(tmp_path))
+    args = ("whitebox_reviewer_claude", "system", "user")
+    gateway.generate(*args)
+    entry_path, = tmp_path.glob("*.json")
+    entry = json.loads(entry_path.read_text(encoding="utf-8"))
+    secret = "s3" + "cret-db-pass"
+    entry["raw_text"] = json.dumps({"ok": f"keep postgres://app:{secret}@db/prod"})
+    entry_path.write_text(json.dumps(entry), encoding="utf-8")
+    gateway.cache_only = True
+    reply = gateway.generate(*args)
+    assert reply.cached and len(transport.requests) == 1
+    assert "keep" in reply.data["ok"] and secret not in reply.data["ok"]

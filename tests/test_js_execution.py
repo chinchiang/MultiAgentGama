@@ -711,7 +711,8 @@ docker_node_only = pytest.mark.skipif(not _docker_node_ready(), reason=f"Docker 
 
 
 @docker_node_only
-def test_node_container_runs_tests_against_the_mounted_target(tmp_path):
+def test_node_container_runs_tests_against_the_mounted_target(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-only")
     target = tmp_path / "app"
     target.mkdir()
     (target / "calc.mjs").write_text("export const add = (a, b) => a + b;\n", encoding="utf-8")
@@ -719,6 +720,8 @@ def test_node_container_runs_tests_against_the_mounted_target(tmp_path):
     tests = [
         _js_test("ok", _esm_test(f'import {{ add }} from "{url}";', 'test("adds", () => { assert.equal(add(1, 2), 3); });')),
         _js_test("bug", _esm_test(f'import {{ add }} from "{url}";', 'test("bug", () => { assert.equal(add(1, 1), 3); });')),
+        _js_test("identity", _esm_test('', 'test("identity", () => { assert.notEqual(process.getuid(), 0); '
+                                       'assert.equal(process.env.OPENAI_API_KEY, undefined); });')),
         _js_test("no_net", _esm_test('import { connect } from "node:net";',
                                      'test("net", (t, done) => { const s = connect(80, "1.1.1.1"); '
                                      's.on("error", () => { assert.ok(true); done(); }); s.on("connect", () => { assert.fail("net"); }); });')),
@@ -730,6 +733,7 @@ def test_node_container_runs_tests_against_the_mounted_target(tmp_path):
     assert by_id["ok"].status == TestStatus.PASSED
     assert by_id["bug"].status == TestStatus.FAILED
     assert by_id["no_net"].status == TestStatus.PASSED
+    assert by_id["identity"].status == TestStatus.PASSED
 
 
 # --- 測試框架端對端 -----------------------------------------------------------------------------

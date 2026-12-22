@@ -200,6 +200,7 @@ MultiAgentGama/
 │   ├── sandbox.Dockerfile       # docker 沙盒的基底映像（以 digest 釘死的 python:3.12-slim，USER 65534；pytest / pytest-cov / requests / hypothesis）
 │   ├── sandbox-node.Dockerfile  # docker Node 沙盒的基底映像（以 digest 釘死的 node:22-slim，USER 65534；執行 JS/TS 測試）
 │   ├── sandbox-requirements.in  # 沙盒映像鎖定檔的直接輸入（以 requirements.lock 為約束）
+│   ├── image-reviews.csv  # 版本限定的容器審查紀錄
 │   └── sandbox-requirements.txt # 帶雜湊的沙盒相依套件鎖定檔（以 --require-hashes 安裝；pip-audit 使用；沒有 Dependabot 版本更新，手動升版）
 ├── vibeharness/                 # 唯一的頂層套件（pip install 後 site-packages 只多這一個目錄）
 │   ├── __init__.py              # 套件版本號（__version__，pyproject 的唯一來源）
@@ -289,6 +290,7 @@ MultiAgentGama/
 │       └── triage-labels.md     # triage 角色對應的標籤名稱
 ├── scripts/
 │   ├── check_all.py             # 開 PR 前的完整檢查（單一來源）：依序跑每一項，結束碼與關鍵行寫到 scratch/checks-<HEAD>.log
+│   ├── check_image_scan.py  # 容器公告與例外期限檢查
 │   ├── release_evidence.py      # 發布產物校驗碼及測試環境清單
 │   ├── check_bi_english.py      # bi-english 的判斷：與基準 commit 比對每個 bi() 的英文半，改了或移除的要寫進兩份 CHANGELOG
 │   ├── check_new_tests_red_on_base.py # 新增回歸測試的分支用：新增或改動的測試換到 merge-base 的程式碼上跑，列出已經綠或被 skip 的

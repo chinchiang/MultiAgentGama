@@ -12,6 +12,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Align Ruff, Hypothesis and CodeQL. Require both image scans for merges and releases, with expiring, version-specific reviews. Verify checksums, the installed inventory and the CycloneDX schema before signing (#486–#488).
+
 - Lock development dependencies, scan sandbox images and produce an inventory, checksums and provenance for releases (#473–#475).
 
 ## [0.20.0] - 2026-12-22

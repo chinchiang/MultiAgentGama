@@ -277,7 +277,11 @@ def test_container_runs_tests_against_the_mounted_target(tmp_path, monkeypatch):
                         "        socket.create_connection(('1.1.1.1', 53), timeout=3)\n"),
         _test("ro_target", "import pytest\n\ndef test_ro():\n    with pytest.raises(OSError):\n"
                            f"        open({str(target / 'x.txt')!r}, 'w')\n"),
-        _test("no_secret", "import os\n\ndef test_env():\n    assert 'OPENAI_API_KEY' not in os.environ\n"),
+        _test("no_secret", "import os\n\ndef test_env():\n    assert 'OPENAI_API_KEY' not in os.environ\n"
+              "    assert os.getuid() != 0\n"
+              "    with open('/proc/self/status') as f:\n"
+              "        fields = dict(line.split(':', 1) for line in f if ':' in line)\n"
+              "    assert int(fields['NoNewPrivs']) == 1 and int(fields['CapEff'], 16) == 0\n"),
     ]
     suite = TestSuiteExecutor(DockerSandbox(timeout_seconds=120)).execute_test_suite(
         tests, working_dir=str(target), collect_coverage=True
