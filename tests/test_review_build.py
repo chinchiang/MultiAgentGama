@@ -166,7 +166,10 @@ def test_publish_grants_write_only_to_the_release_job_and_gates_on_tests():
     writers = [name for name, job in doc["jobs"].items() if (job.get("permissions") or {}).get("contents") == "write"]
     assert writers == ["release"]
     assert doc["jobs"]["tests"]["uses"] == "./.github/workflows/tests.yml"
-    assert doc["jobs"]["build"]["needs"] == "tests"
+    assert set(doc["jobs"]["build"]["needs"]) == {"tests", "images"}
+    assert doc["jobs"]["images"]["uses"] == "./.github/workflows/sandbox-scan.yml"
+    scan = yaml.safe_load(_read(".github", "workflows", "sandbox-scan.yml"))
+    assert "workflow_call" in scan[True]
     tests = yaml.safe_load(_read(".github", "workflows", "tests.yml"))
     # PyYAML 把 `on` 讀成 True ／ PyYAML reads the `on` key as True
     assert "workflow_call" in tests[True]
@@ -392,7 +395,7 @@ SDIST_REQUIRED = [
     "PKG-INFO", "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "README.en.md", "CHANGELOG.md",
     "CHANGELOG.en.md", "CONTRIBUTING.md", "SECURITY.md", "main.py", "action.yml", "requirements.txt",
     "requirements-dev.txt", "requirements-dev.lock", "requirements.lock", "requirements-build.in", "requirements-build.txt",
-    "docker/sandbox.Dockerfile", "docker/sandbox-node.Dockerfile", "vibeharness/py.typed",
+    "docker/image-reviews.csv", "docker/sandbox.Dockerfile", "docker/sandbox-node.Dockerfile", "vibeharness/py.typed",
     "docker/sandbox-requirements.in", "docker/sandbox-requirements.txt", "examples/vibe_sample_app.py",
     "tests/conftest.py", "tests/test_review_build.py", "vibeharness/config/agents_config.yaml", "docs/design.md",
     "scripts/recite_design_refs.py", "CODING_STANDARDS.md", "CODING_STANDARDS.en.md", "GLOSSARY.md",
@@ -424,7 +427,7 @@ def test_manifest_lists_the_sdist_extras():
     out the development-only scripts/golden/."""
     manifest = _read("MANIFEST.in")
     for needle in ("CONTRIBUTING.md", "CODING_STANDARDS.md", "CODING_STANDARDS.en.md", "SECURITY.md", "main.py", "action.yml", "requirements.lock", "requirements-build.txt",
-                   "requirements-dev.txt", "docker/sandbox-requirements.txt", "recursive-include tests *.py",
+                   "requirements-dev.txt", "docker/image-reviews.csv", "docker/sandbox-requirements.txt", "recursive-include tests *.py",
                    "recursive-include examples *.py", "recursive-include scripts *.py", "CHANGELOG.en.md"):
         assert needle in manifest, needle
     assert "prune scripts/golden" in manifest
@@ -451,3 +454,77 @@ def test_release_evidence_is_separate_from_publication():
     assert job["permissions"] == {"contents": "read", "attestations": "write", "id-token": "write"}
     assert all(step["uses"].startswith(("actions/download-artifact@", "actions/attest@")) for step in job["steps"])
     assert job["steps"][-1]["with"]["subject-path"] == "dist/*"
+
+
+def test_image_review_is_scoped_and_expires(tmp_path):
+    """即使有例外，可修補的項目也必須失敗。 ／ A reviewed finding must still fail when a fix appears."""
+    import json
+    import subprocess
+    import sys
+    from datetime import datetime, timezone
+
+    today = datetime.now(timezone.utc).date()
+    finding = dict(VulnerabilityID="CVE-2026-0001", PkgName="lib", InstalledVersion="1", Severity="HIGH", Status="affected")
+    report = {"SchemaVersion": 2, "ArtifactName": "local/sandbox-node:scan",
+              "Results": [{"Class": "os-pkgs", "Type": "debian", "Vulnerabilities": [finding]}]}
+    register = tmp_path / "reviews.csv"
+    scan = tmp_path / "scan.json"
+
+    def accepted(days=1):
+        scan.write_text(json.dumps(report), encoding="utf-8")
+        expires = today.fromordinal(today.toordinal() + days)
+        register.write_text("image,cve,package,version,severity,status,owner,reason,expires\n"
+                            f"sandbox-node,CVE-2026-0001,lib,1,HIGH,affected,maintainers,pending fix,{expires}\n",
+                            encoding="utf-8")
+        return subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "check_image_scan.py"),
+                               "sandbox-node", str(scan), str(register)],
+                              env={**os.environ, "PYTHONIOENCODING": "cp1252"}).returncode == 0
+
+    assert accepted()
+    assert not accepted(0)
+    for key, value in (("FixedVersion", "2"), ("InstalledVersion", "3"), ("Severity", "CRITICAL"),
+                       ("VulnerabilityID", "CVE-2026-0002"), ("Status", "fixed")):
+        original = finding.copy()
+        finding[key] = value
+        assert not accepted()
+        finding.clear()
+        finding.update(original)
+    report["Results"] = []
+    assert not accepted()
+
+
+def test_release_files_and_inventory_are_verified_before_signing(tmp_path):
+    """在合成安裝環境比對產物與清單。 ／ Compare artifacts and inventory in a synthetic installation."""
+    import json
+    import subprocess
+    import sys
+
+    site = tmp_path / "site"
+    import shutil
+    import packaging
+    shutil.copytree(os.path.dirname(packaging.__file__), site / "packaging")
+    for name in ("vibeharness_mas", "example"):
+        meta = site / f"{name}-1.0.dist-info"
+        meta.mkdir(parents=True)
+        (meta / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n", encoding="utf-8")
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    wheel = dist / "vibeharness_mas-1.0-py3-none-any.whl"
+    source = dist / "vibeharness_mas-1.0.tar.gz"
+    wheel.write_bytes(b"wheel")
+    source.write_bytes(b"archive")
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-S", os.path.join(REPO_ROOT, "scripts", "release_evidence.py"), *args],
+                              cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(site)}).returncode
+
+    assert run() == 0
+    inventory = tmp_path / "evidence" / "sbom.cdx.json"
+    assert json.loads(inventory.read_text(encoding="utf-8"))["components"][0]["name"] == "example"
+    assert run("--verify") == 0
+    for file in (source, wheel, inventory, inventory.parent / "SHA256SUMS"):
+        original = file.read_bytes()
+        file.write_bytes(original + b"changed")
+        assert run("--verify") != 0
+        file.write_bytes(original)
+    assert run("--verify") == 0

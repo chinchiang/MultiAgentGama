@@ -200,6 +200,7 @@ MultiAgentGama/
 │   ├── sandbox.Dockerfile       # Base image for the docker sandbox (digest-pinned python:3.12-slim, USER 65534; pytest / pytest-cov / requests / hypothesis)
 │   ├── sandbox-node.Dockerfile  # Base image for the docker Node sandbox (digest-pinned node:22-slim, USER 65534; runs JS/TS tests)
 │   ├── sandbox-requirements.in  # Direct inputs of the sandbox image's lock (constrained by requirements.lock)
+│   ├── image-reviews.csv  # Version-specific container reviews
 │   └── sandbox-requirements.txt # Hash-locked sandbox dependencies (installed with --require-hashes; pip-audit; no Dependabot version updates, bumped by hand)
 ├── vibeharness/                 # the only top-level package (the sole directory a pip install adds to site-packages)
 │   ├── __init__.py              # package version (__version__, pyproject's single source)
@@ -289,6 +290,7 @@ MultiAgentGama/
 │       └── triage-labels.md     # Label names for the triage roles
 ├── scripts/
 │   ├── check_all.py             # The full check before a PR (single source): runs each step in order, exit codes and key lines to scratch/checks-<HEAD>.log
+│   ├── check_image_scan.py  # Container finding and review expiry checks
 │   ├── release_evidence.py      # Release checksums and smoke environment inventory
 │   ├── check_bi_english.py      # bi-english's logic: compare every bi() English half with the base commit; changed or removed ones must be in both CHANGELOGs
 │   ├── check_new_tests_red_on_base.py # For branches that add regression tests: run the new and changed tests on the merge-base's code and list the green or skipped ones
@@ -552,7 +554,7 @@ steps:
     ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
     DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
     GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-- uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5   # the same commit as this repo's CodeQL workflow
+- uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6   # the same commit as this repo's CodeQL workflow
   if: always() && steps.audit.outputs.sarif != ''
   with:
     sarif_file: ${{ steps.audit.outputs.sarif }}
