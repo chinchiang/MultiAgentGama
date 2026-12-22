@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
+- Declaration passages now reach the clauses an English threat names, or describes in translated security terms, in a Chinese declaration document (#441, `docs/adr/0004-declaration-passages-per-threat.md`). After the trust-model passages, the passages whose own heading starts with a clause id the query holds (such as `TK-IDN-005`) go in first, up to 1,000 tokens, skipping one that does not fit; the BM25 turns use the rest. Each query is first given the Traditional Chinese terms of a built-in English security term map (about 60 entries, such as credential / 憑證, environment variable / 環境變數, supply chain / 供應鏈), which turns on CJK bigrams; the map is not a setting. A threat-modeling batch's query also takes the clause ids its symbols' source cites, and nothing else from the source. In MultiAgentZeta's live run, BM25 scored 0 for 6 of 10 threats against the clause that settles them, and a threat naming `TK-IDN-005` ranked it 19th. Simplified Chinese is not covered.
+
 - `untrusted_block` and `untrusted_model_block` are removed from `vibeharness.core.sanitize`: nothing in the package calls them any more, and `ask` / `ask_text` use `channel_block`. Code that wraps a channel itself calls `channel_block(CODE_CHANNEL, neutralize_channel_text(text), nonce)` instead (`MODEL_CHANNEL` for the model-output channel), with the same result (#464).
 
 ### Fixed
