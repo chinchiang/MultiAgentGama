@@ -14,6 +14,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- The static check ignores literal and tuple assertions in Python, unreachable statements after a direct return, raise or pytest skip, constant-false branches and assertions caught without a re-raise. In JS/TS, `assert.ok(true)` and a throw under `if (false)` alone do not count. These checks cover common forms and cannot prove test effectiveness. (#444)
+
 - Linux enforces the address-space cap. On macOS treat it as best effort. Windows has no such cap. A failed POSIX limit request logs a warning. (#443)
 
 - `redact_secrets` removes invisible characters (`strip_invisible`) before it matches: a zero-width space, a word joiner, a BOM or a bidi control inside a credential no longer lets a pattern match only its first half and leave the rest in the output of executed tests (failure reason, traceback, stdout, stderr and the reproduction script), in the source lines a mutant records, in the paths an import-order evidence gap message shows, or in the message the CLI prints on a crash. That text holds no invisible characters once through `redact_secrets`, so neither does the test output in the JSON report; invisible characters in ordinary text are removed too, such as the ZWJ in an emoji sequence or the ZWNJ in Persian text (#457).

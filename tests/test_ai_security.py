@@ -331,7 +331,7 @@ def test_generated_tests_the_install_check_cannot_read_are_refused(call):
     "os.path.join(a, b)",
 ])
 def test_ordinary_calls_still_pass_the_install_check(call):
-    code = f"import asyncio, os, re, sys\nfrom unittest import mock\n\ndef test_x():\n    {call}\n    assert True\n"
+    code = f"import asyncio, os, re, sys\nfrom unittest import mock\n\ndef test_x():\n    {call}\n    assert __name__\n"
     assert check_test_code(code) == (True, None)
 
 

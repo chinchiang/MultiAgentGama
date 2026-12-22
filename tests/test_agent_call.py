@@ -379,7 +379,7 @@ def test_heal_invalid_test_wraps_target_context_in_untrusted_channel(scripted):
 
     def handler(request):
         captured.append(request)
-        return "def test_fixed():\n    assert True\n"
+        return "def test_fixed():\n    assert __name__\n"
 
     transport = scripted({"whitebox_test_generator": handler})
     gateway = _live(transport)

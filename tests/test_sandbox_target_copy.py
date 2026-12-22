@@ -74,7 +74,7 @@ def test_the_sandbox_output_names_the_real_target_not_the_copy(tmp_path):
     code = ("import app\n\n\n"
             "def test_prints_its_module():\n"
             "    print('MODULE=' + app.__file__)\n"
-            "    assert False\n")
+            "    assert not app.__file__\n")
 
     run = LocalSubprocessSandbox(timeout_seconds=60).execute_pytest_files(
         {"test_vh_prints.py": code}, working_dir=str(target))
@@ -168,7 +168,7 @@ def test_results_and_coverage_refer_to_the_real_target_not_the_copy(tmp_path):
     # The failure message carries the module's full absolute path (__file__; pytest does not shorten a short custom message):
     # unmapped, it would be the throwaway copy's
     shows_path = by_path.replace("def test_boom():\n    assert _app.boom('k') is None\n",
-                                 "def test_path():\n    assert False, _app.__file__\n")
+                                 "def test_path():\n    assert not _app.__file__, _app.__file__\n")
     tests = [GeneratedTest(test_id=tid, test_type="whitebox_unit", target_component="x", title=tid, rationale="r",
                            expected_outcome="e", code=code)
              for tid, code in (("WB-OK", passing), ("WB-BOOM", by_path), ("WB-PATH", shows_path))]

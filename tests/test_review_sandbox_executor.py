@@ -277,8 +277,8 @@ class _AlwaysTimesOut:
 def test_zero_per_test_budget_reports_the_budget_actually_used(tmp_path):
     sandbox = _AlwaysTimesOut()
     executor = TestSuiteExecutor(sandbox=sandbox, per_test_timeout_seconds=0)
-    results = executor.execute_test_suite([_test("A", "def test_a():\n    assert 1\n"),
-                                          _test("B", "def test_b():\n    assert 1\n")], working_dir=str(tmp_path)).results
+    results = executor.execute_test_suite([_test("A", "def test_a():\n    assert __name__\n"),
+                                          _test("B", "def test_b():\n    assert __name__\n")], working_dir=str(tmp_path)).results
     assert sandbox.budgets[1:] == [30, 30]  # 逐測重跑退回沙盒的批次預算 ／ the reruns fall back to the sandbox's batch budget
     for result in results:
         assert "after 30s" in result.failure_reason and "after 0s" not in result.failure_reason

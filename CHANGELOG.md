@@ -14,6 +14,8 @@
 
 ### 修正
 
+- Python 靜態檢查不採計常數或元組斷言、直接返回、拋出例外或 pytest 略過後的不可達敘述、常數為假的分支，以及遭捕捉後未重新拋出的斷言。JS／TS 單靠 `assert.ok(true)` 或 `if (false)` 下的 throw 也不算。檢查涵蓋常見寫法，無法證明測試有效。 (#444)
+
 - Linux 會執行位址空間限制，macOS 僅嘗試設定，Windows 無此限制。POSIX 資源上限設定失敗時會記錄警告。 (#443)
 
 - `redact_secrets` 比對前先剔除不可見字元（`strip_invisible`）：插在憑證中間的零寬空格、word joiner、BOM 或雙向控制字元，不再讓樣式只比對到前半段，使後半段留在執行測試的輸出（失敗原因、traceback、stdout、stderr 與重現腳本）、突變測試記下的原始碼行、import 順序證據缺口訊息裡的路徑，以及 CLI 崩潰時印出的訊息裡。這些文字經過 `redact_secrets` 之後不再含有不可見字元，所以 JSON 報告裡的測試輸出也不再含有不可見字元；正常文字裡的不可見字元也一樣會被拿掉，例如 emoji 序列裡的 ZWJ 與波斯文裡的 ZWNJ（#457）。

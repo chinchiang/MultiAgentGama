@@ -1,6 +1,6 @@
 import ast
 import re
-from typing import Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from vibeharness.core.js_lex import mask_js_source, match_delim
 
@@ -334,6 +334,50 @@ def _collected_tests(tree: ast.Module) -> _Collected:
     return found
 
 
+def _swallows_assertion(handler: ast.ExceptHandler) -> bool:
+    if isinstance(handler.body[-1], ast.Raise) and handler.body[-1].exc is None:
+        return False
+    if handler.type is None:
+        return True
+    types = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return any((exc.id if isinstance(exc, ast.Name) else getattr(exc, "attr", ""))
+               in {"AssertionError", "Exception", "BaseException"} for exc in types)
+
+
+def _evidence_children(node: ast.AST, refs: _PytestRefs) -> Iterator[ast.AST]:
+    """只為斷言證據略過不可達的敘述。安全檢查仍讀整棵樹。
+    Skip unreachable statements only for assertion evidence. Safety checks still read the entire tree."""
+    for field, value in ast.iter_fields(node):
+        if isinstance(value, ast.AST):
+            yield value
+        if not isinstance(value, list):
+            continue
+        if field == "body" and isinstance(node, (ast.Try, ast.TryStar)) and any(
+            _swallows_assertion(handler) for handler in node.handlers
+        ):
+            continue
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Constant):
+            if field == ("orelse" if node.test.value else "body"):
+                continue
+        for child in value:
+            if not isinstance(child, ast.AST):
+                continue
+            yield child
+            if isinstance(child, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                break
+            if isinstance(child, ast.Expr) and isinstance(child.value, ast.Call):
+                if _pytest_helper(child.value.func, refs) == "skip":
+                    break
+
+
+def _evidence_nodes(fn: ast.AST, refs: _PytestRefs) -> Iterator[ast.AST]:
+    stack = list(_evidence_children(fn, refs))
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(_evidence_children(node, refs))
+
+
 def _has_assertion(fn: ast.AST, pytest_refs: _PytestRefs) -> bool:
     """
     函式本體含有 assert、raise AssertionError，或使用 pytest.raises／fail／... 時為 True。
@@ -348,20 +392,20 @@ def _has_assertion(fn: ast.AST, pytest_refs: _PytestRefs) -> bool:
     a `with` context or are given a callable (#403).
     """
     called_helpers = {
-        node.func.id for node in ast.walk(fn)
+        node.func.id for node in _evidence_nodes(fn, pytest_refs)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
     with_contexts = {
-        id(item.context_expr) for node in ast.walk(fn) if isinstance(node, (ast.With, ast.AsyncWith))
+        id(item.context_expr) for node in _evidence_nodes(fn, pytest_refs) if isinstance(node, (ast.With, ast.AsyncWith))
         for item in node.items
     }
-    stack = list(ast.iter_child_nodes(fn))
+    stack = list(_evidence_children(fn, pytest_refs))
     while stack:
         node = stack.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             if isinstance(node, ast.Lambda) or node.name not in called_helpers:
                 continue  # 從未被呼叫的巢狀函式：它的 assert 什麼都證明不了 ／ never-called nested function: its assert proves nothing
-        if isinstance(node, ast.Assert):
+        if isinstance(node, ast.Assert) and not isinstance(node.test, (ast.Constant, ast.Tuple)):
             return True
         if isinstance(node, ast.Raise) and node.exc is not None:
             exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
@@ -385,7 +429,7 @@ def _has_assertion(fn: ast.AST, pytest_refs: _PytestRefs) -> bool:
                     return True
             elif name in _ASSERTING_CALLS or helper in _ASSERTING_CALLS:
                 return True
-        stack.extend(ast.iter_child_nodes(node))
+        stack.extend(_evidence_children(node, pytest_refs))
     return False
 
 
@@ -668,7 +712,7 @@ def _asserts(fn: ast.AST, functions: dict, methods: dict, seen: set, pytest_refs
         current, current_methods = stack.pop()
         if _has_assertion(current, pytest_refs):
             return True
-        for node in ast.walk(current):
+        for node in _evidence_nodes(current, pytest_refs):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
@@ -765,6 +809,27 @@ def _js_call_span(masked: str, open_paren: int) -> int:
     return close if close is not None else len(masked) - 1
 
 
+_JS_FALSE_IF = re.compile(r"\bif\s*\(\s*false\s*\)\s*(?=\{|throw\b)")
+_JS_TRUE_ASSERT = re.compile(r"assert\s*\.\s*ok\s*\(\s*true\s*[,)]")
+
+
+def _js_has_assertion(body: str) -> bool:
+    start = 0
+    for branch in _JS_FALSE_IF.finditer(body):
+        if branch.start() < start:
+            continue
+        if any(not _JS_TRUE_ASSERT.match(body, m.start()) for m in _JS_ASSERT_RE.finditer(body, start, branch.start())):
+            return True
+        if body[branch.end()] == "{":
+            end = match_delim(body, branch.end(), "{", "}")
+            if end is None:
+                return False
+            start = end + 1
+        else:
+            start = branch.end() + len("throw")
+    return any(not _JS_TRUE_ASSERT.match(body, m.start()) for m in _JS_ASSERT_RE.finditer(body, start))
+
+
 def check_js_test_code(code: str) -> Tuple[bool, Optional[str]]:
     """check_test_code 的 JS/TS 對應版，用於 `node:test` 模組：解析得夠好（遮罩後的原始碼
     分隔符平衡）、不安裝任何東西、至少定義一個 test()／it() 呼叫，且每個
@@ -796,7 +861,7 @@ def check_js_test_code(code: str) -> Tuple[bool, Optional[str]]:
     for m in tests:
         open_paren = m.end() - 1
         close = _js_call_span(masked, open_paren)
-        if not _JS_ASSERT_RE.search(masked[open_paren:close + 1]):
+        if not _js_has_assertion(masked[open_paren:close + 1]):
             literal = re.search(r"""["'`]([^"'`\n]{0,60})["'`]""", code[open_paren:close + 1])
             vacuous.append(literal.group(1) if literal else f"test at offset {m.start()}")
     if vacuous:

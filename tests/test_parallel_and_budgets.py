@@ -146,7 +146,7 @@ def test_a_crashed_test_generation_is_booked_as_an_invalid_call(scripted, tmp_pa
     agents, not only as "no model test"; the other findings keep their tests (a wiring test; the fan-out itself is in
     test_fanout.py)."""
     from vibeharness.core.llm_gateway import REASON_CALL_CRASHED
-    gateway = _live(scripted({"whitebox_test_generator": {"code": "def test_ok():\n    assert True\n"}}))
+    gateway = _live(scripted({"whitebox_test_generator": {"code": "def test_ok():\n    assert __name__\n"}}))
     generate = gateway.generate
 
     # 閘道之外的當機無法經 transport 表達：只讓 F1 的呼叫拋出例外，其他呼叫照常經過閘道
