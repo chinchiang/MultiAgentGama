@@ -172,3 +172,24 @@ Root pip proposals exclude `docker/**`. Docker updates and the four-lock audit r
 python scripts/update_dependencies.py --ruff 0.17.8 --mypy 2.5.0 --hypothesis 6.177.1
 python scripts/update_dependencies.py --check
 ```
+
+#### 映像例外審查 ／ Image review decisions
+
+每日、PR 與發布掃描會在工作摘要顯示數量，完整差異在工作紀錄。剩 4–7 天標記 due-7d，剩 1–3 天標記 due-3d，UTC 到期日當天阻擋。new、changed、fixable、expired 都會阻擋，即使舊紀錄仍有效。removed 表示這次 HIGH／CRITICAL 掃描沒有該項，需核對後移除紀錄，不代表上游一定已修補。維護者應逐筆查核 Debian 與實際映像，不得整批延長期限。兩個映像、版本或狀態不符時不共用審查結論。
+
+Daily, PR and release scans summarize counts per job and list details in the log. Warnings distinguish 4–7 days (due-7d) and 1–3 days (due-3d). A new, changed, fixable or expired finding blocks the check. Removed means absent from the current HIGH/CRITICAL scan. Check why before deleting the record. Keep each review tied to its image, package version and status. Renew individually only after a new assessment.
+
+2026-12-22 以 [master 手動掃描／manual scan](https://github.com/chinchiang/MultiAgentGama/actions/runs/51069368569) 比對 65 筆紀錄與 Debian 公告，兩個基底摘要均未變更。下表是本次判讀，期限仍為 2026-12-29 00:00 UTC。完整編號均以 CVE- 開頭。
+On 2026-12-22 both base digests matched their upstream tags. All 65 records matched the scan. The following review covers the 18 advisories without extending the 2026-12-29 UTC deadline. Numbers below use the CVE prefix.
+
+| 套件 ／ Package | 公告 ／ Advisory | 審查結論 ／ Decision |
+|---|---|---|
+| zlib1g | [2023-45853](https://security-tracker.debian.org/tracker/CVE-2023-45853) | Bookworm 未建置該元件 ／ Debian excludes the affected minizip code from this binary. |
+| glibc | [2026-146838](https://security-tracker.debian.org/tracker/CVE-2026-146838) | 套件受影響，基底未提供相關語系 ／ Affected package. Reassess if locales change. |
+| SQLite | [2026-119373](https://security-tracker.debian.org/tracker/CVE-2026-119373), [119374](https://security-tracker.debian.org/tracker/CVE-2026-119374), [119379](https://security-tracker.debian.org/tracker/CVE-2026-119379), [119586](https://security-tracker.debian.org/tracker/CVE-2026-119586), [154739](https://security-tracker.debian.org/tracker/CVE-2026-154739), [154740](https://security-tracker.debian.org/tracker/CVE-2026-154740) | Trixie 受影響，使用範圍依目標而異 ／ Affected on Trixie. Target-specific use remains unknown. |
+| util-linux | [2026-76642](https://security-tracker.debian.org/tracker/CVE-2026-76642), [78408](https://security-tracker.debian.org/tracker/CVE-2026-78408), [78409](https://security-tracker.debian.org/tracker/CVE-2026-78409), [78410](https://security-tracker.debian.org/tracker/CVE-2026-78410) | 保留 Trixie 紀錄，維持非特權執行 ／ Retain Trixie findings under non-root, capability-free execution. |
+| ncurses, systemd, ACL | [2025-69720](https://security-tracker.debian.org/tracker/CVE-2025-69720), [2026-16742](https://security-tracker.debian.org/tracker/CVE-2026-16742), [54369](https://security-tracker.debian.org/tracker/CVE-2026-54369) | 兩個映像保留紀錄，實際功能使用待確認 ／ Keep both image records pending exposure review. |
+| gzip, dpkg, Perl | [2026-41992](https://security-tracker.debian.org/tracker/CVE-2026-41992), [91094](https://security-tracker.debian.org/tracker/CVE-2026-91094), [9538](https://security-tracker.debian.org/tracker/CVE-2026-9538) | gzip 僅 Bookworm，其他兩者保留兩個映像的紀錄 ／ gzip on Bookworm only. Both images retain dpkg and Perl findings pending fixes. |
+
+CycloneDX 清單目前涵蓋 wheel 測試環境。上述映像審查與此清單分開保存。若加入 VEX，需先對應映像摘要與套件識別碼，未確認適用性的項目不可標為不受影響。
+The wheel smoke inventory and image reviews describe different environments. Bind any future VEX statement to an image digest and package identifier. Leave uncertain cases under investigation.

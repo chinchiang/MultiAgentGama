@@ -12,6 +12,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Check duplicate and malformed image reviews, report new, changed and removed findings and warn within seven and three days of expiry (#492).
+
 - Synchronize Ruff, mypy and Hypothesis pins and locks. Exclude Docker manifests from root pip proposals and add coordinated update and offline check commands (#491).
 
 - Align Ruff, Hypothesis and CodeQL. Require both image scans for merges and releases, with expiring, version-specific reviews. Verify checksums, the installed inventory and the CycloneDX schema before signing (#486–#488).

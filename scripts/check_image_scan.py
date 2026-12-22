@@ -1,21 +1,45 @@
 """比對 Trivy 報告與有期限的審查紀錄。 ／ Gate Trivy results on time-limited review records."""
 import csv
 import json
+import re
 import sys
+from collections import Counter
 from datetime import date, datetime, timezone
 from pathlib import Path
+
+_FIELDS = "image,cve,package,version,severity,status,owner,reason,expires".split(",")
+_IMAGES = {"sandbox", "sandbox-node"}
+_BLOCK = {"new", "changed", "expired", "fixable"}
+
+
+def reviews(register: Path, image: str) -> dict:
+    """整份清單都要合法，避免拼錯映像名而略過檢查。 ／ Validate both images so typos cannot hide records."""
+    records = {}
+    seen = set()
+    with register.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        if reader.fieldnames != _FIELDS or image not in _IMAGES:
+            raise ValueError("審查欄位或映像不符 ／ Unexpected columns or image")
+        for row in reader:
+            if (None in row or any(not value or value != value.strip() for value in row.values())
+                    or row["image"] not in _IMAGES or row["severity"] not in {"HIGH", "CRITICAL"}
+                    or row["status"] not in {"affected", "fix_deferred", "will_not_fix"}
+                    or not re.fullmatch(r"CVE-\d{4}-\d{4,}", row["cve"])
+                    or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", row["expires"])):
+                raise ValueError(f"審查紀錄格式錯誤 ／ Invalid review at line {reader.line_num}")
+            identity = row["image"], row["cve"], row["package"]
+            if identity in seen:
+                raise ValueError(f"重複審查 ／ Duplicate review at line {reader.line_num}")
+            seen.add(identity)
+            expires = date.fromisoformat(row["expires"])
+            if row["image"] == image:
+                records[identity[1:]] = (row["version"], row["severity"], row["status"]), expires
+    return records
 
 
 def check(image: str, report: Path, register: Path) -> int:
     today = datetime.now(timezone.utc).date()
-    approved = set()
-    with register.open(encoding="utf-8", newline="") as stream:
-        for row in csv.DictReader(stream, strict=True):
-            if not row["owner"].strip() or not row["reason"].strip():
-                raise ValueError("缺少審查資料 ／ Missing review information")
-            if row["image"] == image and date.fromisoformat(row["expires"]) > today:
-                approved.add(tuple(row[k] for k in ("cve", "package", "version", "severity", "status")))
-
+    records = reviews(register, image)
     scan = json.loads(report.read_text(encoding="utf-8"))
     if scan["SchemaVersion"] != 2 or scan["ArtifactName"] != f"local/{image}:scan":
         raise ValueError("掃描來源不符 ／ Unexpected scan source")
@@ -23,15 +47,33 @@ def check(image: str, report: Path, register: Path) -> int:
     classes = {(r["Class"], r["Type"]) for r in results}
     if ("os-pkgs", "debian") not in classes or (image == "sandbox" and ("lang-pkgs", "python-pkg") not in classes):
         raise ValueError("缺少必要的套件掃描 ／ Missing package scan")
-    blocked = 0
+    counts: Counter[str] = Counter()
+    remaining = set(records)
     for result in results:
         for v in result.get("Vulnerabilities", []):
-            key = tuple(v[k] for k in ("VulnerabilityID", "PkgName", "InstalledVersion", "Severity", "Status"))
-            if (v.get("FixedVersion") or v["Status"] == "fixed" or key not in approved
-                    or result["Type"] != "debian" or result["Class"] != "os-pkgs"):
-                print("需要修補或重新審查 ／ Fix or review required", image, *key)
-                blocked += 1
-    print(f"{image} — 阻擋項目 ／ Blocked findings = {blocked}")
+            key = v["VulnerabilityID"], v["PkgName"]
+            current = v["InstalledVersion"], v["Severity"], v["Status"]
+            record = records.get(key) if (result["Class"], result["Type"]) == ("os-pkgs", "debian") else None
+            if record:
+                remaining.discard(key)
+            if v.get("FixedVersion") or v["Status"] == "fixed":
+                state = "fixable"
+            elif not record:
+                state = "new"
+            elif record[0] != current:
+                state = "changed"
+            else:
+                days = (record[1] - today).days
+                state = "expired" if days <= 0 else "due-3d" if days <= 3 else "due-7d" if days <= 7 else "reviewed"
+            counts[state] += 1
+            print(state, image, *key, *current, record[1] if record else "-", v.get("FixedVersion", "-"))
+    for key in sorted(remaining):
+        print("removed", image, *key)
+    for state in ("due-7d", "due-3d"):
+        if counts[state]:
+            print(f"::warning::{image} {state} — 審查即將到期 ／ Reviews expiring = {counts[state]}")
+    blocked = sum(counts[s] for s in _BLOCK)
+    print(f"{image} — 阻擋項目 ／ Blocked findings = {blocked}, removed = {len(remaining)}, {dict(counts)}")
     return int(blocked > 0)
 
 

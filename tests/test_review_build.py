@@ -529,3 +529,40 @@ def test_release_files_and_inventory_are_verified_before_signing(tmp_path):
         assert run("--verify") != 0
         file.write_bytes(original)
     assert run("--verify") == 0
+
+
+def test_image_review_reports_deadlines_and_changes_and_rejects_bad_records(tmp_path):
+    """以命令列驗證審查到期及差異。 ／ Verify review deadlines and changes through the CLI."""
+    import json
+    import subprocess
+    import sys
+    from datetime import datetime, timedelta, timezone
+
+    today = datetime.now(timezone.utc).date()
+    finding = dict(VulnerabilityID="CVE-2026-0001", PkgName="lib", InstalledVersion="1", Severity="HIGH", Status="affected")
+    scan = tmp_path / "scan.json"
+    register = tmp_path / "reviews.csv"
+    header = "image,cve,package,version,severity,status,owner,reason,expires\n"
+    row = "sandbox-node,CVE-2026-0001,lib,1,HIGH,affected,maintainers,pending fix,"
+
+    def run(days, findings, prefix=row, duplicate=False):
+        record = prefix + str(today + timedelta(days=days)) + "\n"
+        register.write_text(header + record * (2 if duplicate else 1), encoding="utf-8")
+        scan.write_text(json.dumps({"SchemaVersion": 2, "ArtifactName": "local/sandbox-node:scan",
+                                   "Results": [{"Class": "os-pkgs", "Type": "debian", "Vulnerabilities": findings}]}),
+                        encoding="utf-8")
+        return subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "check_image_scan.py"),
+                               "sandbox-node", str(scan), str(register)], capture_output=True, encoding="utf-8")
+
+    for days, status in [(8, "reviewed"), (7, "due-7d"), (3, "due-3d"), (0, "expired")]:
+        result = run(days, [finding])
+        assert status in result.stdout and result.returncode == int(days == 0)
+    assert "removed" in run(5, []).stdout
+    for update, status in [({"Severity": "CRITICAL"}, "changed"), ({"PkgName": "other"}, "new"),
+                           ({"FixedVersion": "2"}, "fixable")]:
+        result = run(7, [{**finding, **update}])
+        assert status in result.stdout and result.returncode == 1
+    assert run(7, [finding], duplicate=True).returncode != 0
+    for key in ("CVE-2026-0001", "maintainers", "pending fix", "HIGH", "sandbox-node"):
+        assert run(7, [], row.replace(key, "")).returncode != 0
+    assert run(7, [], row.replace("sandbox-node", "sandbox-typo")).returncode != 0
