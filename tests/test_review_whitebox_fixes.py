@@ -16,7 +16,6 @@ from vibeharness.agents.whitebox.test_generator import WhiteboxTestGenerator
 from vibeharness.core.i18n import bi, en_only
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.models import CodeSymbol, FindingSeverity, ReviewFinding
-from vibeharness.core.sanitize import UNTRUSTED_CODE_CLOSE, UNTRUSTED_CODE_OPEN
 
 CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "vibeharness", "config",
                       "agents_config.yaml")
@@ -513,8 +512,8 @@ def _symbol(tmp_path):
 
 
 def _inside_channel(prompt, text):
-    start = prompt.rfind(UNTRUSTED_CODE_OPEN, 0, prompt.index(text))
-    return start >= 0 and prompt.find(UNTRUSTED_CODE_CLOSE, start) > prompt.index(text)
+    start = prompt.rfind('<untrusted_target_code nonce="', 0, prompt.index(text))
+    return start >= 0 and prompt.find('</untrusted_target_code nonce="', start) > prompt.index(text)
 
 
 def test_verifier_and_test_generator_fence_reviewer_written_text(scripted, tmp_path):

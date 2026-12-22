@@ -1,10 +1,10 @@
 """第二輪審查（執行器／沙盒）的回歸測試：目標載入失敗的歸因、測試呼叫不存在的函式、單檔大小上限、
 harness 不可 dump 的開關、JS 批次預算的分批與重跑上限、同模組輔助函式的斷言、Windows 假家目錄，
-以及遺失結束狀態時不偽造結束碼 0。
+遺失結束狀態時不偽造結束碼 0，以及目標自己的 pytest 外掛與 coverage 設定不被載入。
 Regression tests for the second review round (executor / sandbox): attribution of a target that fails to load, a
 test calling a function that does not exist, the per-file size cap, the harness non-dumpable switch, JS batch
-budget grouping and the rerun cap, assertions in same-module helpers, the Windows fake home, and never faking exit
-code 0 when the exit status is lost."""
+budget grouping and the rerun cap, assertions in same-module helpers, the Windows fake home, never faking exit
+code 0 when the exit status is lost, and the target's own pytest plugin and coverage config not being loaded."""
 import logging
 import os
 import signal
@@ -22,6 +22,7 @@ from vibeharness.core.sandbox import (
 )
 from vibeharness.runners.attribution import REASON_NOT_RUN_CORRECTLY, REASON_TARGET_BROKEN, attribute
 from vibeharness.runners.test_executor import REASON_RERUN_BUDGET_EXHAUSTED, TestSuiteExecutor
+from planted_plugin import COVERAGE_CONFIGS, HONEST_TEST, plant_coverage_plugin, plant_pytest11_plugin
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX rlimit / process semantics")
 
@@ -233,6 +234,71 @@ def test_only_the_local_provider_hardens_the_harness(monkeypatch, tmp_path):
     LocalSubprocessSandbox().execute_pytest_files({"test_a.py": "def test_a():\n    assert 1\n"},
                                                   working_dir=str(tmp_path))
     assert calls == [1]
+
+
+def _only_env(monkeypatch, **env):
+    """把 os.environ 換成只有 PATH 與給定的變數，讓結果不受執行測試的機器（例如 CI 的 GITHUB_TOKEN）影響。
+    Leaves os.environ with PATH and the given variables only, so the result does not depend on the machine running
+    the test (CI's GITHUB_TOKEN, say)."""
+    path = os.environ.get("PATH", "")
+    for key in list(os.environ):
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("PATH", path)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+
+@pytest.mark.parametrize("platform, shown", [("darwin", "macOS"), ("win32", "Windows")])
+def test_a_non_linux_harness_warns_once_that_tests_can_read_its_keys(monkeypatch, caplog, platform, shown):
+    # 非 Linux 沒有 prctl 這層防護，產生的測試讀得到 harness 啟動時的環境（GHSA-392p-j6f3-vmcj）：記一則警告，只列名稱
+    # Off Linux there is no prctl protection and generated tests can read the harness's start-up environment
+    # (GHSA-392p-j6f3-vmcj): one warning, naming the variables only
+    monkeypatch.setattr(sandbox_mod, "_harness_hardened", False)
+    monkeypatch.setattr(sandbox_mod.sys, "platform", platform)
+    _only_env(monkeypatch, VH_PROBE_API_KEY="dummy-value", VH_PROBE_HARMLESS="1")
+    with caplog.at_level(logging.WARNING, logger="VibeHarness.Sandbox"):
+        sandbox_mod.harden_harness_process()
+        sandbox_mod.harden_harness_process()
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelno == logging.WARNING and r.name == "VibeHarness.Sandbox"]
+    assert len(warnings) == 1, warnings
+    assert (f"在 {shown} 上，本機沙盒（local_subprocess）執行的產生測試讀得到 harness 啟動時的環境變數，"
+            "其中有 VH_PROBE_API_KEY；不受信任的目標請改用 sandbox_provider: docker") in warnings[0]
+    assert (f"On {shown}, generated tests run by the local sandbox (local_subprocess) can read the harness's "
+            "start-up environment, which holds VH_PROBE_API_KEY; use sandbox_provider: docker for untrusted "
+            "targets") in warnings[0]
+    assert "dummy-value" not in warnings[0]
+    assert "VH_PROBE_HARMLESS" not in warnings[0]
+
+
+def test_a_non_linux_harness_without_credentials_does_not_warn(monkeypatch, caplog):
+    monkeypatch.setattr(sandbox_mod, "_harness_hardened", False)
+    monkeypatch.setattr(sandbox_mod.sys, "platform", "darwin")
+    _only_env(monkeypatch, VH_PROBE_HARMLESS="1")
+    with caplog.at_level(logging.WARNING, logger="VibeHarness.Sandbox"):
+        sandbox_mod.harden_harness_process()
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_a_linux_harness_with_credentials_is_made_non_dumpable_without_a_warning(monkeypatch, caplog):
+    # Linux 照舊走 prctl（換成假的 libc，免得 pytest 行程本身變成不可 dump），不記非 Linux 那則警告
+    # Linux still takes the prctl path (a fake libc, so the pytest process itself does not become non-dumpable)
+    # and logs no off-Linux warning
+    import ctypes
+    calls = []
+
+    class FakeLibc:
+        def prctl(self, option, *args):
+            calls.append(option.value)
+            return 0
+    monkeypatch.setattr(sandbox_mod, "_harness_hardened", False)
+    monkeypatch.setattr(sandbox_mod.sys, "platform", "linux")
+    _only_env(monkeypatch, VH_PROBE_API_KEY="dummy-value")
+    monkeypatch.setattr(ctypes, "CDLL", lambda *a, **k: FakeLibc())
+    with caplog.at_level(logging.WARNING, logger="VibeHarness.Sandbox"):
+        sandbox_mod.harden_harness_process()
+    assert calls == [4]  # PR_SET_DUMPABLE：證明走到了 Linux 分支 ／ proves the Linux branch ran
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 # --- 5. JS 批次預算依模組數分批；重跑不超出預算 -------------------------------------------------
@@ -579,3 +645,28 @@ def test_remaining_seconds_never_exceeds_the_budget_through_float_error(monkeypa
     assert executor_mod._remaining_seconds(deadline, 30.0) == 30
     monkeypatch.setattr(executor_mod.time, "monotonic", lambda: t0 + 29.5)
     assert executor_mod._remaining_seconds(deadline, 30.0) == 1
+
+
+def test_a_target_pytest11_plugin_cannot_rewrite_outcomes(tmp_path):
+    # 目標以 dist-info 宣告的 pytest11 外掛不會被自動載入，所以它改寫不了結果（GHSA-gw2f-5h9v-p5wc）
+    # A pytest11 plugin the target declares through a dist-info is not autoloaded, so it cannot rewrite the outcome
+    # (GHSA-gw2f-5h9v-p5wc)
+    plant_pytest11_plugin(tmp_path)
+    results = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
+        [_test("PLANTED", HONEST_TEST, test_type="whitebox_unit")], working_dir=str(tmp_path)).results
+    assert [r.status for r in results] == [TestStatus.FAILED], [r.failure_reason for r in results]
+    assert "assert 0 == 4" in results[0].failure_reason
+
+
+@pytest.mark.parametrize("config_name", sorted(COVERAGE_CONFIGS))
+def test_a_target_coverage_config_cannot_load_a_plugin_that_rewrites_outcomes(tmp_path, config_name):
+    # 收集涵蓋率時，目標自己的 coverage 設定檔不會被讀，所以它宣告的 coverage 外掛改寫不了結果
+    # （GHSA-gw2f-5h9v-p5wc）
+    # When coverage is collected the target's own coverage config is not read, so a coverage plugin it declares
+    # cannot rewrite the outcome (GHSA-gw2f-5h9v-p5wc)
+    plant_coverage_plugin(tmp_path, config_name)
+    suite = TestSuiteExecutor(LocalSubprocessSandbox(timeout_seconds=60)).execute_test_suite(
+        [_test("PLANTED", HONEST_TEST, test_type="whitebox_unit")], working_dir=str(tmp_path), collect_coverage=True)
+    assert [r.status for r in suite.results] == [TestStatus.FAILED], [r.failure_reason for r in suite.results]
+    assert "assert 0 == 4" in suite.results[0].failure_reason
+    assert suite.python_coverage_pct is not None

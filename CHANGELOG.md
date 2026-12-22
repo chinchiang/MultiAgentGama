@@ -6,6 +6,52 @@
 
 ## [Unreleased]
 
+### 變更
+
+- 移除 `vibeharness.core.sanitize` 的 `untrusted_block` 與 `untrusted_model_block`：套件裡已經沒有呼叫端，`ask`／`ask_text` 用的是 `channel_block`。要自己包通道的程式改呼叫 `channel_block(CODE_CHANNEL, neutralize_channel_text(text), nonce)`（模型輸出通道用 `MODEL_CHANNEL`），結果和原本相同（#464）。
+
+### 修正
+
+- `redact_secrets` 比對前先剔除不可見字元（`strip_invisible`）：插在憑證中間的零寬空格、word joiner、BOM 或雙向控制字元，不再讓樣式只比對到前半段，使後半段留在執行測試的輸出（失敗原因、traceback、stdout、stderr 與重現腳本）、突變測試記下的原始碼行、import 順序證據缺口訊息裡的路徑，以及 CLI 崩潰時印出的訊息裡。這些文字經過 `redact_secrets` 之後不再含有不可見字元，所以 JSON 報告裡的測試輸出也不再含有不可見字元；正常文字裡的不可見字元也一樣會被拿掉，例如 emoji 序列裡的 ZWJ 與波斯文裡的 ZWNJ（#457）。
+
+## [0.19.5] - 2026-12-20
+
+### 資安
+
+- 每一次模型呼叫的不可信通道標籤都帶一個 nonce：`<untrusted_target_code nonce="…">` … `</untrusted_target_code nonce="…">`（`untrusted_model_output` 也一樣），系統提示詞的 policy 寫明這個 nonce，並說只有帶著這個 nonce 的結尾標籤才結束通道，所以目標程式碼或模型輸出裡沒被中和掉的結尾標籤不能再結束通道。nonce 是通道內容 sha256 的前 32 個十六進位字元（128 位元），所以同一個提示詞照樣得到同樣的文字，回應快取與 `prompt_sha256` 都可重現；每個提示詞都會改變一次，所以舊版快取的回答不會再被沿用。VH-AI-009 也會回報目標裡像通道標籤的文字（標籤開頭如 `<`、`&lt;`、`&#60;` 或 `%3c`，接著 `untrusted`、`target`、`code` 或 `untrusted`、`model`、`output`，中間至少隔一個不是 ASCII 字母或數字的字元、後面不再接識別字元（字母、數字、底線，或後面還接著這些字元的點與連字號）；比對前做 NFKC、去掉組合字元、casefold），所以這樣的目標會得到 `review_integrity` 證據缺口。`vibeharness.core.sanitize` 的常數 `UNTRUSTED_CODE_OPEN`、`UNTRUSTED_CODE_CLOSE`、`UNTRUSTED_CODE_POLICY`、`UNTRUSTED_MODEL_OPEN`、`UNTRUSTED_MODEL_CLOSE` 與 `UNTRUSTED_MODEL_POLICY` 改成以 nonce 為參數的函式（`channel_open`、`channel_close`、`untrusted_code_policy`、`untrusted_model_policy`），`untrusted_block` 與 `untrusted_model_block` 必須傳入 `nonce`，`_neutralized` 改名為 `neutralize_channel_text`。已知限制：只回報符合上述條件的文字，其他寫法都不回報（例如 NFKC 不會轉換的形似字，像西里爾字母 `е`），但 nonce 照樣有效；自己的檔案（例如文件或測試）裡就有這種標籤的專案，每次執行都會有這個缺口（GHSA-2mvq-w5j8-w44f）。
+
+## [0.19.4] - 2026-12-19
+
+### 資安
+
+- 目標程式碼送給模型之前的遮蔽，也涵蓋名稱像憑證、值是帶前綴的字串字面值（`f"…"`、`r"…"`、`b"…"` 與它們的組合）或 JS／TS 模板字面值的賦值，`key=value;` 連線字串裡的 Password／Pwd 值，以及名稱像憑證的 URL 查詢參數（`?api_key=…`、`&access_token=…`）；這些只遮蔽，不回報成 VH-AI-007。以插值開頭的 f-string、模板字面值或查詢參數保持原文。`LLMGateway.safe_reason` 改成先去除控制與不可見字元再遮蔽，`fan_out` 記下當掉呼叫的錯誤也經過它，不是有效 JSON 的回答則先遮蔽、再截成 200 個字元寫進 log（GHSA-7frf-5m4j-f7v7）。
+
+## [0.19.3] - 2026-12-19
+
+### 資安
+
+- 在 Linux 以外的平台（macOS、Windows 與其他平台），本機沙盒在第一個產生的測試執行前，若 harness 的環境裡有名稱像憑證的變數（名稱含 `API_KEY`、`APIKEY`、`SECRET`、`TOKEN`、`PASSWORD`、`PASSWD` 或 `CREDENTIAL`，不分大小寫），會記一則雙語 WARNING，只列出名稱、絕不列出值：在這些平台上，產生的測試或它匯入的目標程式碼讀得到 harness 啟動時的環境；Linux 上 harness 會讓自己變成不可 dump 來擋住這條路。在 macOS 或 Windows runner 上執行的 GitHub Action 也一樣。判定不變；不受信任的目標請用 `sandbox_provider: docker`（GHSA-392p-j6f3-vmcj）。
+
+## [0.19.2] - 2026-12-18
+
+### 資安
+
+- 產生的測試模組裡，有通過的案例、也有任何一個被跳過的案例（`xfail`、Node 的 `todo`、`skip` 或 `skipif`、執行期的 `pytest.skip()`）時，整個模組改判 SKIPPED，也就是未執行，不再是 PASSED 加一句說明：被跳過的案例可能藏著失敗的斷言（JUnit 把 xfail 只記成 skipped，失敗的 Node `todo` 也先記成 skipped）。所以這個模組會觸發 `tests_not_run` 證據缺口，黑箱測試的威脅不再算成已測試，閘門也不會因它給 `READY_TO_SHIP`。這樣的白箱模組也不再是突變測試的候選（突變測試只收 PASSED 的測試）。只有被跳過的案例的模組本來就是 SKIPPED。它的英文說明從「{N} of {M} case(s) were skipped inside this module; only the executed cases verify the boundary」改為「{N} of {M} case(s) were skipped inside this module (xfail, todo or skip), so the whole module counts as not run」（GHSA-633v-7mmg-xf2h）。
+
+## [0.19.1] - 2026-12-18
+
+### 資安
+
+- `runner_shadowed` 證據缺口也涵蓋與標準函式庫同名（執行 harness 的 Python 的 `sys.stdlib_module_names`）的目標頂層模組（以及 `global.python_paths` 的目錄；本機沙盒還有目標的父目錄）：目標在 `sys.path` 上排在標準函式庫前面，所以這樣的模組即使沒有任何產生的測試匯入它，也可能在測試行程裡取代標準函式庫的模組。它的英文訊息從「The target has modules named like the test runner's ({shown}); they replace pytest or its plugins, so the Python test results cannot be trusted」改為「The target has modules named like the test runner's or the standard library's ({shown}); they can replace pytest, its plugins or the standard-library modules they import, so the Python test results cannot be trusted」（GHSA-86c5-866c-99h6）。
+
+## [0.19.0] - 2026-12-17
+
+### 資安
+
+- 兩個沙盒（`local_subprocess` 與 `docker`）執行 pytest 時都設 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`，pytest 不再自動載入已安裝發行版以 `pytest11` entry point 宣告的外掛。`COVERAGE_RCFILE` 一律指向空的設定檔；收集涵蓋率時（白箱執行）再以 `-p pytest_cov` 明確載入 `pytest-cov`，並把同一個空設定檔傳給 `--cov-config`，所以不再從目標的 `.coveragerc`、`setup.cfg`、`tox.ini` 與 `pyproject.toml` 讀取涵蓋率設定。依賴其他 pytest 外掛（例如 `pytest-asyncio`，或 `hypothesis` 的 pytest 外掛）的產生測試不再拿得到它們，目標自己的涵蓋率設定（例如 `omit`）也不再套用到回報的涵蓋率（GHSA-gw2f-5h9v-p5wc）。
+
+- `custom_env` 也會丟掉 `COVERAGE_PROCESS_*` 與 `PYTHONWARNINGS`（它們在直譯器啟動時就會匯入模組），以及舊版 pytest-cov 的子行程設定 `COV_CORE_*`。目標裡名為 `_hypothesis_pytestplugin` 的模組不再記 `runner_shadowed` 缺口，因為這個外掛已經不會被載入（GHSA-gw2f-5h9v-p5wc）。
+
 ### 新增
 
 - `global.trust_boundary_docs`（預設 `["SECURITY.md"]`）列出目標宣告信任邊界的文件，路徑相對於目標（#431，`docs/adr/0003-attacker-model-check-before-a-breach.md`）。威脅建模與強化建議分類以不可信內容讀它們，每份送進提示時最多 4,000 token。不存在、讀不了或要經過符號連結或 Windows junction 才讀得到的略過。絕對路徑、跑出目標的路徑或重複列出的檔案是 `ConfigError`（exit 5）。這是安全敏感鍵：探索到的設定檔把它設成內建值以外的值會 exit 5。
@@ -881,7 +927,13 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...HEAD
+[0.19.5]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...v0.19.5
+[0.19.4]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...v0.19.4
+[0.19.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...v0.19.3
+[0.19.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...v0.19.2
+[0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
+[0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...v0.16.0

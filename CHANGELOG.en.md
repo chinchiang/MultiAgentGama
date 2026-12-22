@@ -6,6 +6,52 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- `untrusted_block` and `untrusted_model_block` are removed from `vibeharness.core.sanitize`: nothing in the package calls them any more, and `ask` / `ask_text` use `channel_block`. Code that wraps a channel itself calls `channel_block(CODE_CHANNEL, neutralize_channel_text(text), nonce)` instead (`MODEL_CHANNEL` for the model-output channel), with the same result (#464).
+
+### Fixed
+
+- `redact_secrets` removes invisible characters (`strip_invisible`) before it matches: a zero-width space, a word joiner, a BOM or a bidi control inside a credential no longer lets a pattern match only its first half and leave the rest in the output of executed tests (failure reason, traceback, stdout, stderr and the reproduction script), in the source lines a mutant records, in the paths an import-order evidence gap message shows, or in the message the CLI prints on a crash. That text holds no invisible characters once through `redact_secrets`, so neither does the test output in the JSON report; invisible characters in ordinary text are removed too, such as the ZWJ in an emoji sequence or the ZWNJ in Persian text (#457).
+
+## [0.19.5] - 2026-12-20
+
+### Security
+
+- The untrusted channels of each model call now carry a nonce: `<untrusted_target_code nonce="…">` … `</untrusted_target_code nonce="…">` (and the same for `untrusted_model_output`), and the system prompt's policy names it and says that only a closing tag with exactly this nonce ends the channel, so a closing tag in target code or model output that the neutralization leaves in place can no longer end the channel. The nonce is the first 32 hex digits (128 bits) of a sha256 of the channel contents, so the same prompt still gives the same text and the response cache and `prompt_sha256` stay reproducible; every prompt changes once, so cached answers from earlier versions are not reused. VH-AI-009 also reports text in the target that looks like a channel tag (a tag opener such as `<`, `&lt;`, `&#60;` or `%3c`, then `untrusted`, `target`, `code` or `untrusted`, `model`, `output` with at least one character that is not an ASCII letter or digit between them and no identifier character (a letter, digit or underscore, or a dot or hyphen followed by one) after them, matched after NFKC, removing combining marks and casefolding), so such a target gets the `review_integrity` evidence gap. In `vibeharness.core.sanitize`, the constants `UNTRUSTED_CODE_OPEN`, `UNTRUSTED_CODE_CLOSE`, `UNTRUSTED_CODE_POLICY`, `UNTRUSTED_MODEL_OPEN`, `UNTRUSTED_MODEL_CLOSE` and `UNTRUSTED_MODEL_POLICY` are replaced by functions of the nonce (`channel_open`, `channel_close`, `untrusted_code_policy`, `untrusted_model_policy`), `untrusted_block` and `untrusted_model_block` take a required `nonce`, and `_neutralized` is now `neutralize_channel_text`. Known limits: only text that meets those conditions is reported, and any other spelling is not (look-alike letters NFKC does not fold, Cyrillic `е` for one), though the nonce still applies; a project whose own files contain such a tag (its docs or tests, say) gets the gap on every run (GHSA-2mvq-w5j8-w44f).
+
+## [0.19.4] - 2026-12-19
+
+### Security
+
+- Redaction before code is shown to a model also covers credential-named assignments whose value is a prefixed string literal (`f"…"`, `r"…"`, `b"…"` and their combinations) or a JS/TS template literal, the Password / Pwd value of a `key=value;` connection string, and credential-named URL query parameters (`?api_key=…`, `&access_token=…`); these are redacted, not reported as VH-AI-007. An f-string, template literal or query parameter that opens with an interpolation keeps its text. `LLMGateway.safe_reason` now removes control and invisible characters before it redacts, a crashed call's error in `fan_out` goes through it, and an answer that is not valid JSON is redacted before it is cut to 200 characters for the log (GHSA-7frf-5m4j-f7v7).
+
+## [0.19.3] - 2026-12-19
+
+### Security
+
+- Off Linux (macOS, Windows and any other platform), the local sandboxes now log one bilingual WARNING before their first generated test runs when the harness's environment holds variables with credential names (`API_KEY`, `APIKEY`, `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD` or `CREDENTIAL` in the name, any case), naming them and never their values: there a generated test, or the target code it imports, can read the environment the harness started with, which on Linux the harness keeps out of reach by making itself non-dumpable. This includes the GitHub Action on a macOS or Windows runner. The verdict does not change; use `sandbox_provider: docker` for untrusted targets (GHSA-392p-j6f3-vmcj).
+
+## [0.19.2] - 2026-12-18
+
+### Security
+
+- A generated test module with any skipped case next to passing ones (an `xfail`, a Node `todo`, a `skip` or `skipif`, a `pytest.skip()` at run time) is now SKIPPED, that is Not run, instead of PASSED with a note: the skipped case can hide a failing assertion (JUnit records an xfail as skipped only, and a failing Node `todo` as skipped first). So the module raises the `tests_not_run` evidence gap, a black-box one no longer counts its threat as tested, and the gate cannot return `READY_TO_SHIP` on it. Such a white-box module is no longer a mutation-testing candidate, which takes PASSED tests only. A module whose only cases are skipped was SKIPPED already. Its note changes from "{N} of {M} case(s) were skipped inside this module; only the executed cases verify the boundary" to "{N} of {M} case(s) were skipped inside this module (xfail, todo or skip), so the whole module counts as not run" (GHSA-633v-7mmg-xf2h).
+
+## [0.19.1] - 2026-12-18
+
+### Security
+
+- The `runner_shadowed` evidence gap also covers a top-level module of the target or a `global.python_paths` directory (and, for the local sandbox, the target's parent directory) named like a standard-library module (`sys.stdlib_module_names` of the Python running the harness): the target sits ahead of the standard library on `sys.path`, so such a module can replace the standard-library one in the test process even when no generated test imports it. Its message changes from "The target has modules named like the test runner's ({shown}); they replace pytest or its plugins, so the Python test results cannot be trusted" to "The target has modules named like the test runner's or the standard library's ({shown}); they can replace pytest, its plugins or the standard-library modules they import, so the Python test results cannot be trusted" (GHSA-86c5-866c-99h6).
+
+## [0.19.0] - 2026-12-17
+
+### Security
+
+- Both sandboxes (`local_subprocess` and `docker`) run pytest with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, so pytest no longer loads the plugins that installed distributions declare through `pytest11` entry points. `COVERAGE_RCFILE` always names an empty config, and when the sandbox collects coverage (the white-box run) it loads `pytest-cov` explicitly with `-p pytest_cov` and passes the same empty config to `--cov-config`, so the target's `.coveragerc`, `setup.cfg`, `tox.ini` and `pyproject.toml` are no longer read for coverage settings. Generated tests that relied on another pytest plugin (for example `pytest-asyncio`, or the `hypothesis` pytest plugin) no longer get it, and the target's own coverage settings (such as `omit`) no longer apply to the reported coverage (GHSA-gw2f-5h9v-p5wc).
+
+- `custom_env` also drops `COVERAGE_PROCESS_*` and `PYTHONWARNINGS`, which import a module when the interpreter starts, and `COV_CORE_*`, the subprocess settings of older pytest-cov versions. A target module named `_hypothesis_pytestplugin` no longer records the `runner_shadowed` gap, since that plugin is no longer loaded (GHSA-gw2f-5h9v-p5wc).
+
 ### Added
 
 - `global.trust_boundary_docs` (default `["SECURITY.md"]`) names the documents in which the target declares its trust boundaries, as paths relative to the target (#431, `docs/adr/0003-attacker-model-check-before-a-breach.md`). Threat modeling and Hardening classification read them as untrusted content, each capped at 4,000 tokens in a prompt. A missing or unreadable one, or one reached through a symlink or a Windows junction, is skipped. An absolute path, a path leaving the target or a file listed twice is a `ConfigError` (exit 5). It is a security-sensitive key: a discovered config that sets it to anything but the bundled value exits 5.
@@ -881,7 +927,13 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...HEAD
+[0.19.5]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...v0.19.5
+[0.19.4]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...v0.19.4
+[0.19.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.2...v0.19.3
+[0.19.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.1...v0.19.2
+[0.19.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.0...v0.19.1
+[0.19.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.15.0...v0.16.0

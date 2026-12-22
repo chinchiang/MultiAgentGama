@@ -9,6 +9,7 @@ import sys
 
 import pytest
 
+from split_key import SPLIT_KEY_HEAD, SPLIT_KEY_TAIL
 import vibeharness.core.sandbox as sandbox_mod
 from vibeharness.core import baseline as bl
 from vibeharness.core.i18n import bi
@@ -531,6 +532,41 @@ def test_r3_p3_json_parse_error_log_is_sanitized(caplog, scripted):
     assert any("not json" in rec.message and "\x1b" not in rec.message for rec in caplog.records)
 
 
+def test_json_parse_error_log_redacts_before_it_cuts_the_raw_answer(caplog, scripted):
+    """記錄無法解析的回答時先遮蔽再截成 200 個字元：跨在界線上的憑證截斷後少了結尾引號，樣式比對不到，前段會原文留下。
+    The unparseable answer is redacted before it is cut to 200 characters: a credential across the limit loses its
+    closing quote when cut, no pattern matches it, and its first part would be left in plain text."""
+    import logging
+    from vibeharness.core.llm_gateway import DEFAULT_CONFIG_PATH, LLMGateway
+    from vibeharness.core.model_output import ANY, OutputSchema
+
+    opening = 'password = "'
+    value = "S3cr3t" + "P@ssw0rd"
+    answer = "x" * (200 - len(opening) - 6) + opening + value + '" and more text'
+    # 前提：截在值的第 6 個字元之後 ／ premise: the cut falls after the value's sixth character
+    assert answer[:200].endswith(opening + value[:6])
+    gw = LLMGateway(DEFAULT_CONFIG_PATH, execution_mode="live",
+                    transport=scripted({"whitebox_reviewer_gemini": answer}))
+    with caplog.at_level(logging.ERROR, logger="VibeHarness.LLMGateway"):
+        gw.generate("whitebox_reviewer_gemini", "s", "u", schema=OutputSchema(required={"findings": ANY}))
+    logged = [rec.message for rec in caplog.records if "xxxxxxxx" in rec.message]
+    assert logged, "the raw answer was never logged"
+    assert all(value[:6] not in message for message in logged), logged
+
+
+@pytest.mark.parametrize("invisible", ["\u200b", "\u2060", "\ufeff", "\u202e"])
+def test_safe_reason_redacts_a_key_split_by_an_invisible_character(invisible):
+    """供應商錯誤文字裡被不可見字元切開的金鑰，整把都要遮蔽：先剔除不可見字元再遮蔽，否則剔除後後半段原文留下。
+    A key split by an invisible character in provider error text is redacted whole: invisible characters go before
+    redaction, or the second half is left in plain text once they are stripped."""
+    from vibeharness.core.llm_gateway import LLMGateway
+
+    reason = LLMGateway.safe_reason(f"AuthenticationError: invalid x-api-key {SPLIT_KEY_HEAD}{invisible}{SPLIT_KEY_TAIL}")
+    assert SPLIT_KEY_TAIL[:12] not in reason and SPLIT_KEY_HEAD[-12:] not in reason
+    assert "<REDACTED:anthropic-key>" in reason
+    assert invisible not in reason
+
+
 def test_r3_p3_mutation_rewrites_realpath_work_dir(tmp_path):
     """`run_mutation_testing` 必須同時改寫 `abspath(work_dir)` 與 `realpath(work_dir)`，避免符號連結目錄漏改寫（#343）。
     `run_mutation_testing` must rewrite both `abspath(work_dir)` and `realpath(work_dir)` for symlinked work dirs (#343)."""
@@ -600,3 +636,19 @@ def test_custom_env_blocks_runner_proxy_vars_and_never_overrides_sandbox_home(tm
     assert env["HOME"] != "/evil/home"
     assert env["TMPDIR"] != "/evil/tmp"
 
+
+
+def test_custom_env_blocks_variables_that_load_target_code_at_interpreter_start():
+    # coverage 的 .pth 在直譯器啟動時讀 COVERAGE_PROCESS_START／COVERAGE_PROCESS_CONFIG（不看 COVERAGE_RCFILE），
+    # PYTHONWARNINGS 的警告類別會匯入模組：兩者都能在測試匯入任何東西之前載入目標的程式碼（GHSA-gw2f-5h9v-p5wc）
+    # coverage's .pth reads COVERAGE_PROCESS_START / COVERAGE_PROCESS_CONFIG at interpreter start (ignoring
+    # COVERAGE_RCFILE), and a PYTHONWARNINGS category imports a module: both load target code before a test imports
+    # anything (GHSA-gw2f-5h9v-p5wc)
+    kept = sandbox_mod.filter_custom_env({
+        "APP_MODE": "test",
+        "COVERAGE_PROCESS_START": "/target/evil.cfg",
+        "coverage_process_config": "[run]\nplugins = evil\n",
+        "COV_CORE_CONFIG": "/target/evil.cfg",
+        "PYTHONWARNINGS": "ignore::evil.W",
+    })
+    assert kept == {"APP_MODE": "test"}

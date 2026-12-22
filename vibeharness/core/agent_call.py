@@ -19,7 +19,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Generic, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union, cast
+from typing import (
+    Any, Callable, Dict, Generic, List, Mapping, NamedTuple, Optional, Sequence, Tuple, TypeVar, Union, cast,
+)
 
 from vibeharness.core.codecheck import prepare_test_code
 from vibeharness.core.i18n import bi, en_only
@@ -27,8 +29,8 @@ from vibeharness.core.llm_gateway import LLMGateway, LLMGatewayError
 from vibeharness.core.models import CallKind  # 也從這裡匯出 ／ re-exported here too
 from vibeharness.core.model_output import OutputSchema
 from vibeharness.core.sanitize import (
-    UNTRUSTED_CODE_POLICY, UNTRUSTED_MODEL_POLICY, clean_model_text, redact_secrets, untrusted_block,
-    untrusted_model_block,
+    CODE_CHANNEL, MODEL_CHANNEL, channel_block, channel_nonce, neutralize_channel_text, untrusted_code_policy,
+    untrusted_model_policy,
 )
 
 _T = TypeVar("_T")
@@ -36,11 +38,11 @@ _N = TypeVar("_N", int, float)
 
 
 class Channel(Enum):
-    """標示來源的不可信通道；宣告順序就是它們的 policy 接在系統提示詞裡的順序。
+    """標示來源的不可信通道；宣告順序就是它們的 policy 接在系統提示詞裡的順序。值就是標籤名稱，和 policy 寫的同一個來源。
     The provenance-labeled untrusted channels; the declaration order is the order of their policies in the system
-    prompt."""
-    TARGET_CODE = "untrusted_target_code"
-    MODEL_OUTPUT = "untrusted_model_output"
+    prompt. The value is the tag name, from the same source the policies use."""
+    TARGET_CODE = CODE_CHANNEL
+    MODEL_OUTPUT = MODEL_CHANNEL
 
 
 class Content(Enum):
@@ -65,8 +67,7 @@ _CHANNEL_OF = {
     Content.THREAT_ITEM: Channel.MODEL_OUTPUT,
     Content.GENERATED_TEST: Channel.MODEL_OUTPUT,
 }
-_POLICY = {Channel.TARGET_CODE: UNTRUSTED_CODE_POLICY, Channel.MODEL_OUTPUT: UNTRUSTED_MODEL_POLICY}
-_WRAP = {Channel.TARGET_CODE: untrusted_block, Channel.MODEL_OUTPUT: untrusted_model_block}
+_POLICY = {Channel.TARGET_CODE: untrusted_code_policy, Channel.MODEL_OUTPUT: untrusted_model_policy}
 
 
 @dataclass(frozen=True)
@@ -169,13 +170,27 @@ class AnswerHandlingError(Exception):
         self.cause = cause
 
 
-def _system_prompt(call: AgentCall, system: Tuple[str, str]) -> str:
+class _ChannelPart(NamedTuple):
+    """一段已經中和、要放進通道的不可信內容 ／ One neutralized untrusted part, bound for a channel."""
+    channel: str
+    text: str
+
+
+def _rendered(prompt: Sequence[Part]) -> Tuple[str, str]:
+    """(nonce, 使用者提示詞)：每段不可信內容只中和一次；nonce 由依序放進通道的中和後文字算出，policy 與兩種通道的標籤
+    共用（GHSA-2mvq-w5j8-w44f）。
+    (nonce, user prompt): each untrusted part is neutralized once; the nonce is computed from the neutralized texts in
+    the order they go into the channels, and shared by the policies and the tags of both channels
+    (GHSA-2mvq-w5j8-w44f)."""
+    parts = [_ChannelPart(_CHANNEL_OF[p.kind].value, neutralize_channel_text(p.text)) if isinstance(p, Untrusted)
+             else p for p in prompt]
+    nonce = channel_nonce([p for p in parts if isinstance(p, _ChannelPart)])
+    return nonce, "".join(channel_block(p.channel, p.text, nonce) if isinstance(p, _ChannelPart) else p for p in parts)
+
+
+def _system_prompt(channels: Tuple[Channel, ...], system: Tuple[str, str], nonce: str) -> str:
     head, tail = system
-    return head + "".join(_POLICY[c] for c in Channel if c in call.channels) + tail
-
-
-def _user_prompt(prompt: Sequence[Part]) -> str:
-    return "".join(_WRAP[_CHANNEL_OF[p.kind]](p.text) if isinstance(p, Untrusted) else p for p in prompt)
+    return head + "".join(_POLICY[c](nonce) for c in Channel if c in channels) + tail
 
 
 def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, str], prompt: Sequence[Part],
@@ -183,7 +198,9 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
     """依 `call` 的宣告為 `agent_id` 問一次模型，回傳對應好的 items。
     Asks the model once for `agent_id` as `call` declares it and returns the mapped items."""
     simulated = call.simulated
-    answer = gateway.generate(agent_id, _system_prompt(call, system), _user_prompt(prompt), json_output=True,
+    nonce, user = _rendered(prompt)
+    answer = gateway.generate(agent_id, _system_prompt(call.channels, system, nonce), user,
+                              json_output=True,
                               schema=call.schema,
                               simulated=(lambda alias: simulated(agent_id, alias)) if simulated else None,
                               kind=call.kind)
@@ -243,9 +260,9 @@ def ask_text(gateway: LLMGateway, agent_id: str, system: Tuple[str, str], prompt
     不可信通道 policy；它的模擬輸出沒有文字。
     Asks the model once for `agent_id` for a plain-text reply (no shape check), `kind` being the kind of call; when
     `channels` are declared, their untrusted-channel policies are included; its Simulated output has no text."""
-    head, tail = system
-    policies = "".join(_POLICY[c] for c in Channel if c in channels)
-    answer = gateway.generate(agent_id, head + policies + tail, _user_prompt(prompt), json_output=False,
+    nonce, user = _rendered(prompt)
+    answer = gateway.generate(agent_id, _system_prompt(channels, system, nonce), user,
+                              json_output=False,
                               simulated=lambda alias: {}, kind=kind)
     return TextReply(status=answer.mode, text=answer.text or "")
 
@@ -463,16 +480,17 @@ def fan_out(gateway: LLMGateway, calls: Sequence[Call[_T]], *, fallback: _T, log
 
 def _book(gateway: LLMGateway, call: "Call[Any]", error: Exception, logger: logging.Logger) -> None:
     zh, en = call.label
-    # 例外訊息可能帶著請求內容、設定值或模型回答：先遮蔽機密、去除跳脫序列與控制字元，再寫進日誌與 call_log
-    # （後者會進報告）；不依賴 CLI 的 SafeLogFormatter，函式庫呼叫端自己的 logger 也拿到乾淨的文字
-    # An exception message may carry request content, settings or a model answer: secrets are redacted and escape
-    # sequences and control characters removed before it reaches the log and the call_log (the latter ends up in the
-    # report), without relying on the CLI's SafeLogFormatter, so a library caller's own logger gets clean text too
+    # 例外訊息可能帶著請求內容、設定值或模型回答：經 `safe_reason` 去除跳脫序列、控制與不可見字元並遮蔽機密，
+    # 再寫進日誌與 call_log（後者會進報告）；不依賴 CLI 的 SafeLogFormatter，函式庫呼叫端自己的 logger 也拿到乾淨的文字
+    # An exception message may carry request content, settings or a model answer: `safe_reason` removes escape
+    # sequences, control and invisible characters and redacts secrets before it reaches the log and the call_log (the
+    # latter ends up in the report), without relying on the CLI's SafeLogFormatter, so a library caller's own logger
+    # gets clean text too
     # 處理回答時的失敗記下原本的例外，並標明回答已經到手（#413）
     # A failure while handling the answer books the original exception and says the answer had arrived (#413)
     after_answer = isinstance(error, AnswerHandlingError)
     cause = error.cause if isinstance(error, AnswerHandlingError) else error
-    detail = clean_model_text(redact_secrets(f"{type(cause).__name__}: {cause}"))
+    detail = LLMGateway.safe_reason(f"{type(cause).__name__}: {cause}")
     logger.error(bi(f"{zh}失敗：{detail}", f"{en} failed: {detail}"))
     # 記入 call_log，讓品質閘門把缺少的結果視為證據缺口
     # Booked in call_log so the quality gate sees the missing result as an evidence gap

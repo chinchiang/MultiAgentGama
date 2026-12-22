@@ -10,6 +10,7 @@ does: the hook's JSON on stdin, a deny decision or nothing on stdout. The parame
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -423,3 +424,52 @@ def test_settings_run_the_hook_and_ask_before_dropping_a_stash():
                 for hook in entry["hooks"]]
     assert any("guard_pr_placeholder.py" in c for c in commands), commands
     assert "Bash(git stash drop *)" in settings["permissions"]["ask"], settings["permissions"]["ask"]
+
+
+def _decision(rules, command):
+    """依 Claude Code 的順序（deny、ask、allow）找出第一個對得上的 `Bash(...)` 規則類別；規則裡的 `*` 當成任意字元。
+    這是模擬，不是 Claude Code 自己的比對，所以只證明規則表本身的意圖。
+    The first `Bash(...)` rule class that matches, in Claude Code's order (deny, ask, allow), with `*` read as any
+    characters. A simulation, not Claude Code's own matcher, so it only shows what the rule table intends."""
+    for kind in ("deny", "ask", "allow"):
+        for rule in rules.get(kind, []):
+            pattern = rule[len("Bash("):-1]
+            if re.fullmatch(".*".join(map(re.escape, pattern.split("*"))), command):
+                return kind
+    return None
+
+
+@pytest.mark.parametrize("command, expected", [
+    # 推送一個版本 tag 的確切形式要問：權限提示就是那次發布的同意（open-items 73）
+    # The exact form of pushing one version tag asks: the permission prompt is the consent for that release
+    ("git push origin v0.19.6", "ask"),
+    # tag 前後以空白多接一個參數（強制推送、多個 ref、-u）、所有 tag、刪除、refspec、URL remote 與 upstream 仍然擋下
+    # A space-separated extra argument before or after the tag (a force push, more refs, -u), every tag, deletions,
+    # refspecs, URL remotes and upstream stay denied
+    ("git push -f origin v0.19.6", "deny"),
+    ("git push --force-with-lease origin v0.19.6", "deny"),
+    ("git push origin v0.19.6 --force", "deny"),
+    ("git push origin v0.19.5 v0.19.6", "deny"),
+    ("git push --tags", "deny"),
+    ("git push origin --follow-tags", "deny"),
+    ("git push origin refs/tags/v0.19.6", "deny"),
+    ("git push origin v0.19.6:v0.19.6", "deny"),
+    ("git push origin --delete v0.19.6", "deny"),
+    ("git push origin master", "deny"),
+    ("git push https://github.com/x/y v0.19.6", "deny"),
+    ("git push git@github.com:x/y v0.19.6", "deny"),
+    ("git push upstream v0.19.6", "deny"),
+    # 已知限制：以 tab 分隔的參數對不上兩條 deny，落到 ask（仍然會跳權限提示，不會直接放行）
+    # A known limit: an argument separated by a tab matches neither deny and falls to ask (still a permission prompt,
+    # never a silent pass)
+    ("git push origin v0.19.6\t--force", "ask"),
+    # 分支照舊由允許清單放行 ／ Branches are still allowed by the allow list
+    ("git push -u origin fix/x", "allow"),
+])
+def test_settings_ask_before_pushing_a_version_tag_and_deny_other_tag_pushes(command, expected):
+    """`.claude/settings.json` 的權限規則：推送單一版本 tag 時要問，其他推送 tag 的寫法都擋下。
+    The permission rules in `.claude/settings.json`: pushing one version tag asks, and every other way of pushing
+    tags is denied."""
+    with open(os.path.join(REPO, ".claude", "settings.json"), encoding="utf-8") as f:
+        rules = json.load(f)["permissions"]
+    assert _decision(rules, command) == expected, (command, rules)

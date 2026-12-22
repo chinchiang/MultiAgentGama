@@ -110,11 +110,22 @@ class Sandbox(Protocol):
 # Keys in custom_env that are never forwarded, however they are spelled (uppercase or not):
 # credentials (the allowlist already keeps host secrets out, but callers could pass their own)
 # and injection vectors a generated test could abuse to escape into a shell on import.
+# 憑證名稱（不分大小寫）；harden_harness_process 在非 Linux 上也用它找出 harness 環境裡的憑證
+# Credential names (any case); harden_harness_process also uses it off Linux to find the credentials in the
+# harness's environment
+_CREDENTIAL_NAME = r"API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL"
+_CREDENTIAL_NAME_RE = re.compile(_CREDENTIAL_NAME, re.IGNORECASE)
 _CUSTOM_ENV_DENY_RE = re.compile(
-    r"(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|^BASH_ENV$|^ENV$|^LD_PRELOAD$|^LD_LIBRARY_PATH$|^LD_AUDIT$|"
+    r"(" + _CREDENTIAL_NAME + r"|^BASH_ENV$|^ENV$|^LD_PRELOAD$|^LD_LIBRARY_PATH$|^LD_AUDIT$|"
     r"^DYLD_|^PYTHONPATH$|^PYTHONINSPECT$|^PYTHONSTARTUP$|^PYTHONUSERBASE$|^PYTHONHOME$|"
     r"^PYTEST_ADDOPTS$|^PYTEST_PLUGINS$|^NODE_OPTIONS$|^NODE_REPL_EXTERNAL_MODULE$|^NODE_PATH$|^NODE_EXTRA_CA_CERTS$|"
-    r"^HTTP_PROXY$|^HTTPS_PROXY$|^ALL_PROXY$|^NO_PROXY$)",
+    r"^HTTP_PROXY$|^HTTPS_PROXY$|^ALL_PROXY$|^NO_PROXY$|"
+    # 直譯器啟動時就會匯入模組的變數（coverage 的 .pth 讀的 COVERAGE_PROCESS_*、PYTHONWARNINGS 的警告類別），
+    # 以及舊版 pytest-cov 的子行程設定 COV_CORE_*（GHSA-gw2f-5h9v-p5wc）
+    # Variables that import a module at interpreter start (the COVERAGE_PROCESS_* that coverage's .pth reads, a
+    # PYTHONWARNINGS category), and COV_CORE_*, the subprocess settings of older pytest-cov versions
+    # (GHSA-gw2f-5h9v-p5wc)
+    r"^COVERAGE_PROCESS_|^COV_CORE_|^PYTHONWARNINGS$)",
     re.IGNORECASE,
 )
 
@@ -227,6 +238,27 @@ _harness_hardened = False
 # Set to 1 to keep the harness dumpable so debuggers such as py-spy / gdb / psutil can attach (at the cost of a
 # same-uid generated test being able to read /proc/<harness>/environ); for debugging only
 KEEP_DUMPABLE_ENV = "VIBEHARNESS_KEEP_DUMPABLE"
+# 警告裡顯示的平台名稱；其他平台照 sys.platform 原樣顯示
+# Platform names shown in the warning; other platforms are shown as sys.platform
+_PLATFORM_NAMES = {"darwin": "macOS", "win32": "Windows"}
+
+
+def _warn_readable_start_up_env() -> None:
+    """非 Linux 上沒有 prctl 這層防護：同一使用者的產生測試讀得到 harness 啟動時的環境（macOS 的 KERN_PROCARGS2、
+    Windows 的行程環境區塊；GHSA-392p-j6f3-vmcj）。環境裡有憑證名稱的變數時記一則 WARNING，只列名稱、絕不列值。
+    Off Linux there is no prctl protection: a same-uid generated test can read the harness's start-up environment
+    (KERN_PROCARGS2 on macOS, the process environment block on Windows; GHSA-392p-j6f3-vmcj). Logs one WARNING when
+    the environment holds variables with credential names, naming them only, never their values."""
+    names = sorted(key for key in os.environ if _CREDENTIAL_NAME_RE.search(key))
+    if not names:
+        return
+    shown = _PLATFORM_NAMES.get(sys.platform, sys.platform)
+    listed = ", ".join(names)
+    logger.warning(bi(
+        f"在 {shown} 上，本機沙盒（local_subprocess）執行的產生測試讀得到 harness 啟動時的環境變數，其中有 {listed}；"
+        "不受信任的目標請改用 sandbox_provider: docker",
+        f"On {shown}, generated tests run by the local sandbox (local_subprocess) can read the harness's start-up "
+        f"environment, which holds {listed}; use sandbox_provider: docker for untrusted targets"))
 
 
 def harden_harness_process() -> None:
@@ -247,14 +279,17 @@ def harden_harness_process() -> None:
     readable environ; use the docker sandbox for untrusted targets.
     只由本機沙盒的執行路徑呼叫（docker 沙盒的子行程在容器裡，讀不到 harness 的 /proc）；
     設定 VIBEHARNESS_KEEP_DUMPABLE=1 可跳過（除錯用）。失敗時記一次 WARNING。
+    非 Linux 上沒有這層防護，改由 _warn_readable_start_up_env 在環境裡有憑證時記一則 WARNING。
     Only called from the local sandbox's run path (a docker sandbox's children live in a container and cannot
     reach the harness's /proc); VIBEHARNESS_KEEP_DUMPABLE=1 skips it (for debugging). A failure is logged once at
-    WARNING."""
+    WARNING. Off Linux there is no such protection; _warn_readable_start_up_env logs one WARNING instead when the
+    environment holds credentials."""
     global _harness_hardened
     if _harness_hardened:
         return
     _harness_hardened = True
     if not sys.platform.startswith("linux"):
+        _warn_readable_start_up_env()
         return
     if os.environ.get(KEEP_DUMPABLE_ENV) == "1":
         logger.info(bi(f"{KEEP_DUMPABLE_ENV}=1：harness 行程保持可 dump（產生的測試可讀到它的 /proc environ）",
@@ -344,9 +379,50 @@ def _read_capture(stream: Any) -> str:
 # name in the target replaces the runner and can write its own JUnit report
 RUNNER_MODULES = (
     "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "coverage", "pytest_cov",
-    "hypothesis", "_hypothesis_pytestplugin", "sitecustomize", "usercustomize",
+    "hypothesis", "sitecustomize", "usercustomize",
 )
+# 目標也排在標準函式庫前面，所以頂層與標準函式庫同名的模組，可能在 pytest 與 coverage 的行程裡取代它們之後才匯入的
+# 標準函式庫模組，即使沒有任何產生的測試匯入它（GHSA-86c5-866c-99h6）。名稱來自執行 harness 的 Python
+# The target also sits ahead of the standard library, so a top-level module named like a standard-library one can
+# replace the standard-library module that pytest and coverage import after start-up, even when no generated test
+# imports it (GHSA-86c5-866c-99h6). The names come from the Python running the harness
+_SHADOWED_NAMES = frozenset(RUNNER_MODULES) | sys.stdlib_module_names
 _EXTENSION_SUFFIXES = (".so", ".pyd")
+
+# 兩個沙盒都關掉 pytest 的外掛自動載入，所以 sys.path 上（包括目標裡）以 pytest11 entry point 宣告的外掛都不會
+# 被載入（GHSA-gw2f-5h9v-p5wc）；需要的外掛（涵蓋率）以 -p 明確載入
+# Both sandboxes turn pytest's plugin autoloading off, so no plugin declared through a pytest11 entry point on
+# sys.path (the target included) is loaded (GHSA-gw2f-5h9v-p5wc); the plugin they need (coverage) is loaded
+# explicitly with -p
+PYTEST_PLUGIN_ENV = {"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+
+# coverage 一律讀空的設定檔：pytest 的工作目錄是目標，沒有明確指定時 coverage 會讀目標的 .coveragerc、setup.cfg、
+# tox.ini 或 pyproject.toml，而其中的 `[run] plugins` 會從 sys.path 匯入目標自己的模組（GHSA-gw2f-5h9v-p5wc）。
+# POSIX 與容器用 /dev/null；Windows 沒有它，改寫執行目錄裡的空檔（COVERAGE_CONFIG_NAME），與 pytest.ini 同理
+# coverage always reads an empty config: pytest's working directory is the target, and without an explicit file
+# coverage reads the target's .coveragerc, setup.cfg, tox.ini or pyproject.toml, whose `[run] plugins` imports the
+# target's own module from sys.path (GHSA-gw2f-5h9v-p5wc). POSIX and the container use /dev/null; Windows has none,
+# so an empty file in the run directory (COVERAGE_CONFIG_NAME) is written instead, as for pytest.ini
+COVERAGE_CONFIG_NAME = "vh-coveragerc"
+
+
+def empty_coverage_config(run_dir: str) -> str:
+    """空 coverage 設定檔的路徑：POSIX 是 /dev/null，Windows 則在執行目錄寫入 COVERAGE_CONFIG_NAME 並回傳其路徑。
+    The path of an empty coverage config: /dev/null on POSIX; on Windows COVERAGE_CONFIG_NAME is written into the run
+    directory and its path returned."""
+    if sys.platform != "win32":
+        return "/dev/null"
+    path = os.path.join(run_dir, COVERAGE_CONFIG_NAME)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("")
+    return path
+
+
+def coverage_plugin_options(config_path: str) -> List[str]:
+    """收集涵蓋率時的 pytest 選項：以 -p 明確載入 pytest_cov（自動載入已關閉），並指定空的設定檔 `config_path`。
+    The pytest options for collecting coverage: pytest_cov loaded explicitly with -p (autoloading is off), and the
+    empty config file `config_path`."""
+    return ["-p", "pytest_cov", f"--cov-config={config_path}"]
 
 
 # 本機沙盒的測試行程最多能比啟動時多開幾個行程（同一使用者的全部行程一起算）
@@ -388,13 +464,15 @@ def python_path_dirs(work_dir: str, python_paths: Sequence[str]) -> List[str]:
 
 def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_paths: Sequence[str] = ()) -> List[str]:
     """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH；還有 `python_paths`，相對於 base_dir
-    的 global.python_paths，#374）頂層與 RUNNER_MODULES 同名的模組，
+    的 global.python_paths，#374）頂層與 RUNNER_MODULES 或標準函式庫（sys.stdlib_module_names）同名的模組，
     以 "<目錄>/<項目>" 列出並排序：`name.py`、`name.pyc`、含 `__init__.py` 的目錄，或 `name.*.so`／`.pyd` 擴充模組
-    （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件）。讀不到的目錄略過。
+    （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件或標準函式庫）。讀不到的目錄略過。
     The top-level modules of `base_dir` (and, with include_parent, its parent: the local sandbox puts both on
-    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES, listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a directory with
-    `__init__.py`, or a `name.*.so` / `.pyd` extension (a directory without `__init__.py` is a namespace package,
-    which loses to an installed regular package). An unreadable directory is skipped."""
+    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES or
+    the standard library (sys.stdlib_module_names), listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a
+    directory with `__init__.py`, or a `name.*.so` / `.pyd` extension (a directory without `__init__.py` is a
+    namespace package, which loses to an installed regular package or the standard library). An unreadable directory
+    is skipped."""
     dirs = [os.path.abspath(base_dir)]
     if include_parent:
         dirs.append(os.path.dirname(dirs[0]))
@@ -408,11 +486,11 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_p
         for entry in entries:
             path = os.path.join(directory, entry)
             stem, ext = os.path.splitext(entry)
-            if ext in (".py", ".pyc") and stem in RUNNER_MODULES and os.path.isfile(path):
+            if ext in (".py", ".pyc") and stem in _SHADOWED_NAMES and os.path.isfile(path):
                 found.add(path)
-            elif ext in _EXTENSION_SUFFIXES and entry.split(".", 1)[0] in RUNNER_MODULES:
+            elif ext in _EXTENSION_SUFFIXES and entry.split(".", 1)[0] in _SHADOWED_NAMES:
                 found.add(path)
-            elif entry in RUNNER_MODULES and os.path.isfile(os.path.join(path, "__init__.py")):
+            elif entry in _SHADOWED_NAMES and os.path.isfile(os.path.join(path, "__init__.py")):
                 found.add(path)
     return sorted(found)
 
@@ -803,14 +881,21 @@ class LocalSubprocessSandbox:
             caller_cwd = os.getcwd()
             for entry in existing_pythonpath.split(os.pathsep):
                 paths_to_inject.append(entry if os.path.isabs(entry) else os.path.abspath(os.path.join(caller_cwd, entry)))
+        coverage_config = empty_coverage_config(run_dir)
         env = build_safe_env({
             "PYTHONPATH": os.pathsep.join(paths_to_inject),
             # 讓涵蓋率資料不落在目標目錄裡
             # Keep coverage data out of the target directory
             "COVERAGE_FILE": os.path.join(run_dir, ".coverage"),
+            # coverage 的設定檔固定是空檔，custom_env 蓋不掉（見 empty_coverage_config）
+            # coverage's config is pinned to an empty file, which custom_env cannot override (see empty_coverage_config)
+            "COVERAGE_RCFILE": coverage_config,
             # 匯入目標時不能在裡面留下 __pycache__
             # Importing the target must not leave __pycache__ behind in it
             "PYTHONDONTWRITEBYTECODE": "1",
+            # 不自動載入 sys.path 上的 pytest11 外掛（見 PYTEST_PLUGIN_ENV）
+            # No autoloading of the pytest11 plugins on sys.path (see PYTEST_PLUGIN_ENV)
+            **PYTEST_PLUGIN_ENV,
             # 假家目錄：不讓產生的測試順手讀到真正家目錄裡的憑證（見 sandbox_home_env）
             # Fake home: keeps the real home's credentials out of casual reach (see sandbox_home_env)
             **sandbox_home_env(run_dir),
@@ -828,7 +913,8 @@ class LocalSubprocessSandbox:
         cmd = [sys.executable, "-m", "pytest", *[os.path.join(run_dir, f) for f in filenames]]
         cmd += self._pytest_options(run_dir, os.path.join(run_dir, "junit.xml"), cfg_path)
         if collect_coverage:
-            cmd.extend([f"--cov={coverage_target or base_dir}", "--cov-report=term-missing"])
+            cmd.extend([*coverage_plugin_options(coverage_config),
+                        f"--cov={coverage_target or base_dir}", "--cov-report=term-missing"])
         return cmd, base_dir, env
 
     def _collect_coverage(
