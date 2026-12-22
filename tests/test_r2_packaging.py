@@ -388,8 +388,8 @@ def test_every_action_uses_one_version_across_the_workflows():
     assert {repo: versions for repo, versions in pins.items() if len(versions) != 1} == {}
 
 
-# 版本號：`v7`、`v4.39`、`v7.2.0`、`0.17.6`、`0.17.6rc1`（不含 `3.12` 這種兩段的 Python 版本）
-# A version number: `v7`, `v4.39`, `v7.2.0`, `0.17.6`, `0.17.6rc1` (not a two-part Python version such as `3.12`)
+# 版本號：`v7`、`v4.39`、`v7.2.0`、`0.17.7`、`0.17.7rc1`（不含 `3.12` 這種兩段的 Python 版本）
+# A version number: `v7`, `v4.39`, `v7.2.0`, `0.17.7`, `0.17.7rc1` (not a two-part Python version such as `3.12`)
 _VERSION_RE = re.compile(r"\bv\d+(?:\.\d+)*\b|\b\d+\.\d+\.\d+(?:[a-z]+\d*)?\b")
 
 
