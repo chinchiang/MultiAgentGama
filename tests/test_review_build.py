@@ -451,10 +451,13 @@ def test_release_evidence_is_separate_from_publication():
     jobs = yaml.safe_load(_read(".github", "workflows", "publish.yml"))["jobs"]
     assert jobs["release"]["needs"] == "attest"
     job = jobs["attest"]
-    assert job["needs"] == "build"
+    assert job["needs"] == "verify"
+    assert jobs["verify"]["needs"] == "build"
+    assert "permissions" not in jobs["verify"]
     assert job["permissions"] == {"contents": "read", "attestations": "write", "id-token": "write"}
     assert all(step["uses"].startswith(("actions/download-artifact@", "actions/attest@")) for step in job["steps"])
     assert job["steps"][-1]["with"]["subject-path"] == "dist/*"
+    assert all(s["with"].get("create-storage-record") is False for s in job["steps"] if s["uses"].startswith("actions/attest@"))
 
 
 def test_image_review_is_scoped_and_expires(tmp_path):
@@ -566,3 +569,61 @@ def test_image_review_reports_deadlines_and_changes_and_rejects_bad_records(tmp_
     for key in ("CVE-2026-0001", "maintainers", "pending fix", "HIGH", "sandbox-node"):
         assert run(7, [], row.replace(key, "")).returncode != 0
     assert run(7, [], row.replace("sandbox-node", "sandbox-typo")).returncode != 0
+
+
+@needs_github
+def test_schema_tools_use_a_separate_environment():
+    """開發工具不進入建置和冒煙測試環境。 ／ Keep schema tools out of the build and smoke environments."""
+    for file, job in (("publish.yml", "build"), ("tests.yml", "package")):
+        steps = yaml.safe_load(_read(".github", "workflows", file))["jobs"][job]["steps"]
+        step, = [s["run"] for s in steps if "release_evidence.py --schema" in s.get("run", "")]
+        assert 'python -m venv "$RUNNER_TEMP/schema"' in step
+        assert '"$RUNNER_TEMP/schema/bin/python" -m pip install --require-hashes -r requirements-dev.lock' in step
+        assert '"$RUNNER_TEMP/schema/bin/python" scripts/release_evidence.py --schema' in step
+
+
+@needs_github
+@pytest.mark.skipif(os.name == "nt", reason="Ubuntu release job")
+def test_artifact_handoff_and_retry_are_verified_offline(tmp_path):
+    """執行 workflow 的交接與重試步驟，模擬遠端狀態。 ／ Exercise workflow handoff and retry with offline release data."""
+    import hashlib
+    import json
+    import subprocess
+
+    jobs = yaml.safe_load(_read(".github", "workflows", "publish.yml"))["jobs"]
+    verify = jobs["verify"]["steps"][-1]["run"]
+    retry = jobs["release"]["steps"][-1]["run"]
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "evidence").mkdir()
+    files = [tmp_path / name for name in ("dist/demo.whl", "dist/demo.tar.gz", "evidence/sbom.cdx.json")]
+    for path in files:
+        path.write_bytes(path.name.encode())
+    manifest = tmp_path / "evidence" / "SHA256SUMS"
+    manifest.write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files), encoding="utf-8")
+    env = {**os.environ, "GITHUB_REF_NAME": "v0.0.0", "RUNNER_TEMP": str(tmp_path), "GH_REPO": "offline/demo"}
+
+    def execute(script):
+        stub = """
+        gh() {
+          case "$1 $2" in
+            'release view') return 0 ;;
+            'release upload') echo "$@" >> uploaded ;;
+            'api '*) cat remote.json ;;
+            *) return 1 ;;
+          esac
+        }
+        """
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", stub + script], env=env, cwd=tmp_path).returncode
+
+    assert execute(verify) == 0
+    remote = tmp_path / "remote.json"
+    remote.write_text(json.dumps({"assets": [{"name": files[0].name,
+                                               "digest": "sha256:" + hashlib.sha256(files[0].read_bytes()).hexdigest()}]}),
+                      encoding="utf-8")
+    assert execute(retry) == 0
+    uploaded = tmp_path / "uploaded"
+    assert "demo.whl" not in uploaded.read_text() and "demo.tar.gz" in uploaded.read_text()
+    uploaded.unlink()
+    files[0].write_bytes(b"changed")
+    assert execute(verify) != 0
+    assert execute(retry) != 0 and not uploaded.exists()

@@ -193,3 +193,11 @@ On 2026-12-22 both base digests matched their upstream tags. All 65 records matc
 
 CycloneDX 清單目前涵蓋 wheel 測試環境。上述映像審查與此清單分開保存。若加入 VEX，需先對應映像摘要與套件識別碼，未確認適用性的項目不可標為不受影響。
 The wheel smoke inventory and image reviews describe different environments. Bind any future VEX statement to an image digest and package identifier. Leave uncertain cases under investigation.
+
+#### 發布重試 ／ Publication retries
+
+建置、wheel 冒煙測試與 CycloneDX 格式驗證各自使用獨立環境。唯讀工作重新下載兩份產物，核對檔名與 SHA-256 後才允許簽署。簽署工作只寫入來源證明，不建立額外的儲存紀錄。GitHub Release 重試時只補齊缺少的檔案，已存在的同名檔案必須有相同摘要。若摘要缺漏或不符，停止並比對原始工作產物、來源證明與 PyPI 狀態。優先重跑失敗的工作，避免重新建置。若已發布錯誤版本，需另行核准新版本，不移動原標籤。
+Use distinct environments for build, wheel smoke and CycloneDX validation. A read-only job verifies filenames and SHA-256 after downloading both artifacts. Signing creates provenance without additional storage records. A GitHub Release retry uploads missing files only. Missing or conflicting digests on existing names require checking the original artifacts, provenance and PyPI state. Prefer rerunning failed jobs over rebuilding. A published error requires approval for a new version. Never move the original tag.
+
+PyPI 的 OIDC 發布工作僅使用 pypi 環境、發行包與短效身分權杖。發版前核對環境的版本標籤限制與 PyPI 信任的儲存庫、工作流程及環境。離線演練無法驗證遠端信任交換。
+The PyPI OIDC job receives only the distributions and requests a short-lived identity token in the pypi environment. Before release confirm the tag policy and PyPI trusted repository, workflow and environment. Offline rehearsal cannot establish that the remote trust exchange works.
