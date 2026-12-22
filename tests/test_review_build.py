@@ -395,7 +395,7 @@ SDIST_REQUIRED = [
     "PKG-INFO", "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "README.en.md", "CHANGELOG.md",
     "CHANGELOG.en.md", "CONTRIBUTING.md", "SECURITY.md", "main.py", "action.yml", "requirements.txt",
     "requirements-dev.txt", "requirements-dev.lock", "requirements.lock", "requirements-build.in", "requirements-build.txt",
-    "docker/sandbox.Dockerfile", "docker/sandbox-node.Dockerfile", "vibeharness/py.typed",
+    "docker/image-reviews.csv", "docker/sandbox.Dockerfile", "docker/sandbox-node.Dockerfile", "vibeharness/py.typed",
     "docker/sandbox-requirements.in", "docker/sandbox-requirements.txt", "examples/vibe_sample_app.py",
     "tests/conftest.py", "tests/test_review_build.py", "vibeharness/config/agents_config.yaml", "docs/design.md",
     "scripts/recite_design_refs.py", "CODING_STANDARDS.md", "CODING_STANDARDS.en.md", "GLOSSARY.md",
@@ -427,7 +427,7 @@ def test_manifest_lists_the_sdist_extras():
     out the development-only scripts/golden/."""
     manifest = _read("MANIFEST.in")
     for needle in ("CONTRIBUTING.md", "CODING_STANDARDS.md", "CODING_STANDARDS.en.md", "SECURITY.md", "main.py", "action.yml", "requirements.lock", "requirements-build.txt",
-                   "requirements-dev.txt", "docker/sandbox-requirements.txt", "recursive-include tests *.py",
+                   "requirements-dev.txt", "docker/image-reviews.csv", "docker/sandbox-requirements.txt", "recursive-include tests *.py",
                    "recursive-include examples *.py", "recursive-include scripts *.py", "CHANGELOG.en.md"):
         assert needle in manifest, needle
     assert "prune scripts/golden" in manifest
