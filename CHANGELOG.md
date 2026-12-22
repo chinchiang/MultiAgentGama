@@ -14,6 +14,8 @@
 
 ### 修正
 
+- Markdown 標題與反引號解析不再對長串字元反覆回溯。 STRIDE 類別缺漏或無法辨識時仍以 Tampering 顯示，降級時套用嚴格底線。合併重複威脅時保留此限制。EoP、Privilege Escalation 和 Info Disclosure 會對應到標準類別。 (#445)
+
 - Python 靜態檢查不採計常數或元組斷言、直接返回、拋出例外或 pytest 略過後的不可達敘述、常數為假的分支，以及遭捕捉後未重新拋出的斷言。JS／TS 單靠 `assert.ok(true)` 或 `if (false)` 下的 throw 也不算。檢查涵蓋常見寫法，無法證明測試有效。 (#444)
 
 - Linux 會執行位址空間限制，macOS 僅嘗試設定，Windows 無此限制。POSIX 資源上限設定失敗時會記錄警告。 (#443)

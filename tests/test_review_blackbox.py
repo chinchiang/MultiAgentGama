@@ -439,3 +439,31 @@ def test_syntax_broken_ssrf_draft_heals_without_relying_on_english_substring(scr
     )
     assert len(tests) == 1
     assert [r.kind for r in gw.call_log] == ["synthesizer", "heal"]
+
+
+@pytest.mark.parametrize("label, expected", [
+    ("EoP", STRIDECategory.ELEVATION_OF_PRIVILEGE),
+    ("Privilege Escalation", STRIDECategory.ELEVATION_OF_PRIVILEGE),
+    ("Elevation of Privilege (EoP)", STRIDECategory.ELEVATION_OF_PRIVILEGE),
+    ("Info Disclosure", STRIDECategory.INFORMATION_DISCLOSURE),
+    ("Unknown risk", STRIDECategory.TAMPERING),
+    (None, STRIDECategory.TAMPERING),
+])
+def test_unrecognized_or_abbreviated_protected_categories_keep_the_floor(fake_live, label, expected):
+    from vibeharness.agents.blackbox.hardening import on_the_floor
+
+    report = _modeler_report(fake_live, [{"threat_id": "T1", "stride_category": label, "title": "a"}])
+    assert report.threats[0].stride_category == expected
+    assert on_the_floor(report.threats[0])
+
+
+@pytest.mark.parametrize("labels", [("Tampering", "Unknown risk"), ("Unknown risk", "Tampering")])
+def test_duplicate_unknown_category_keeps_protection_in_either_order(fake_live, labels):
+    from vibeharness.agents.blackbox.hardening import on_the_floor
+
+    report = _modeler_report(fake_live, [
+        {"threat_id": f"T{i}", "stride_category": label, "title": "a", "attack_vector": "x"}
+        for i, label in enumerate(labels)
+    ])
+    assert len(report.threats) == 1
+    assert on_the_floor(report.threats[0])

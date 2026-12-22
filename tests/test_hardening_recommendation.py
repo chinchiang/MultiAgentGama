@@ -926,3 +926,11 @@ def test_an_unclassified_failure_gets_no_attacker_model_check(clean_live_run, tm
                                                      attacks={"THREAT-01": crashing}))
     assert summary.blackbox_security_breaches == 0 and item["status"] == "FAILED", item["status"]
     assert _classified(summary) == [] and item["attacker_check"] == ""
+
+
+def test_unknown_stride_cannot_demote_a_breach_on_a_never_promised_vote(clean_live_run):
+    summary = clean_live_run(responder=_responder(lambda alias, test_id: "hardening",
+                                                 threat={"stride_category": "Unrecognized", "owasp_mapping": ""}))
+    assert _classified(summary) == ["gemini", "glm"]
+    assert summary.overall_status == "BLOCKED_CRITICAL_RISK"
+    assert summary.blackbox_security_breaches == 1

@@ -126,6 +126,9 @@ class ThreatItem(BaseModel):
     A threat item produced during the Black-box Threat Modeling phase."""
     threat_id: str
     stride_category: STRIDECategory
+    # 分類無法解析時保留原來的顯示與指紋，降級時仍套用底線。
+    # Preserve display and fingerprints for unrecognized labels while enforcing the floor.
+    stride_unrecognized: bool = Field(default=False, exclude=True)
     owasp_mapping: Optional[str] = None
     atlas_mapping: Optional[str] = None  # MITRE ATLAS 技術 id，例如 "AML.T0051.001" ／ MITRE ATLAS technique id(s), e.g. "AML.T0051.001"
     title: str

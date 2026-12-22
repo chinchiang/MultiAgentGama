@@ -81,11 +81,11 @@ _FLOOR_OWASP_RE = re.compile(
 
 def on_the_floor(threat: Optional[ThreatItem]) -> bool:
     """這個威脅落在確定性的底線上：STRIDE 分類是權限提升、資訊外洩或仿冒，或 owasp_mapping／atlas_mapping／title
-    指向注入、存取控制失效或高危漏洞類別；找不到對應的威脅（None）也算，fail closed（#231、#284、#322、#340）。
+    指向注入、存取控制失效或高危漏洞類別；類別不明或找不到對應的威脅（None）也算，fail closed（#231、#284、#322、#340）。
     The threat is on the deterministic floor: its STRIDE category is Elevation of Privilege, Information Disclosure or
     Spoofing, or its owasp_mapping / atlas_mapping / title names injection, broken access control or critical vuln
-    classes; a missing threat (None) counts too, failing closed (#231, #284, #322, #340)."""
-    if threat is None:
+    classes; an unknown category or a missing threat (None) counts too, failing closed (#231, #284, #322, #340)."""
+    if threat is None or threat.stride_unrecognized:
         return True
     mapping = f"{threat.owasp_mapping or ''} {threat.atlas_mapping or ''} {threat.title or ''}"
     return threat.stride_category in FLOOR_STRIDE or bool(_FLOOR_OWASP_RE.search(mapping))

@@ -37,3 +37,9 @@ CODING_STANDARDS rule 2 forbids a model answer from changing the Verdict directl
 - 維持現狀，所有失敗都算 Breach：最保守，但規格沒要求的強化項目會讓判定被誤擋成 `BLOCKED_CRITICAL_RISK`。 ／ Keep every failure a Breach: safest, but hardening the target never promised blocks the Verdict as `BLOCKED_CRITICAL_RISK`.
 - 只用確定性規則分類（例如依 STRIDE 類別）：太粗，target2 的 THREAT-07 被分在 DoS，卻是未處理例外外洩的真缺陷。 ／ Classify by deterministic rules alone (by STRIDE category, say): too coarse; target2's THREAT-07 was filed under DoS yet was a real defect, an unhandled exception leaking out.
 - 強化建議完全不影響判定：模型的回答會直接讓判定放行，也替提示注入開了路。 ／ Let a Hardening recommendation not affect the Verdict at all: a model answer would then pass the Verdict outright, and it opens a path for prompt injection.
+
+## 分類不明時的降級規則 ／ Unrecognized categories (#445)
+
+STRIDE 類別缺漏或無法辨識時仍以 Tampering 顯示，降級時套用嚴格底線。合併重複威脅時保留此限制。EoP、Privilege Escalation 和 Info Disclosure 會對應到標準類別。分類失敗不應降低驗證要求。
+
+Missing or unrecognized STRIDE labels still display as Tampering. They require the stricter demotion rule, including after duplicate threats merge. EoP, Privilege Escalation and Info Disclosure map to their standard categories. Failure to parse a label must preserve the higher burden of evidence.

@@ -2,7 +2,7 @@
 
 [English](design.en.md) ｜ 正體中文（臺灣）
 
-本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.19.5`（`CHANGELOG.md` 的 `[0.19.5]`，2026-12-20，修正版：不可信通道帶每次呼叫的 nonce；`[0.19.4]`，2026-12-19，修正版：程式碼送給模型之前的遮蔽涵蓋更多憑證寫法；`[0.19.3]`，2026-12-19，修正版：Linux 以外的平台上，本機沙盒會警告產生的測試讀得到 harness 的金鑰；`[0.19.2]`，2026-12-18，修正版：有任何案例被跳過的產生測試模組算作未執行；`[0.19.1]`，2026-12-18，修正版：`runner_shadowed` 證據缺口也涵蓋與標準函式庫同名的目標模組；`[0.19.0]`，2026-12-17，信任邊界宣告與沙盒外掛強化輪：新增 `global.trust_boundary_docs`（宣告段落送進每個威脅建模批次與 Hardening 分類呼叫）、Breach 之前的攻擊者模型檢查與威脅的 `assumed_attacker`、附上依據並引用目標的 Hardening 投票，以及 `models.<alias>.send_temperature`；兩個沙盒執行 pytest 時都不自動載入外掛，並給 coverage 空的設定檔；`[0.18.0]`，2026-12-11，`--check-models`、Python 匯入診斷與安全強化輪：新增 `--check-models` 預檢（含嘗試上限與未加 `-v` 時收斂 `litellm` 日誌）、`missing_target_packages`／`order_dependent_imports` 證據缺口、`global.python_paths` 與 pytest `prepend` 匯入支援及呼叫端相對 `PYTHONPATH` 解析，並強化突變輸出／CLI 崩潰遮蔽、`action_runner` 摘要目錄、沙盒 `custom_env` 防護、JS/TS 作用域汙點分析與品質閘門去重／原子寫入；`[0.17.0]`，2026-12-07，測試輸出遮蔽與目標副本輪：測試輸出在進入報告、SARIF 與模型提示前先遮蔽機密，本機沙盒改在目標的暫存副本裡執行測試（`global.sandbox_max_copy_mb`），報告路徑衝突時在稽核前以 exit 5 結束；`[0.16.0]`，2026-12-04，強化建議、JSON schema v3、JS/TS 靜態掃描與三輪安全強化輪：新增強化建議分類與確定性底線、JSON `schema_version: "3"` 與統一證據計數、JS/TS `VH-AI-005`/`006` 與 Docker ESM `node_modules` 掛載、CLI `--sandbox`/`--lang`、模組化拆分與三輪安全／設定／預檢強化；`[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `095ad74` 的檔案為準（發布時改為 release tag）。
+本文說明 VibeHarness-MAS 的設計：為什麼這樣設計、每個元件怎麼運作、資料如何在階段之間流動、品質閘門怎麼判定、沙盒的安全模型，以及已知的限制。對應版本：`vibeharness/__init__.py` 的 `0.19.5`（`CHANGELOG.md` 的 `[0.19.5]`，2026-12-20，修正版：不可信通道帶每次呼叫的 nonce；`[0.19.4]`，2026-12-19，修正版：程式碼送給模型之前的遮蔽涵蓋更多憑證寫法；`[0.19.3]`，2026-12-19，修正版：Linux 以外的平台上，本機沙盒會警告產生的測試讀得到 harness 的金鑰；`[0.19.2]`，2026-12-18，修正版：有任何案例被跳過的產生測試模組算作未執行；`[0.19.1]`，2026-12-18，修正版：`runner_shadowed` 證據缺口也涵蓋與標準函式庫同名的目標模組；`[0.19.0]`，2026-12-17，信任邊界宣告與沙盒外掛強化輪：新增 `global.trust_boundary_docs`（宣告段落送進每個威脅建模批次與 Hardening 分類呼叫）、Breach 之前的攻擊者模型檢查與威脅的 `assumed_attacker`、附上依據並引用目標的 Hardening 投票，以及 `models.<alias>.send_temperature`；兩個沙盒執行 pytest 時都不自動載入外掛，並給 coverage 空的設定檔；`[0.18.0]`，2026-12-11，`--check-models`、Python 匯入診斷與安全強化輪：新增 `--check-models` 預檢（含嘗試上限與未加 `-v` 時收斂 `litellm` 日誌）、`missing_target_packages`／`order_dependent_imports` 證據缺口、`global.python_paths` 與 pytest `prepend` 匯入支援及呼叫端相對 `PYTHONPATH` 解析，並強化突變輸出／CLI 崩潰遮蔽、`action_runner` 摘要目錄、沙盒 `custom_env` 防護、JS/TS 作用域汙點分析與品質閘門去重／原子寫入；`[0.17.0]`，2026-12-07，測試輸出遮蔽與目標副本輪：測試輸出在進入報告、SARIF 與模型提示前先遮蔽機密，本機沙盒改在目標的暫存副本裡執行測試（`global.sandbox_max_copy_mb`），報告路徑衝突時在稽核前以 exit 5 結束；`[0.16.0]`，2026-12-04，強化建議、JSON schema v3、JS/TS 靜態掃描與三輪安全強化輪：新增強化建議分類與確定性底線、JSON `schema_version: "3"` 與統一證據計數、JS/TS `VH-AI-005`/`006` 與 Docker ESM `node_modules` 掛載、CLI `--sandbox`/`--lang`、模組化拆分與三輪安全／設定／預檢強化；`[0.15.0]`，2026-10-31，相依套件與支援版本整理輪：最低支援版本改為 Python 3.11、鎖定檔升級有已知漏洞的套件，程式碼不變；`[0.14.0]`，2026-10-17，代理呼叫整理輪：五個代理的模型呼叫改經同一個代理呼叫模組、各代理的呼叫計畫與執行共用同一套規則、呼叫紀錄帶上呼叫的種類；`[0.13.0]`，2026-10-17，架構整理輪：品質閘門、設定、模型呼叫傳輸、並行呼叫、身分識別與模型回答的形狀檢查各自集中到一個模組，沙盒、檔案範圍、規則掃描與模型回答以型別化的值回傳，形狀不對的模型回答不再被讀成零個發現；`[0.12.0]`，2026-10-12，第六輪審查：中文的威脅與發現不再被誤合併、`--changed-since` 收得到非 ASCII 檔名與 symlink 目標下的檔案、探針的基準線鍵含檔案、`--estimate` 計入未變異複本的那一批、保留名稱含 `key` 的 litellm 參數；`[0.11.0]`，2026-10-11，第五輪審查：Action 的判定只取自稽核摘要、`extra-args` 以 CLI 的解析器檢查、自動發現的設定檔只能調低花費、保留 litellm 的 callback 參數、揭露不支援語言的檔案與設定檔裡的密鑰、強化報告讀回與 Docker 輸出上限；`[0.10.1]`，2026-10-11，為修正版：Windows 的 JS/TS 涵蓋率也收得到 `node_modules` 底下的目標；`[0.10.0]` 為更嚴格的自動發現設定檔、Action 不再蓋掉設定檔的成本防護、null 保留預設值；`[0.9.0]` 為第三輪審查修正：自動發現設定檔的防護、Action 以 `exec` 執行稽核、SARIF 不收模擬項目、VH-AI-006 改寫、確定性規則的單檔時間上限、`--summary-json`；`[0.8.0]` 新增 JS/TS 行涵蓋率；`[0.7.1]` 為修正版：剩餘逾時預算不再多出一秒、`--init-config` 的提示；`[0.7.0]` 為第二輪審查修正、PyPI 打包、`--init-config` 與設定檔自動尋找；`[0.6.0]` 為依審查結果的強化並新增 `--cache-only`，`[0.5.1]` 為修正版，`[0.5.0]` 新增選用的突變測試，`[0.4.0]` 含 `--baseline`、`--estimate`、JS/TS 動態測試執行、中／英雙語輸出）。文中的 `path:line` 引用以 commit `17b8ee0` 的檔案為準（發布時改為 release tag）。
 
 與其他文件的分工：
 
@@ -229,17 +229,17 @@ flowchart TD
 | `VerificationVote` | 57-76 | 一票：`model_alias`、`verdict`（confirm／reject／unsure／corroborated；強化建議分類的票是 defect／hardening／unsure）、`reason` |
 | `ReviewFinding` | 79-103 | 審查發現：`finding_id`、`reviewer_name`、`model_alias`、位置、`severity`、`title`、`root_cause`、`suggested_test_scenario`、`owasp_mapping`、`is_simulated`、去重資訊（`corroborated_by`、`corroborating_models`、`merged_finding_ids`）、`verification_votes` |
 | `MultiModelDebateResult` | 106-121 | `confirmed_findings`、`disputed_findings`、`consensus_summary`（報告顯示的一行結論）、`undecided_count`、`model_agreement_ratio`（Optional）、`arbitration_applied`、`is_simulated` |
-| `ThreatItem` | 124-148 | `threat_id`、`stride_category`、`owasp_mapping`、`atlas_mapping`、`attack_vector`、`severity`、`attack_scenario`、`test_verification_goal` |
-| `ThreatModelReport` | 151-159 | `entrypoints`、`trust_boundaries`、`assets`、`threats`、`is_simulated` |
-| `GeneratedTest` | 190-203 | `test_id`、`test_type`（whitebox_unit／whitebox_probe／blackbox_security）、`code`、`source_ref`（來源 finding 或 threat）、`language`（python／javascript／typescript：決定靜態閘門、沙盒與報告圍欄） |
-| `TestExecutionResult` | 206-256 | `status`、`failure_reason`、`traceback`、`is_security_exploit_confirmed`、`is_hardening_recommendation`、`hardening_votes`、`reproduction_poc`、`source_ref`、`language` |
-| `CallKind` | 259-272 | 模型呼叫的種類：`reviewer`、`verifier`、`test_generator`、`heal`（修復呼叫）、`threat_modeler`、`synthesizer`、`hardening`（強化建議分類）；值寫進 `AgentCallRecord.kind`，是報告的對外契約 |
-| `AgentCallRecord` | 275-313 | 每次模型呼叫：`agent_id`、`model_alias`、`model_name`、`mode`（live／simulated／invalid／retried）、`reason`、`prompt_sha256`、`cached`（回應來自回應快取，沒有呼叫供應商）、`attempt`（同一次邏輯呼叫的第幾次詢問：第一次為 0，重問為 1、2……；`sorted_call_log` 依代理、原始提示 SHA 與 `attempt` 排序，所以同一次呼叫的 `retried` 一定排在最後那筆之前）、`kind`（呼叫的種類 `CallKind`：`reviewer`、`verifier`、`test_generator`、`heal`、`threat_modeler`、`synthesizer`，這六個值是報告的對外契約；`record_failure` 記的崩潰紀錄是當掉的那個呼叫的種類，所以修復在 gateway 之外當掉時記成外層呼叫的種類——白箱為 `test_generator`、黑箱為 `synthesizer`；沒有帶種類的呼叫是 `null`）、`dropped_items`（live 回答的清單裡因為不可用而丟掉的項目數，其他情況與舊報告都是 0；第 5.3 節，#406） |
-| `StaticFinding` | 325-344 | 確定性規則命中：`rule_id`、`severity`、位置、`evidence`、`remediation`、OWASP／ATLAS／CWE、`affects_review_integrity` |
-| `RunMetadata` | 403-421 | 報告的產生脈絡：`generated_at`（UTC）、`harness_version`、`execution_mode`、`config_path`、`sandbox_provider`、`target_path`、`target_git_commit`／`target_git_dirty`、`file_filters`、`mutation_enabled`／`mutation_source`（突變測試最終是否開啟與開關來源：`cli`／`config`／`default`）、`node_runtime`（實際跑 JS/TS 測試的 Node 版本，沒跑則 None） |
-| `MutantResult`／`MutationReport` | 424-449 | 一個變異體（`file`、`line`、`operator`、`original`／`mutated`、`status` killed／survived／invalid）與突變測試的整體結果（`enabled`、`score`、各項計數、`candidate_sites`（涵蓋到的符號裡所有可變異的位置）、`truncated`、`eligible_tests`（符合資格的測試數）、`skipped_reason`、`mutants`），見 Phase 3.5 |
-| `VibeHarnessSummary` | 452-524 | 頂層摘要：`overall_status`、`run`（`RunMetadata`）、各階段計數（沒有前綴的算全部，`new_` 只算新的，讀自第 6 階段的證據計數；未執行的是 `whitebox_tests_not_run`／`blackbox_tests_not_run`；`confirmed_whitebox_bugs` 是 `Optional`：沒有套用驗證時為 `null`）、`untested_threat_ids`、`missing_target_packages`（每個匯入不到的套件擋下幾個產生的測試，多的在前；沒有時是 `{}`；缺口 #35 的計數）、`agent_calls`（經 `sorted_call_log` 排序，JSON 逐次一致；每筆帶 `kind`）、`inconclusive_reasons`、`line_coverage_pct`（只有 Python）／`js_line_coverage_pct`（JS/TS，只計入載入過的目標檔案；第 9.5 節）、`mutation`、`static_findings`、`ai_components`、`reviewer_models`、`key_recommendations`、`blocking_rule_hits`／`new_blocking_rule_hits`（HIGH 以上規則命中的全部與新的）、`blackbox_hardening_recommendations`（全部的強化建議，含基準中的已知問題）、`new_whitebox_tests_failed`／`new_blackbox_security_breaches`／`new_blackbox_hardening_recommendations`（新的白箱失敗、資安突破與強化建議；這四個 `new_` 計數與 `blocking_rule_hits` 在不是品質閘門產生的摘要中為 `null`）、`baseline_path`／`baseline_suppressed`（`--baseline` 時未計入判定的已知問題） |
-| `BaselineSuppressedItem` | 538-542 | 一筆被 baseline 壓下的問題：`kind`（`KnownProblemKind`：breach／hardening_recommendation／whitebox_failure／static，#244）、`id`、`title`、`fingerprint` |
+| `ThreatItem` | 124-151 | `threat_id`、`stride_category`、`owasp_mapping`、`atlas_mapping`、`attack_vector`、`severity`、`attack_scenario`、`test_verification_goal` |
+| `ThreatModelReport` | 154-162 | `entrypoints`、`trust_boundaries`、`assets`、`threats`、`is_simulated` |
+| `GeneratedTest` | 193-206 | `test_id`、`test_type`（whitebox_unit／whitebox_probe／blackbox_security）、`code`、`source_ref`（來源 finding 或 threat）、`language`（python／javascript／typescript：決定靜態閘門、沙盒與報告圍欄） |
+| `TestExecutionResult` | 209-259 | `status`、`failure_reason`、`traceback`、`is_security_exploit_confirmed`、`is_hardening_recommendation`、`hardening_votes`、`reproduction_poc`、`source_ref`、`language` |
+| `CallKind` | 262-275 | 模型呼叫的種類：`reviewer`、`verifier`、`test_generator`、`heal`（修復呼叫）、`threat_modeler`、`synthesizer`、`hardening`（強化建議分類）；值寫進 `AgentCallRecord.kind`，是報告的對外契約 |
+| `AgentCallRecord` | 278-316 | 每次模型呼叫：`agent_id`、`model_alias`、`model_name`、`mode`（live／simulated／invalid／retried）、`reason`、`prompt_sha256`、`cached`（回應來自回應快取，沒有呼叫供應商）、`attempt`（同一次邏輯呼叫的第幾次詢問：第一次為 0，重問為 1、2……；`sorted_call_log` 依代理、原始提示 SHA 與 `attempt` 排序，所以同一次呼叫的 `retried` 一定排在最後那筆之前）、`kind`（呼叫的種類 `CallKind`：`reviewer`、`verifier`、`test_generator`、`heal`、`threat_modeler`、`synthesizer`，這六個值是報告的對外契約；`record_failure` 記的崩潰紀錄是當掉的那個呼叫的種類，所以修復在 gateway 之外當掉時記成外層呼叫的種類——白箱為 `test_generator`、黑箱為 `synthesizer`；沒有帶種類的呼叫是 `null`）、`dropped_items`（live 回答的清單裡因為不可用而丟掉的項目數，其他情況與舊報告都是 0；第 5.3 節，#406） |
+| `StaticFinding` | 328-347 | 確定性規則命中：`rule_id`、`severity`、位置、`evidence`、`remediation`、OWASP／ATLAS／CWE、`affects_review_integrity` |
+| `RunMetadata` | 406-424 | 報告的產生脈絡：`generated_at`（UTC）、`harness_version`、`execution_mode`、`config_path`、`sandbox_provider`、`target_path`、`target_git_commit`／`target_git_dirty`、`file_filters`、`mutation_enabled`／`mutation_source`（突變測試最終是否開啟與開關來源：`cli`／`config`／`default`）、`node_runtime`（實際跑 JS/TS 測試的 Node 版本，沒跑則 None） |
+| `MutantResult`／`MutationReport` | 427-452 | 一個變異體（`file`、`line`、`operator`、`original`／`mutated`、`status` killed／survived／invalid）與突變測試的整體結果（`enabled`、`score`、各項計數、`candidate_sites`（涵蓋到的符號裡所有可變異的位置）、`truncated`、`eligible_tests`（符合資格的測試數）、`skipped_reason`、`mutants`），見 Phase 3.5 |
+| `VibeHarnessSummary` | 455-527 | 頂層摘要：`overall_status`、`run`（`RunMetadata`）、各階段計數（沒有前綴的算全部，`new_` 只算新的，讀自第 6 階段的證據計數；未執行的是 `whitebox_tests_not_run`／`blackbox_tests_not_run`；`confirmed_whitebox_bugs` 是 `Optional`：沒有套用驗證時為 `null`）、`untested_threat_ids`、`missing_target_packages`（每個匯入不到的套件擋下幾個產生的測試，多的在前；沒有時是 `{}`；缺口 #35 的計數）、`agent_calls`（經 `sorted_call_log` 排序，JSON 逐次一致；每筆帶 `kind`）、`inconclusive_reasons`、`line_coverage_pct`（只有 Python）／`js_line_coverage_pct`（JS/TS，只計入載入過的目標檔案；第 9.5 節）、`mutation`、`static_findings`、`ai_components`、`reviewer_models`、`key_recommendations`、`blocking_rule_hits`／`new_blocking_rule_hits`（HIGH 以上規則命中的全部與新的）、`blackbox_hardening_recommendations`（全部的強化建議，含基準中的已知問題）、`new_whitebox_tests_failed`／`new_blackbox_security_breaches`／`new_blackbox_hardening_recommendations`（新的白箱失敗、資安突破與強化建議；這四個 `new_` 計數與 `blocking_rule_hits` 在不是品質閘門產生的摘要中為 `null`）、`baseline_path`／`baseline_suppressed`（`--baseline` 時未計入判定的已知問題） |
+| `BaselineSuppressedItem` | 541-545 | 一筆被 baseline 壓下的問題：`kind`（`KnownProblemKind`：breach／hardening_recommendation／whitebox_failure／static，#244）、`id`、`title`、`fingerprint` |
 
 兩個設計重點：
 
@@ -324,7 +324,7 @@ flowchart TD
 
 - reviewer：`_simulated_review`（`vibeharness/agents/whitebox/multi_reviewer.py:337-352`）依 `model_alias` 取 `_SIMULATED_REVIEWS`（`:284-334`）的一筆固定 finding，找不到再用 agent id 的字尾（`whitebox_reviewer_claude` → `claude`）；兩者都不認得時沒有 finding（`:351-352`）。
 - verifier：`{"verdicts": []}`，debater 不會把模擬票算成票。強化建議分類也是 `{"verdicts": []}`，模擬票一律不算，所以維持資安突破。
-- threat_modeler：`_simulated_threat_model`（`vibeharness/agents/blackbox/threat_modeler.py:475-537`），固定的 THREAT-01～03。
+- threat_modeler：`_simulated_threat_model`（`vibeharness/agents/blackbox/threat_modeler.py:484-546`），固定的 THREAT-01～03。
 - test_generator：`{"tests": []}`，白箱改用離線探針；synthesizer：`_simulated_attack_test`（`vibeharness/agents/blackbox/scenario_builder.py:498-502`）回傳空的 `code`，黑箱威脅記為 untested。每個模擬輸出都符合各自代理的 schema（`tests/test_model_output.py` 檢查）。
 
 ### 5.8 代理呼叫（`vibeharness/core/agent_call.py`）
@@ -465,19 +465,19 @@ flowchart TD
 
 ### 8.1 威脅建模（`vibeharness/agents/blackbox/threat_modeler.py`）
 
-- `threat_rules.yaml` 的載入會安全降級：檔案缺失或損壞記 warning 後繼續（`:132-148`），結構錯誤時跳過該段指引（`:150-182`，每一層都做型別檢查）。
+- `threat_rules.yaml` 的載入會安全降級：檔案缺失或損壞記 warning 後繼續（`:138-154`），結構錯誤時跳過該段指引（`:156-188`，每一層都做型別檢查）。
 - **真正進 prompt 的欄位**：
 
 | 區段 | 進 prompt | 只是文件 |
 | :--- | :--- | :--- |
-| `stride_categories.<key>` | `name`、`common_vibe_bugs`（`:168-171`） | `code`、`description`、`target_components` |
-| `owasp_api_top10[*]` | `id`、`name`（`:173-176`） | `severity` |
-| `owasp_llm_top10_2026[*]` | `id`、`name`、`common_vibe_bugs`、`atlas_techniques`（`:184-207`），只在 `ai_components` 非空時 | `cwe`、`atlas_tactics` |
+| `stride_categories.<key>` | `name`、`common_vibe_bugs`（`:174-177`） | `code`、`description`、`target_components` |
+| `owasp_api_top10[*]` | `id`、`name`（`:179-182`） | `severity` |
+| `owasp_llm_top10_2026[*]` | `id`、`name`、`common_vibe_bugs`、`atlas_techniques`（`:190-213`），只在 `ai_components` 非空時 | `cwe`、`atlas_tactics` |
 
-- `model_system`（`:260-367`）：符號排序讓 route 在前，分批（空符號時保留一個空批次，仍能產出報告層欄位），平行呼叫，形狀是 `THREATS_SCHEMA`（`threats` 是物件清單，任何物件都可用：缺的欄位與無效的 id、類別、嚴重度由 `_threat_drafts` 與 `_assign_threat_ids` 補上或替換）。報告層欄位（entrypoints、trust_boundaries、assets）取第一個可用回應的唯讀 `fields`，都不可用時用 `DEFAULT_TRUST_BOUNDARIES`／`DEFAULT_ASSETS`。
-- 崩潰的批次經 `record_failure` 記成一筆 `invalid` 的 `blackbox_threat_modeler` 呼叫（evidence gap #3），不會被當成「那一批沒有威脅」；各批經 `fan_out` 執行（`:331-341`，經 `ask_batch`，fallback 是 `NO_REPLY`），所以 live 失敗或 Ctrl-C 時尚未開始的批次不會開始。
-- `_threat_drafts`（`:404-449`）在工作執行緒裡把一批的可用項目對應成還沒有最終 id 的威脅（建構時就帶入 `is_simulated`）：STRIDE 類別比對不分大小寫與分隔符（`DENIAL_OF_SERVICE`、`elevation-of-privilege`；`_stride_category`，`:89-94`），不認得改 Tampering；severity 先去空白轉大寫，不認得改 HIGH；不是物件的項目以它在清單裡的位置記一行 warning；每個欄位都先正規化，所以模型回答建不出威脅，建構失敗照樣拋出，與審查者相同（#410）。`_assign_threat_ids`（`:452-473`）在 `fan_out` 之後依呼叫順序決定最終 id：`threat_id` 缺失、不符合 `[A-Za-z0-9_.:-]{1,40}`（`_THREAT_ID_RE`，`:81`：id 會被重複用在測試 id、檔名與報告的程式碼區段裡，所以直接替換，而不是在每個匯點各自跳脫）或與前面批次重複時重新編號為 `THREAT-NN`，fallback 計數器只在真的用到時前進，所以編號連續。
-- `_merge_duplicate_threats`（`:370-398`）：以 `threat_identity` 為鍵，也就是 `breach_key` 用的同一個威脅身分（STRIDE 類別、正規化 title、正規化 attack_vector，模擬項目只取英文半；見第 10.5 節），保留第一筆並取最高 severity（`severity_rank`）。否則每批會重複合成並執行同一個攻擊。 任一批次命中分類底線，合併後的威脅即保留該保護。
+- `model_system`（`:266-373`）：符號排序讓 route 在前，分批（空符號時保留一個空批次，仍能產出報告層欄位），平行呼叫，形狀是 `THREATS_SCHEMA`（`threats` 是物件清單，任何物件都可用：缺的欄位與無效的 id、類別、嚴重度由 `_threat_drafts` 與 `_assign_threat_ids` 補上或替換）。報告層欄位（entrypoints、trust_boundaries、assets）取第一個可用回應的唯讀 `fields`，都不可用時用 `DEFAULT_TRUST_BOUNDARIES`／`DEFAULT_ASSETS`。
+- 崩潰的批次經 `record_failure` 記成一筆 `invalid` 的 `blackbox_threat_modeler` 呼叫（evidence gap #3），不會被當成「那一批沒有威脅」；各批經 `fan_out` 執行（`:337-347`，經 `ask_batch`，fallback 是 `NO_REPLY`），所以 live 失敗或 Ctrl-C 時尚未開始的批次不會開始。
+- `_threat_drafts`（`:412-458`）在工作執行緒裡把一批的可用項目對應成還沒有最終 id 的威脅（建構時就帶入 `is_simulated`）：STRIDE 類別比對不分大小寫與分隔符（`DENIAL_OF_SERVICE`、`elevation-of-privilege`；`_stride_category`，`:95-100`），不認得改 Tampering；severity 先去空白轉大寫，不認得改 HIGH；不是物件的項目以它在清單裡的位置記一行 warning；每個欄位都先正規化，所以模型回答建不出威脅，建構失敗照樣拋出，與審查者相同（#410）。`_assign_threat_ids`（`:461-482`）在 `fan_out` 之後依呼叫順序決定最終 id：`threat_id` 缺失、不符合 `[A-Za-z0-9_.:-]{1,40}`（`_THREAT_ID_RE`，`:81`：id 會被重複用在測試 id、檔名與報告的程式碼區段裡，所以直接替換，而不是在每個匯點各自跳脫）或與前面批次重複時重新編號為 `THREAT-NN`，fallback 計數器只在真的用到時前進，所以編號連續。 STRIDE 類別缺漏或無法辨識時仍以 Tampering 顯示，降級時套用嚴格底線。合併重複威脅時保留此限制。EoP、Privilege Escalation 和 Info Disclosure 會對應到標準類別。
+- `_merge_duplicate_threats`（`:376-406`）：以 `threat_identity` 為鍵，也就是 `breach_key` 用的同一個威脅身分（STRIDE 類別、正規化 title、正規化 attack_vector，模擬項目只取英文半；見第 10.5 節），保留第一筆並取最高 severity（`severity_rank`）。否則每批會重複合成並執行同一個攻擊。 任一批次命中分類底線，合併後的威脅即保留該保護。
 
 ### 8.2 攻擊測試合成（`vibeharness/agents/blackbox/scenario_builder.py`）
 
@@ -803,7 +803,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:10`�
 | 白箱審查 | reviewer × batch | `vibeharness/agents/whitebox/multi_reviewer.py:168-173` | `NO_REPLY`：該批沒有發現 |
 | 交叉驗證 | verifier × 每 15 筆 | `vibeharness/agents/whitebox/debater.py:165-170` | `NO_REPLY`：該批零票 |
 | 白箱測試生成 | 每筆 finding | `vibeharness/agents/whitebox/test_generator.py:132-145` | `([], False)`：該發現進回傳的 `GeneratedTests.findings_without_model_tests` |
-| 威脅建模 | 每批符號 | `vibeharness/agents/blackbox/threat_modeler.py:331-341` | `NO_REPLY`：略過該批，報告層級欄位取自下一個可用的批次 |
+| 威脅建模 | 每批符號 | `vibeharness/agents/blackbox/threat_modeler.py:337-347` | `NO_REPLY`：略過該批，報告層級欄位取自下一個可用的批次 |
 | 攻擊合成 | 每個威脅 | `vibeharness/agents/blackbox/scenario_builder.py:321-329` | `None`：該威脅 untested |
 
 其他確定性措施：偵測語言排序、`ai_components` 排序、靜態 finding 排序、去重結果排序、跨批威脅合併，以及摘要與部分報告中經 `sorted_call_log` 排序的 `agent_calls`（`call_log` 本身仍是完成順序）。
@@ -1033,7 +1033,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 
 ## 18. 附錄
 
-行號對應 commit `095ad74` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
+行號對應 commit `17b8ee0` 的程式碼（發布時改為 release tag）；`python scripts/recite_design_refs.py --check` 核對每個引用（`tests/test_design_refs.py` 在 CI 跑同一套檢查），不帶參數執行則把引用重新對應到目前的程式碼。
 
 ### 18.1 關鍵常數
 
@@ -1112,7 +1112,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - `vibeharness/core/model_output.py`：`FieldType` 28、`LIST_OF_OBJECTS` 73、`OutputSchema` 94、`extract_items` 105、`parse_json_object` 132、`check_output` 201、`mark_cached` 228
 - `vibeharness/core/transport.py`：`ModelRequest` 46、`ModelReply` 64、`ModelTransport` 72、`LiteLLMTransport` 84
 - `vibeharness/core/agent_call.py`：`Channel` 40、`Content` 48、`Untrusted` 74、`CallContext` 85、`AgentCall` 97、`AgentReply` 126、`NO_REPLY` 156、`AnswerHandlingError` 159、`_rendered` 179、`_system_prompt` 191、`ask` 196、`_usable_items` 227、`TextReply` 243、`ask_text` 257、`HealSpec` 271、`heal_invalid_test` 292、`Call` 358、`PlannedCalls` 382、`AgentInput` 413、`ask_batch` 422、`fan_out` 461、`_book` 481、`_run_ordered` 500、`_fatal_error` 552
-- `vibeharness/core/models.py`：`CallKind` 259
+- `vibeharness/core/models.py`：`CallKind` 262
 - `vibeharness/core/settings.py`：`_is_reserved_param_name` 195、`is_reserved_extra_param` 205、`ConfigError` 215、`_read_discovered_config_text` 229、`load_config_file` 250、`_builtin_cost_default` 371、`_effective_cost_limit` 387、`_raises_limit` 399、`discovered_config_violations` 422、`check_discovered_config` 517、`relative_executable_warnings` 550、`FrozenDict` 617、`freeze` 636、`positive_int` 647、`number` 658、`prepare_cache_dir` 680、`Overrides` 724、`GatewaySettings` 741、`ScopeSettings` 829、`ScopeSettings.trusted_baseline` 844、`Settings` 854、`load_settings` 868、`_gateway_settings` 955、`_validate_endpoints` 997、`_validate_models_and_agents` 1024、`_per_test_timeout` 1134、`_sandbox_settings` 1143、`_docker_settings` 1195、`_mutation_settings` 1225、`_pattern_list` 1312、`GatewaySettings.alias_for` 754
 - `vibeharness/core/i18n.py`：`bi` 56、`_bilingual_split` 72、`en_only` 105、`zh_only` 149、`has_cjk` 156
 - `vibeharness/core/stdio.py`：`force_utf8_stdio` 13
@@ -1137,7 +1137,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 - `vibeharness/agents/whitebox/deduplicator.py`：`_similar` 170、`_terse_subset` 184、`_same_location` 198、`deduplicate_findings` 209
 - `vibeharness/agents/whitebox/debater.py`：`plan` 75、`_assigned_findings` 90、`_rules_on` 98、`_chunks` 107、`_call_count` 113、`arbitrate` 121、`_verify` 266、`_build_listing` 298、`_code_context` 321、`verdicts_schema` 348、`_verify_call` 354
 - `vibeharness/agents/whitebox/test_generator.py`：`plan` 99、`generate_tests_for_findings` 116、`_tests_for_finding` 202、`_validate_and_heal` 288、`_has_required_params` 333、`build_offline_probes` 357、`is_usable_test` 45、`_test_drafts` 475、`TESTS_CALL` 501
-- `vibeharness/agents/blackbox/threat_modeler.py`：`_batches` 44、`_listing` 52、`_stride_category` 91、`_rules_guidance` 152、`_llm_rules_guidance` 186、`plan` 247、`model_system` 262、`_merge_duplicate_threats` 371、`_threat_drafts` 405、`_assign_threat_ids` 453、`THREAT_MODEL_CALL` 544、`_simulated_threat_model` 476
+- `vibeharness/agents/blackbox/threat_modeler.py`：`_batches` 44、`_listing` 52、`_stride_category` 97、`_rules_guidance` 158、`_llm_rules_guidance` 192、`plan` 253、`model_system` 268、`_merge_duplicate_threats` 377、`_threat_drafts` 413、`_assign_threat_ids` 462、`THREAT_MODEL_CALL` 553、`_simulated_threat_model` 485
 - `vibeharness/agents/blackbox/scenario_builder.py`：`validate_base_url` 54、`check_server_live` 112、`_code_context` 129、`_hosts_outside_base_url` 206、`_effective_port` 256、`plan` 264、`build_test_cases_from_threats` 280、`_test_for_threat` 330、`_reject_offending_hosts` 459、`_attack_test` 473、`_simulated_attack_test` 497、`ATTACK_CALL` 508
 - `vibeharness/core/votes.py`：`parse_index` 16、`is_usable_vote` 34、`votes_schema` 44、`map_votes` 56、`voting_call` 82
 - `vibeharness/agents/blackbox/hardening.py`：`_classification_call` 101、`HardeningClassifier` 133、`classify` 178、`_prepare` 279
