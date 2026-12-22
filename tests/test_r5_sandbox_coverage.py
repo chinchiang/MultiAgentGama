@@ -428,3 +428,26 @@ def test_settings_does_not_import_jscoverage_and_untrusted_io_is_reexported():
             imported_modules.update(alias.name for alias in node.names)
     assert "vibeharness.core.jscoverage" not in imported_modules
     assert "vibeharness.core.untrusted_io" in imported_modules
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux resource limits")
+@pytest.mark.parametrize("limit", ["RLIMIT_AS", "RLIMIT_CPU", "RLIMIT_FSIZE"])
+def test_failed_limit_is_reported_to_the_parent(monkeypatch, tmp_path, caplog, limit):
+    import resource
+
+    marker = tmp_path / "attempted"
+    original = resource.setrlimit
+
+    def refuse(which, bounds):
+        if which == getattr(resource, limit):
+            marker.touch()
+            raise OSError("limit unavailable")
+        original(which, bounds)
+
+    monkeypatch.setattr(resource, "setrlimit", refuse)
+    sandbox = LocalSubprocessSandbox(timeout_seconds=60, memory_mb=512)
+    run = sandbox.execute_pytest_files({"test_limit.py": "def test_limit():\n    assert 2 + 2 == 4\n"},
+                                       working_dir=str(tmp_path))
+    assert marker.exists()
+    assert run.exit_code == 0
+    assert limit in caplog.text

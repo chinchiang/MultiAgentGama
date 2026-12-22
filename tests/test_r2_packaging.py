@@ -132,8 +132,12 @@ def test_build_backend_lock_is_hashed_and_matches_the_build_system_range():
     requires = _pyproject()["build-system"]["requires"]
     spec_lines = [line.strip() for line in _read("requirements-build.in").splitlines()
                   if line.strip() and not line.startswith("#")]
-    assert spec_lines == requires
+    frontend = next(line for line in _read("requirements-dev.txt").splitlines() if line.startswith("build=="))
+    assert spec_lines == [*requires, frontend]
     lock = _read("requirements-build.txt")
+    assert frontend in lock.split()
+    for name in ("build", "packaging", "pyproject-hooks", "setuptools"):
+        assert re.search(rf"^{name}==[^\n]+\n +--hash=sha256:[0-9a-f]{{64}}", lock, re.MULTILINE)
     m = re.search(r"^setuptools==(\d+)\.(\d+)\.(\d+)", lock, re.MULTILINE)
     assert m, "setuptools is not pinned in requirements-build.txt"
     assert "--hash=sha256:" in lock.split(m.group(0), 1)[1].split("\n#", 1)[0]
@@ -166,6 +170,8 @@ def test_release_builds_use_the_hashed_build_backend(workflow, job):
     script = "\n".join(str(s.get("run", "")) for s in doc["jobs"][job]["steps"])
     assert "--require-hashes -r requirements-build.txt" in script
     assert "python -m build --no-isolation" in script
+    before_build = script.split("python -m build --no-isolation")[0]
+    assert all("--require-hashes" in line for line in before_build.splitlines() if "pip install" in line)
     assert not re.search(r"python -m build\s*$", script, re.MULTILINE)
 
 

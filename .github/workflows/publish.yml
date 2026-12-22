@@ -48,21 +48,19 @@ jobs:
             exit 1
           fi
 
-      # build 釘在 requirements-dev.txt；建置後端（setuptools）從帶雜湊的 requirements-build.txt 安裝（範圍與 pyproject.toml 的
-      # [build-system] 相同），以 --no-isolation 建置，發布產物用的就是這個驗證過的 setuptools
-      # build is pinned in requirements-dev.txt; the build backend (setuptools) is installed from the hashed
-      # requirements-build.txt (same range as pyproject.toml [build-system]) and the build runs with --no-isolation,
-      # so the release artifacts come from that verified setuptools
+      # 前端、後端和間接依賴都從雜湊鎖定檔安裝，建置時不再下載套件。
+      # Install the frontend, backend and their dependencies from the hashed lock before building offline.
       - name: Build sdist and wheel ／ 建置 sdist 與 wheel
         run: |
           python -m pip install --require-hashes -r requirements-build.txt
-          python -m pip install "$(grep '^build==' requirements-dev.txt)"
           python -m build --no-isolation
 
       - name: Smoke-test the wheel in a clean venv ／ 在乾淨的 venv 對 wheel 冒煙測試
         run: |
           python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes -r requirements.lock
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --no-deps dist/*.whl
+          "$RUNNER_TEMP/venv/bin/python" -m pip check
           "$RUNNER_TEMP/venv/bin/vibeharness" --version
           # 在 checkout 之外跑一次真的（mock 模式）稽核，安裝後的套件必須找得到自己附帶的設定檔；
           # 判定 exit code 0-3 正常，4/5 表示安裝壞了
