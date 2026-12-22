@@ -60,3 +60,7 @@ sandbox-node,CVE-2025-69720,ncurses-base,6.4-4,HIGH,affected,repository maintain
 sandbox-node,CVE-2025-69720,ncurses-bin,6.4-4,HIGH,affected,repository maintainers,Affected - Debian fix pending; retain non-root offline isolation until review,2026-12-29
 sandbox-node,CVE-2026-9538,perl-base,5.36.0-7+deb12u4,HIGH,fix_deferred,repository maintainers,Debian deferred fix; review next advisory cycle,2026-12-29
 sandbox-node,CVE-2023-45853,zlib1g,1:1.2.13.dfsg-1+deb12u1,CRITICAL,will_not_fix,repository maintainers,Not applicable to bookworm zlib1g - https://security-tracker.debian.org/tracker/CVE-2023-45853,2026-12-29
+sandbox,CVE-2026-146838,libc-bin,2.41-12+deb13u6,HIGH,affected,repository maintainers,Affected - pinned base has no yi_US locale; Debian fix pending - https://security-tracker.debian.org/tracker/CVE-2026-146838,2026-12-29
+sandbox,CVE-2026-146838,libc6,2.41-12+deb13u6,HIGH,affected,repository maintainers,Affected - pinned base has no yi_US locale; Debian fix pending - https://security-tracker.debian.org/tracker/CVE-2026-146838,2026-12-29
+sandbox-node,CVE-2026-146838,libc-bin,2.36-9+deb12u15,HIGH,affected,repository maintainers,Affected - pinned base has no yi_US locale; Debian fix pending - https://security-tracker.debian.org/tracker/CVE-2026-146838,2026-12-29
+sandbox-node,CVE-2026-146838,libc6,2.36-9+deb12u15,HIGH,affected,repository maintainers,Affected - pinned base has no yi_US locale; Debian fix pending - https://security-tracker.debian.org/tracker/CVE-2026-146838,2026-12-29
