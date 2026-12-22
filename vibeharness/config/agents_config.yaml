@@ -46,9 +46,9 @@ global:
   sandbox_node_provider: null     # null = 跟隨 sandbox_provider；"local_subprocess" 或 "docker" ／ null = follow sandbox_provider; "local_subprocess" or "docker"
   docker_node_image: "vibeharness-sandbox-node:latest"  # docker build -t vibeharness-sandbox-node:latest -f docker/sandbox-node.Dockerfile .
   sandbox_timeout_seconds: 120    # 一個批次的總預算：整批 pytest，或一組（最多 10 個）JS/TS 模組 ／ budget for one batch: the batched pytest run, or one group of (up to) 10 JS/TS modules
-  sandbox_memory_mb: 2048         # 僅 local_subprocess：pytest 程序樹的位址空間上限（RLIMIT_AS，POSIX；Node 改用 --max-old-space-size 限制堆積），
+  sandbox_memory_mb: 2048         # 僅 local_subprocess：pytest 程序樹的位址空間上限（RLIMIT_AS，Linux；macOS 僅嘗試設定；Node 改用 --max-old-space-size 限制堆積），
                                   # 另有批次預算 + 10 秒的 CPU 時間上限與單檔大小上限；0 只關閉記憶體上限（CPU 與檔案大小上限仍在）。不是安全邊界
-                                  # local_subprocess only: address-space cap (RLIMIT_AS, POSIX; Node caps its heap with
+                                  # local_subprocess only: address-space cap (RLIMIT_AS, Linux, best effort on macOS; Node caps its heap with
                                   # --max-old-space-size instead) for the pytest process tree, besides a CPU-time cap of the
                                   # batch budget + 10 s and a per-file size cap; 0 disables the memory cap only (the CPU and
                                   # file-size caps stay). Not a security boundary

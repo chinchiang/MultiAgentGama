@@ -211,7 +211,7 @@ def test_the_audit_workflow_runs_the_ci_audit_on_a_schedule_and_by_hand():
     assert {k: v for k, v in job.items() if k != "steps"} == {k: v for k, v in ci_audit.items() if k != "steps"}, job
 
 
-_AUDITED_LOCKS = ("requirements.lock", "docker/sandbox-requirements.txt")
+_AUDITED_LOCKS = ("requirements-build.txt", "requirements.lock", "docker/sandbox-requirements.txt")
 
 
 def _audited(command):
@@ -222,10 +222,10 @@ def _audited(command):
 
 
 @needs_github
-def test_every_pip_audit_run_covers_both_locks():
-    """tests.yml 的 audit、audit.yml 與 check_all.py 的 pip_audit 都檢查兩份鎖定檔。Dependabot 不再為 `/docker`
+def test_every_pip_audit_run_covers_all_locks():
+    """tests.yml 的 audit、audit.yml 與 check_all.py 的 pip_audit 都檢查三份鎖定檔。Dependabot 不再為 `/docker`
     開版本更新 PR，沙盒鎖定檔才有的 hypothesis 與 sortedcontainers 出現漏洞時，PR 與 master 上的 audit 也會變紅。
-    tests.yml's audit, audit.yml and check_all.py's pip_audit each check both locks. With Dependabot no longer opening
+    tests.yml's audit, audit.yml and check_all.py's pip_audit each check all three locks. With Dependabot no longer opening
     version updates for `/docker`, an advisory for hypothesis or sortedcontainers, which only the sandbox lock holds,
     still turns the audit red on PRs and on master."""
     runs = {}

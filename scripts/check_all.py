@@ -131,7 +131,7 @@ def steps(python: str, against: str) -> List[Tuple[str, List[str]]]:
         ("ruff", [python, "-m", "ruff", "check", "."]),
         ("mypy", [python, "-m", "mypy", "vibeharness/", "main.py"]),
         ("pip_audit", [python, "-m", "pip_audit", "-r", "requirements.lock", "-r", "docker/sandbox-requirements.txt",
-                       "--disable-pip", "--require-hashes"]),
+                       "-r", "requirements-build.txt", "--disable-pip", "--require-hashes"]),
         ("test_sdist", [python, os.path.join("scripts", "test_sdist.py")]),
         ("bi_english", [python, os.path.join("scripts", "check_bi_english.py")]),
         ("recite_check", [python, os.path.join("scripts", "recite_design_refs.py"), "--check"]),

@@ -1,7 +1,5 @@
-# 建置後端（與 pyproject.toml 的 [build-system] requires 同一範圍）。action.yml 以 --no-build-isolation 安裝套件，
-# 建置後端改從帶雜湊的 requirements-build.txt 安裝，整個安裝過程都經雜湊驗證。重新產生：
-# The build backend (same range as [build-system] requires in pyproject.toml). action.yml installs the package with
-# --no-build-isolation and the backend from the hashed requirements-build.txt instead, so the whole install is
-# hash-verified. Regenerate with:
-#   uv pip compile --universal --generate-hashes --python-version 3.11 requirements-build.in -o requirements-build.txt
+# 建置後端與 pyproject.toml 一致，前端與 requirements-dev.txt 同版。與 Action 同時安裝的套件須符合執行期鎖定檔。
+# Match the backend in pyproject.toml and the frontend in requirements-dev.txt. Constrain shared Action packages.
+#   uv pip compile --universal --generate-hashes --python-version 3.11 -c requirements.lock requirements-build.in -o requirements-build.txt
 setuptools>=77,<85
+build==1.6.1

@@ -984,11 +984,11 @@ class LocalSubprocessSandbox:
         return limits
 
     @staticmethod
-    def _apply_limits(limits: Dict[str, int]):
-        """在子行程（POSIX）中套用 `limits` 的 preexec_fn；不支援的限制會被跳過。單檔大小上限（RLIMIT_FSIZE）
+    def _apply_limits(limits: Dict[str, int], status_fd: int):
+        """在子行程（POSIX）中套用 `limits` 的 preexec_fn；失敗時透過獨立檔案回報。單檔大小上限（RLIMIT_FSIZE）
         一律套用：`limits["file_bytes"]`，預設 SANDBOX_MAX_FILE_BYTES；SIGXFSZ 被忽略，讓超過上限的寫入
         只得到 EFBIG 而不是殺掉行程（Python 與 Node 本來就都忽略它；這裡是為了 sh、coreutils 等其他子行程，它們會被預設處置殺掉）。
-        preexec_fn applying `limits` in the child (POSIX); unsupported limits are ignored. The per-file size cap
+        preexec_fn applying `limits` in the child (POSIX); failures go to a separate file. The per-file size cap
         (RLIMIT_FSIZE) always applies: `limits["file_bytes"]`, SANDBOX_MAX_FILE_BYTES by default; SIGXFSZ is ignored
         so a write beyond the cap only gets EFBIG instead of killing the process (Python and Node both ignore it
         already; this is for other children such as sh and coreutils, which the default disposition would kill)."""
@@ -998,6 +998,7 @@ class LocalSubprocessSandbox:
             try:
                 import resource
             except ImportError:  # pragma: no cover - 僅限 POSIX ／ POSIX only
+                os.write(status_fd, b"resource ")
                 return
             if hasattr(signal, "SIGXFSZ"):
                 try:
@@ -1012,14 +1013,14 @@ class LocalSubprocessSandbox:
                         pass
             for name, value in (("RLIMIT_AS", limits.get("memory_bytes")), ("RLIMIT_CPU", limits.get("cpu_seconds")),
                                 ("RLIMIT_FSIZE", file_bytes), ("RLIMIT_NPROC", limits.get("processes"))):
-                if not value or not hasattr(resource, name):
+                if not value:
                     continue
                 try:
                     soft, hard = resource.getrlimit(getattr(resource, name))
                     cap = value if hard == resource.RLIM_INFINITY else min(value, hard)
                     resource.setrlimit(getattr(resource, name), (cap, hard))
-                except (ValueError, OSError):
-                    pass
+                except (AttributeError, ValueError, OverflowError, OSError):
+                    os.write(status_fd, name.encode("ascii") + b" ")
         return apply
 
     @staticmethod
@@ -1048,13 +1049,19 @@ class LocalSubprocessSandbox:
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             popen_kwargs["start_new_session"] = True
-            if limits:
-                popen_kwargs["preexec_fn"] = LocalSubprocessSandbox._apply_limits(limits)
-        with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file, tempfile.TemporaryFile() as status:
+            # 只供 exec 前的子行程寫入，避免在 fork 後取得日誌鎖，或把目標輸出誤認成狀態。
+            # Only the pre-exec child writes here. Avoid logging locks after fork and keep target output separate.
+            if limits and sys.platform != "win32":
+                popen_kwargs["preexec_fn"] = LocalSubprocessSandbox._apply_limits(limits, status.fileno())
             proc = subprocess.Popen(
                 cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out_file, stderr=err_file, **popen_kwargs
             )
             try:
+                status.seek(0)
+                failed = status.read(128).decode("ascii").strip()
+                if failed:
+                    logger.warning(bi(f"沙盒無法設定資源上限：{failed}", f"Could not set sandbox resource limits: {failed}"))
                 finished = LocalSubprocessSandbox._wait_for_exit(proc, timeout)
             except BaseException:
                 LocalSubprocessSandbox._kill_tree(proc)
