@@ -85,7 +85,13 @@ def _category_key(text: str) -> str:
     return re.sub(r"[\s_\-]+", " ", text).strip().lower()
 
 
-_STRIDE_BY_KEY = {_category_key(c.value): c for c in STRIDECategory}
+_STRIDE_BY_KEY = {
+    **{_category_key(c.value): c for c in STRIDECategory},
+    "eop": STRIDECategory.ELEVATION_OF_PRIVILEGE,
+    "privilege escalation": STRIDECategory.ELEVATION_OF_PRIVILEGE,
+    "elevation of privilege (eop)": STRIDECategory.ELEVATION_OF_PRIVILEGE,
+    "info disclosure": STRIDECategory.INFORMATION_DISCLOSURE,
+}
 
 
 def _stride_category(value: str) -> Optional[STRIDECategory]:
@@ -393,6 +399,8 @@ class AutomatedThreatModeler:
                     updates["severity"] = t.severity
                 if on_the_floor(t) and not on_the_floor(kept):
                     updates.update(title=t.title, owasp_mapping=t.owasp_mapping, atlas_mapping=t.atlas_mapping)
+                if t.stride_unrecognized:
+                    updates["stride_unrecognized"] = True
                 if updates:
                     merged[key] = kept.model_copy(update=updates)
         if len(merged) < len(threats):
@@ -412,7 +420,7 @@ def _threat_drafts(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tup
     (an INVALID_OUTPUT gap) instead of the item being skipped quietly (#410)."""
     drafts: List[Tuple[Any, ThreatItem]] = []
     for item in items:
-        parsed_category = _stride_category(str(item.get("stride_category") or "Tampering"))
+        parsed_category = _stride_category(str(item.get("stride_category") or ""))
         if parsed_category is None:
             logger.warning(bi(f"'{item.get('threat_id')}' 的 STRIDE 類別 '{item.get('stride_category')}' 未知；改用 Tampering",
                               f"Unknown STRIDE category '{item.get('stride_category')}' on '{item.get('threat_id')}'; using Tampering"))
@@ -433,6 +441,7 @@ def _threat_drafts(items: List[Mapping[str, Any]], ctx: CallContext) -> List[Tup
         draft = ThreatItem(
             threat_id="",
             stride_category=category,
+            stride_unrecognized=parsed_category is None,
             owasp_mapping=owasp_mapping if isinstance(owasp_mapping, str) and owasp_mapping.strip() else None,
             atlas_mapping=atlas_mapping if isinstance(atlas_mapping, str) and atlas_mapping.strip() else None,
             title=_text(item.get("title"), default_text("未分類的威脅", "Unclassified Threat")),

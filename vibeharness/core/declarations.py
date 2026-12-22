@@ -74,9 +74,9 @@ _TERM_PATTERNS = tuple((re.compile(rf"(?<![a-z0-9_]){re.escape(en)}(?![a-z0-9_])
 _SEPARATOR = "\n"
 # BM25 的參數（常見的預設值） ／ BM25's parameters (the usual defaults)
 _K1, _B = 1.2, 0.75
-_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-_CODE_SPAN = re.compile(r"(`+).*?\1")
+_TICKS = re.compile(r"`+")
 # 標題第一個詞開頭的那段識別字字元（ASCII 英數字、`_`、`-`、`.`、`/`）；之後的任何字元都算結束（#441）
 # The run of identifier characters (ASCII letters, digits, `_`, `-`, `.`, `/`) opening a heading's first word; any
 # character after it ends it (#441)
@@ -201,7 +201,12 @@ def split_passages(text: str, cap: int = PASSAGE_TOKENS) -> List[Passage]:
         else:
             matched = _HEADING.match(line)
             if matched:
-                level, title = len(matched.group(1)), matched.group(2).strip()
+                level = len(matched.group(1))
+                title = line[matched.end():].rstrip(" \t")
+                prefix = title.rstrip("#")
+                if prefix.endswith((" ", "\t")):
+                    title = prefix
+                title = title.strip()
                 while stack and stack[-1][0] >= level:
                     stack.pop()
                 stack.append((level, title))
@@ -222,7 +227,24 @@ def _names_the_trust_model(title: str) -> bool:
     """一個標題本身（不含上層標題）是否含 TRUST_MODEL_TERMS 之一；反引號片段（程式碼識別字）先去掉（#440）。
     Whether a heading itself (not its parents) holds one of TRUST_MODEL_TERMS, with backtick spans (code identifiers)
     removed first (#440)."""
-    words = _CODE_SPAN.sub(" ", title).lower()
+    # 由右到左記下下一段等長反引號，避免為找不到結尾的片段重掃標題。
+    # Index the next equal-length run from the right so unmatched openers never rescan the heading.
+    runs = list(_TICKS.finditer(title))
+    following: Dict[int, int] = {}
+    next_run: Dict[int, int] = {}
+    for i in reversed(range(len(runs))):
+        width = runs[i].end() - runs[i].start()
+        if width in following:
+            next_run[i] = following[width]
+        following[width] = i
+    parts = []
+    start = 0
+    for i, run in enumerate(runs):
+        if run.start() >= start and i in next_run:
+            parts.append(title[start:run.start()])
+            start = runs[next_run[i]].end()
+    parts.append(title[start:])
+    words = " ".join(parts).lower()
     return any(term in words for term in TRUST_MODEL_TERMS)
 
 

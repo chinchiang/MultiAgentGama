@@ -14,6 +14,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Markdown heading and backtick parsing no longer backtracks over long runs. Missing or unrecognized STRIDE labels still display as Tampering. They require the stricter demotion rule, including after duplicate threats merge. EoP, Privilege Escalation and Info Disclosure map to their standard categories. (#445)
+
 - The static check ignores literal and tuple assertions in Python, unreachable statements after a direct return, raise or pytest skip, constant-false branches and assertions caught without a re-raise. In JS/TS, `assert.ok(true)` and a throw under `if (false)` alone do not count. These checks cover common forms and cannot prove test effectiveness. (#444)
 
 - Linux enforces the address-space cap. On macOS treat it as best effort. Windows has no such cap. A failed POSIX limit request logs a warning. (#443)

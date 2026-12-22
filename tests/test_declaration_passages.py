@@ -470,3 +470,14 @@ def test_only_the_original_heading_can_name_a_clause():
 
     sections = _split("# Parent\n## TK-A-001 Foo > Bar\n## Other > TK-A-001 Foo\n## ./TK-B-002. Title")
     assert [clause_id(p) for p in sections] == ["", "TK-A-001", "", "TK-B-002"]
+
+
+def test_long_heading_runs_finish_within_the_parsing_budget():
+    import time
+
+    start = time.monotonic()
+    headings = _split("# x" + " " * 9000 + "y\n## " + "`" * 4400 + " Security ###\n")
+    elapsed = time.monotonic() - start
+    assert elapsed < 0.45, elapsed
+    assert len(headings) == 2
+    assert headings[1].trust_model and headings[1].heading.endswith("Security")
