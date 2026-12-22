@@ -1,0 +1,45 @@
+name: sandbox-scan
+on:
+  pull_request:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [sandbox, sandbox-node]
+    env:
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify scanner and build image ／ 驗證掃描器並建置映像
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o trivy.tar.gz https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz' | sha256sum -c -
+          tar -xzf trivy.tar.gz trivy
+          cd "$GITHUB_WORKSPACE"
+          docker build -f "docker/$IMAGE.Dockerfile" -t "local/$IMAGE:scan" .
+      - name: Scan OS and library packages ／ 掃描系統與程式庫套件
+        working-directory: ${{ runner.temp }}
+        run: |
+          ./trivy image --image-src docker --scanners vuln --pkg-types os,library --severity HIGH,CRITICAL \
+            --format json --output findings.json "local/$IMAGE:scan"
+          ./trivy image --image-src docker --scanners vuln --pkg-types os,library --severity HIGH,CRITICAL \
+            --skip-db-update --exit-code 1 --ignore-unfixed "local/$IMAGE:scan"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: trivy-${{ matrix.image }}
+          path: ${{ runner.temp }}/findings.json
+          if-no-files-found: error

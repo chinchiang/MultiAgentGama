@@ -193,6 +193,7 @@ MultiAgentGama/
 │       ├── tests.yml            # CI：lint（ruff／mypy）、audit（pip-audit）、package（sdist＋wheel：wheel 冒煙測試、從 sdist 跑測試套件）、test（Ubuntu／Windows × Python 3.11–3.14，另加 macOS × 3.12，覆蓋率門檻 93%）
 │       ├── audit.yml            # 每天（master）與手動（選定的 ref）：跑和 tests.yml 的 audit 相同的 pip-audit，新公告的漏洞先讓 master 變紅（不在 PR 上跑）
 │       ├── publish.yml          # 發佈：tag 推送時先跑 tests.yml、驗證版本一致、建置 sdist／wheel、在乾淨的 venv 對 wheel 冒煙測試、上傳 GitHub Release（內文取自 CHANGELOG.en.md 的對應區段），並以 Trusted Publishing 發布到 PyPI
+│       ├── sandbox-scan.yml     # 每日與 PR 的沙盒映像漏洞掃描
 │       ├── pr-issue-link.yml    # 行為改動（fix／feat／perf、動到 vibeharness/ 的 refactor）的 PR 必須連到 issue；issue-link 是 master 的必要檢查
 │       └── live-smoke.yml       # 手動觸發：以 repo secrets 的真實金鑰對指定目標（預設 examples）跑一次 live／hybrid，上傳報告
 ├── docker/
@@ -288,6 +289,7 @@ MultiAgentGama/
 │       └── triage-labels.md     # triage 角色對應的標籤名稱
 ├── scripts/
 │   ├── check_all.py             # 開 PR 前的完整檢查（單一來源）：依序跑每一項，結束碼與關鍵行寫到 scratch/checks-<HEAD>.log
+│   ├── release_evidence.py      # 發布產物校驗碼及測試環境清單
 │   ├── check_bi_english.py      # bi-english 的判斷：與基準 commit 比對每個 bi() 的英文半，改了或移除的要寫進兩份 CHANGELOG
 │   ├── check_new_tests_red_on_base.py # 新增回歸測試的分支用：新增或改動的測試換到 merge-base 的程式碼上跑，列出已經綠或被 skip 的
 │   ├── check_pr_issue_link.py   # pr-issue-link 的判斷：哪些 PR 需要 issue、描述與 commit 是否連到存在的 issue
@@ -405,6 +407,7 @@ MultiAgentGama/
 ├── pyproject.toml               # 套件中繼資料、vibeharness 指令進入點、pytest／ruff／mypy 設定
 ├── requirements.txt             # 執行期依賴
 ├── requirements-dev.txt         # 開發依賴（ruff、mypy、pytest-cov、build、pip-audit，版本鎖定）
+├── requirements-dev.lock       # 開發工具雜湊鎖檔
 ├── requirements-build.in        # 建置後端（setuptools，與 pyproject 的 [build-system] 同一範圍）
 ├── requirements-build.txt       # 帶雜湊的建置後端鎖定檔（action 與 CI 以 --require-hashes 安裝，並在不隔離的環境中建置）
 ├── requirements.lock            # 完整鎖定、帶雜湊的版本（CI 以 --require-hashes 安裝；pip-audit 使用）

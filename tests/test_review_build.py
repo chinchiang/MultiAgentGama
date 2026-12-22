@@ -211,7 +211,7 @@ def test_the_audit_workflow_runs_the_ci_audit_on_a_schedule_and_by_hand():
     assert {k: v for k, v in job.items() if k != "steps"} == {k: v for k, v in ci_audit.items() if k != "steps"}, job
 
 
-_AUDITED_LOCKS = ("requirements-build.txt", "requirements.lock", "docker/sandbox-requirements.txt")
+_AUDITED_LOCKS = ("requirements-dev.lock", "requirements-build.txt", "requirements.lock", "docker/sandbox-requirements.txt")
 
 
 def _audited(command):
@@ -223,9 +223,9 @@ def _audited(command):
 
 @needs_github
 def test_every_pip_audit_run_covers_all_locks():
-    """tests.yml 的 audit、audit.yml 與 check_all.py 的 pip_audit 都檢查三份鎖定檔。Dependabot 不再為 `/docker`
+    """tests.yml 的 audit、audit.yml 與 check_all.py 的 pip_audit 都檢查四份鎖定檔。Dependabot 不再為 `/docker`
     開版本更新 PR，沙盒鎖定檔才有的 hypothesis 與 sortedcontainers 出現漏洞時，PR 與 master 上的 audit 也會變紅。
-    tests.yml's audit, audit.yml and check_all.py's pip_audit each check all three locks. With Dependabot no longer opening
+    tests.yml's audit, audit.yml and check_all.py's pip_audit each check all four locks. With Dependabot no longer opening
     version updates for `/docker`, an advisory for hypothesis or sortedcontainers, which only the sandbox lock holds,
     still turns the audit red on PRs and on master."""
     runs = {}
@@ -312,7 +312,7 @@ def test_pre_commit_runs_the_staged_test_modules():
 # --- 鎖定檔與沙盒映像 ----------------------------------------------------------------------------
 # --- Locks and the sandbox images ----------------------------------------------------------------
 
-@pytest.mark.parametrize("lock", ["requirements.lock", "docker/sandbox-requirements.txt"])
+@pytest.mark.parametrize("lock", ["requirements-dev.lock", "requirements.lock", "docker/sandbox-requirements.txt"])
 def test_every_locked_requirement_carries_hashes(lock):
     """鎖定檔的每個需求都帶 --hash，才能用 --require-hashes 安裝。
     Every requirement in the lock carries --hash, so it can be installed with --require-hashes."""
@@ -391,7 +391,7 @@ def test_python_sandbox_installs_only_hash_verified_packages():
 SDIST_REQUIRED = [
     "PKG-INFO", "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "README.en.md", "CHANGELOG.md",
     "CHANGELOG.en.md", "CONTRIBUTING.md", "SECURITY.md", "main.py", "action.yml", "requirements.txt",
-    "requirements-dev.txt", "requirements.lock", "requirements-build.in", "requirements-build.txt",
+    "requirements-dev.txt", "requirements-dev.lock", "requirements.lock", "requirements-build.in", "requirements-build.txt",
     "docker/sandbox.Dockerfile", "docker/sandbox-node.Dockerfile", "vibeharness/py.typed",
     "docker/sandbox-requirements.in", "docker/sandbox-requirements.txt", "examples/vibe_sample_app.py",
     "tests/conftest.py", "tests/test_review_build.py", "vibeharness/config/agents_config.yaml", "docs/design.md",
@@ -428,3 +428,26 @@ def test_manifest_lists_the_sdist_extras():
                    "recursive-include examples *.py", "recursive-include scripts *.py", "CHANGELOG.en.md"):
         assert needle in manifest, needle
     assert "prune scripts/golden" in manifest
+
+
+def test_dev_lock_tracks_direct_and_shared_pins():
+    """開發工具與共用相依套件不得漂移。 ／ Keep developer tools and shared dependencies aligned."""
+    dev = _pins(_read("requirements-dev.lock"))
+    direct = _pins(_read("requirements-dev.txt"))
+    assert direct.items() <= dev.items()
+    for name in ("requirements.lock", "requirements-build.txt"):
+        pins = _pins(_read(name))
+        versions = [_pins(line) for line in _read("requirements-dev.lock").splitlines() if "==" in line]
+        assert all({k: pins[k]} in versions for k in dev.keys() & pins.keys())
+
+
+@needs_github
+def test_release_evidence_is_separate_from_publication():
+    """簽署工作只處理產物。 ／ The signing job handles artifacts only."""
+    jobs = yaml.safe_load(_read(".github", "workflows", "publish.yml"))["jobs"]
+    assert jobs["release"]["needs"] == "attest"
+    job = jobs["attest"]
+    assert job["needs"] == "build"
+    assert job["permissions"] == {"contents": "read", "attestations": "write", "id-token": "write"}
+    assert all(step["uses"].startswith(("actions/download-artifact@", "actions/attest@")) for step in job["steps"])
+    assert job["steps"][-1]["with"]["subject-path"] == "dist/*"

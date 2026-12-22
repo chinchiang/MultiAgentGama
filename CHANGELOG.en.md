@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Engineering
+
+- Lock development dependencies, scan sandbox images and produce an inventory, checksums and provenance for releases (#473–#475).
+
 ## [0.20.0] - 2026-12-22
 
 ### Changed
