@@ -14,6 +14,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Check Docker image identity and Debian package IDs and PURLs before accepting image exceptions (#502).
+
 - Check audit reports before comparison so matching blank or malformed reports cannot produce a clean golden diff (#496).
 
 - Separate build, smoke and schema environments. Recheck downloaded files before signing. Release retries upload only missing assets and stop on digest mismatch (#493).

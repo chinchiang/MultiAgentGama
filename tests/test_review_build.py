@@ -468,9 +468,12 @@ def test_image_review_is_scoped_and_expires(tmp_path):
     from datetime import datetime, timezone
 
     today = datetime.now(timezone.utc).date()
-    finding = dict(VulnerabilityID="CVE-2026-0001", PkgName="lib", InstalledVersion="1", Severity="HIGH", Status="affected")
+    purl = "pkg:deb/debian/lib@1"
+    package = dict(ID="lib@1", Name="lib", Identifier={"PURL": purl})
+    finding = dict(VulnerabilityID="CVE-2026-0001", PkgName="lib", InstalledVersion="1", Severity="HIGH", Status="affected",
+                   PkgID="lib@1", PkgIdentifier={"PURL": purl})
     report = {"SchemaVersion": 2, "ArtifactName": "local/sandbox-node:scan",
-              "Results": [{"Class": "os-pkgs", "Type": "debian", "Vulnerabilities": [finding]}]}
+              "Results": [{"Class": "os-pkgs", "Type": "debian", "Packages": [package], "Vulnerabilities": [finding]}]}
     register = tmp_path / "reviews.csv"
     scan = tmp_path / "scan.json"
 
@@ -482,9 +485,13 @@ def test_image_review_is_scoped_and_expires(tmp_path):
                             encoding="utf-8")
         return subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "check_image_scan.py"),
                                "sandbox-node", str(scan), str(register)],
-                              env={**os.environ, "PYTHONIOENCODING": "cp1252"}).returncode == 0
+                              env={**os.environ, "PYTHONIOENCODING": "cp1252", "VH_EXPECTED_IMAGE_ID": "sha256:" + "1" * 64}).returncode == 0
 
+    report["Metadata"] = {"ImageID": "sha256:" + "1" * 64}
     assert accepted()
+    report["Metadata"]["ImageID"] = "sha256:" + "2" * 64
+    assert not accepted()
+    report["Metadata"]["ImageID"] = "sha256:" + "1" * 64
     assert not accepted(0)
     for key, value in (("FixedVersion", "2"), ("InstalledVersion", "3"), ("Severity", "CRITICAL"),
                        ("VulnerabilityID", "CVE-2026-0002"), ("Status", "fixed")):
@@ -542,7 +549,10 @@ def test_image_review_reports_deadlines_and_changes_and_rejects_bad_records(tmp_
     from datetime import datetime, timedelta, timezone
 
     today = datetime.now(timezone.utc).date()
-    finding = dict(VulnerabilityID="CVE-2026-0001", PkgName="lib", InstalledVersion="1", Severity="HIGH", Status="affected")
+    purl = "pkg:deb/debian/lib@1"
+    package = dict(ID="lib@1", Name="lib", Identifier={"PURL": purl})
+    finding = dict(VulnerabilityID="CVE-2026-0001", PkgName="lib", InstalledVersion="1", Severity="HIGH", Status="affected",
+                   PkgID="lib@1", PkgIdentifier={"PURL": purl})
     scan = tmp_path / "scan.json"
     register = tmp_path / "reviews.csv"
     header = "image,cve,package,version,severity,status,owner,reason,expires\n"
@@ -552,7 +562,7 @@ def test_image_review_reports_deadlines_and_changes_and_rejects_bad_records(tmp_
         record = prefix + str(today + timedelta(days=days)) + "\n"
         register.write_text(header + record * (2 if duplicate else 1), encoding="utf-8")
         scan.write_text(json.dumps({"SchemaVersion": 2, "ArtifactName": "local/sandbox-node:scan",
-                                   "Results": [{"Class": "os-pkgs", "Type": "debian", "Vulnerabilities": findings}]}),
+                                   "Results": [{"Class": "os-pkgs", "Type": "debian", "Packages": [package], "Vulnerabilities": findings}]}),
                         encoding="utf-8")
         return subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "check_image_scan.py"),
                                "sandbox-node", str(scan), str(register)], capture_output=True, encoding="utf-8")
@@ -561,6 +571,11 @@ def test_image_review_reports_deadlines_and_changes_and_rejects_bad_records(tmp_
         result = run(days, [finding])
         assert status in result.stdout and result.returncode == int(days == 0)
     assert "removed" in run(5, []).stdout
+    for update in ({"PkgID": "lib@2"}, {"PkgIdentifier": {"PURL": "pkg:deb/debian/other@1"}}):
+        assert run(5, [{**finding, **update}]).returncode == 1
+    package["Identifier"]["PURL"] = "pkg:deb/debian/lib@2"
+    assert run(5, [finding]).returncode == 1
+    package["Identifier"]["PURL"] = purl
     for update, status in [({"Severity": "CRITICAL"}, "changed"), ({"PkgName": "other"}, "new"),
                            ({"FixedVersion": "2"}, "fixable")]:
         result = run(7, [{**finding, **update}])

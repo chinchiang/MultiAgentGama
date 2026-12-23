@@ -34,7 +34,9 @@ jobs:
       - name: Scan OS and library packages ／ 掃描系統與程式庫套件
         working-directory: ${{ runner.temp }}
         run: |
-          ./trivy image --image-src docker --scanners vuln --pkg-types os,library --severity HIGH,CRITICAL \
+          image_id=$(docker image inspect --format '{{.Id}}' "local/$IMAGE:scan")
+          export VH_EXPECTED_IMAGE_ID="$image_id"
+          ./trivy image --list-all-pkgs --image-src docker --scanners vuln --pkg-types os,library --severity HIGH,CRITICAL \
             --format json --output findings.json "local/$IMAGE:scan"
           set -o pipefail
           python3 "$GITHUB_WORKSPACE/scripts/check_image_scan.py" "$IMAGE" findings.json "$GITHUB_WORKSPACE/docker/image-reviews.csv" | tee reviews.txt

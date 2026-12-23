@@ -179,6 +179,9 @@ python scripts/update_dependencies.py --check
 
 Daily, PR and release scans summarize counts per job and list details in the log. Warnings distinguish 4–7 days (due-7d) and 1–3 days (due-3d). A new, changed, fixable or expired finding blocks the check. Removed means absent from the current HIGH/CRITICAL scan. Check why before deleting the record. Keep each review tied to its image, package version and status. Renew individually only after a new assessment.
 
+[2026-12-23 首次排程掃描 ／ First scheduled scan](https://github.com/chinchiang/MultiAgentGama/actions/runs/51247437555) 的兩個基底摘要仍與上游標籤一致。逐筆核對下表公告，53 筆 Python 與 12 筆 Node 紀錄均符合 Debian 套件清單，無可用修補版，期限不變。CI 從 Docker 取得本機映像 ID，並比對掃描內的套件 ID 與套件網址（PURL）。重播時若有獨立取得的映像 ID，請設定 `VH_EXPECTED_IMAGE_ID`，否則只檢查報告內部一致性。
+On December 23 both pinned base digests still matched upstream. All 65 reviews matched the Debian inventory and the advisories below. No fixed version was reported or deadline extended. CI supplies the local Docker image ID and checks package IDs and PURLs. For replay, set `VH_EXPECTED_IMAGE_ID` from an independent source to check image identity. Without it, replay checks internal consistency only. The package inventory supports SBOM review but does not establish runtime reachability for VEX.
+
 2026-12-22 以 [master 手動掃描／manual scan](https://github.com/chinchiang/MultiAgentGama/actions/runs/51069368569) 比對 65 筆紀錄與 Debian 公告，兩個基底摘要均未變更。下表是本次判讀，期限仍為 2026-12-29 00:00 UTC。完整編號均以 CVE- 開頭。
 On 2026-12-22 both base digests matched their upstream tags. All 65 records matched the scan. The following review covers the 18 advisories without extending the 2026-12-29 UTC deadline. Numbers below use the CVE prefix.
 
