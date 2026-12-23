@@ -586,3 +586,24 @@ def count_model_calls(records: Sequence[AgentCallRecord]) -> ModelCallCounts:
         invalid=sum(c.mode == "invalid" for c in calls),
         cached=sum(c.cached for c in calls),
     )
+
+
+class ModelUsage(NamedTuple):
+    """實際用量，沒有定價資訊時費用為 None。 ／ Actual usage with None for an unknown cost."""
+    prompt_tokens: int
+    completion_tokens: int
+    reasoning_tokens: int
+    cost_usd: Optional[float]
+
+
+def model_usage(records: Sequence[AgentCallRecord]) -> ModelUsage:
+    """以每次嘗試計費，包含重新詢問，排除快取命中。
+    Account for each attempt, including retries and excluding cache hits."""
+    attempts = [record for record in records if not record.cached]
+    costs = [record.cost_usd for record in attempts if record.cost_usd is not None]
+    return ModelUsage(
+        prompt_tokens=sum(record.prompt_tokens or 0 for record in attempts),
+        completion_tokens=sum(record.completion_tokens or 0 for record in attempts),
+        reasoning_tokens=sum(record.reasoning_tokens or 0 for record in attempts),
+        cost_usd=round(sum(costs), 6) if costs else None,
+    )

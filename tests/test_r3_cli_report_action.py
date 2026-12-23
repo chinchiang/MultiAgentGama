@@ -769,3 +769,57 @@ def test_offline_labeled_rule_hits_agree_across_reports_and_baseline(tmp_path, m
         assert len(observed) == len(actual)
         assert not actual & negatives
         assert actual == positives, {"false_positives": actual - positives, "false_negatives": positives - actual}
+
+
+def test_usage_and_provenance_include_retries_but_cache_replay_is_free(tmp_path, monkeypatch, fake_live):
+    """中間嘗試也有用量和費用，邏輯呼叫只算一次，快取重播不再計費。
+    Retries consume tokens and cost money, count once per logical call, and incur no cost on cache replay."""
+    from types import SimpleNamespace
+
+    from clean_live import CLEAN_TARGET, respond
+    from config_files import load_config, write_config
+
+    target = tmp_path / "target"
+    target.mkdir()
+    for name, text in CLEAN_TARGET.items():
+        (target / name).write_text(text, encoding="utf-8")
+    cfg = load_config()
+    cfg["global"].update(mutation_testing=False, retry_invalid_output=1)
+    for model in cfg["models"].values():
+        model.update(price_per_million_input=1, price_per_million_output=2)
+
+    def answer(system, user):
+        if "white-box AI code auditor" in system and "(Claude)" in system and "Your previous answer" not in user:
+            return "not json"
+        return respond(system, user)
+
+    fake = fake_live(answer)
+    complete = fake.completion
+
+    def metered(**kwargs):
+        response = complete(**kwargs)
+        response.usage = SimpleNamespace(prompt_tokens=100, completion_tokens=20,
+                                         completion_tokens_details=SimpleNamespace(reasoning_tokens=5))
+        return response
+
+    monkeypatch.setattr(fake, "completion", metered)
+    report, summary = tmp_path / "report.json", tmp_path / "summary.json"
+    args = ["-m", "live", "-t", str(target), "--config", write_config(tmp_path, cfg), "--cache-dir",
+            str(tmp_path / "cache"), "--summary-json", str(summary), "--format", "json", "-o", str(report)]
+    assert _run_cli(monkeypatch, *args) == 0
+    audit = json.loads(report.read_text(encoding="utf-8"))["summary"]
+    attempts = len(fake.calls)
+    assert sum(c["mode"] == "retried" for c in audit["agent_calls"]) == 1
+    assert len(audit["agent_calls"]) == attempts
+    assert json.loads(summary.read_text(encoding="utf-8"))["model_calls"]["total"] == attempts - 1
+    assert audit["actual_prompt_tokens"] == 100 * attempts
+    assert audit["actual_completion_tokens"] == 20 * attempts
+    assert audit["actual_reasoning_tokens"] == 5 * attempts
+    assert audit["actual_cost_usd"] == pytest.approx(0.00014 * attempts)
+
+    assert _run_cli(monkeypatch, *args, "--cache-only") == 0
+    replay = json.loads(report.read_text(encoding="utf-8"))["summary"]
+    assert len(fake.calls) == attempts
+    assert len(replay["agent_calls"]) == attempts - 1 and all(c["cached"] for c in replay["agent_calls"])
+    assert replay["actual_prompt_tokens"] == replay["actual_completion_tokens"] == replay["actual_reasoning_tokens"] == 0
+    assert replay["actual_cost_usd"] is None
