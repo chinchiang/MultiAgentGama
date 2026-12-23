@@ -12,6 +12,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Check audit reports before comparison so matching blank or malformed reports cannot produce a clean golden diff (#496).
+
 - Separate build, smoke and schema environments. Recheck downloaded files before signing. Release retries upload only missing assets and stop on digest mismatch (#493).
 
 - Check duplicate and malformed image reviews, report new, changed and removed findings and warn within seven and three days of expiry (#492).

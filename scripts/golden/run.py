@@ -3,6 +3,7 @@ The golden diff entry point: runs one set of scenarios on a revision and on the 
 output (#128)."""
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -153,10 +154,10 @@ SCENARIOS = {
 
 def run_scenarios(repo, out, work, names: Optional[list[str]] = None) -> None:
     """在子行程裡以 repo 的 vibeharness 跑各情境，結果寫到 out/<情境>/；work 是兩邊共用的工作目錄。
-    某一步當掉或沒寫出宣告的輸出檔時丟出 ScenarioCrashed（已寫出的輸出留在 out）。
+    某一步當掉或宣告的報告缺漏、無法使用時丟出 ScenarioCrashed（已寫出的輸出留在 out）。
     Runs each scenario with repo's vibeharness in a child process and writes the results to out/<scenario>/; work is
-    the working directory both sides share. Raises ScenarioCrashed when a step crashes or a declared output is not
-    written (the output written so far stays in out)."""
+    the working directory both sides share. Raises ScenarioCrashed when a step crashes or a declared report is
+    missing or unusable (the output written so far stays in out)."""
     repo = os.path.abspath(repo)
     # work 根目錄會成為子行程的 HOME／USERPROFILE 與 git 的 GIT_CEILING_DIRECTORIES，而 git 默默忽略相對路徑的上限：
     # 先轉成絕對路徑
@@ -217,6 +218,12 @@ def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path, home: 
         # same output, which does not mean the behaviour is unchanged
         if _TRACEBACK in proc.stderr:
             raise ScenarioCrashed(f"{name} step {number} crashed; see {out / f'step{number}.stderr'}")
+    _collect_reports(name, scenario, work, out)
+
+
+def _collect_reports(name: str, scenario: Scenario, work: Path, out: Path) -> None:
+    """先保留所有報告的原始內容，再驗證，讓失敗時仍能檢查其他檔案。
+    Preserve all original reports before validation so siblings remain available for diagnosis."""
     missing = []
     for rel in scenario.outputs:
         if (work / rel).is_file():
@@ -225,6 +232,38 @@ def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path, home: 
             missing.append(rel)
     if missing:
         raise ScenarioCrashed(f"{name} wrote no {', '.join(missing)}; see the stepN.stderr files in {out}")
+    for rel in scenario.outputs:
+        path = out / rel
+        try:
+            valid = _usable_report(path)
+        except (ValueError, RecursionError) as exc:
+            raise ScenarioCrashed(f"{name}: 報告解析失敗 ／ Cannot parse report: {path}") from exc
+        if not valid:
+            raise ScenarioCrashed(f"{name}: 報告空白或結構不符 ／ Blank or malformed report: {path}")
+
+
+def _usable_report(path: Path) -> bool:
+    """僅檢查比對所需的基本結構，不匯入任一版本的模型。
+    Check minimum report structure without importing either revision's models."""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix not in (".json", ".sarif"):
+        return bool(text.strip())
+    payload = json.loads(text)
+    if not isinstance(payload, dict):
+        return False
+    if path.suffix == ".sarif":
+        runs = payload.get("runs")
+        return isinstance(runs, list) and bool(runs) and all(
+            isinstance(run, dict) and isinstance(run.get("results"), list) for run in runs
+        )
+    if path.name == "estimate.json":
+        return type(payload.get("files_analyzed")) is int
+    if path.name == "summary.json":
+        verdict = payload.get("verdict")
+    else:
+        summary = payload.get("summary")
+        verdict = summary.get("overall_status") if isinstance(summary, dict) else None
+    return isinstance(verdict, str) and bool(verdict.strip())
 
 
 def _override(path: Path, overrides: dict[str, Any]) -> None:
