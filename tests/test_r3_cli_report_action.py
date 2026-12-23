@@ -823,3 +823,13 @@ def test_usage_and_provenance_include_retries_but_cache_replay_is_free(tmp_path,
     assert len(replay["agent_calls"]) == attempts - 1 and all(c["cached"] for c in replay["agent_calls"])
     assert replay["actual_prompt_tokens"] == replay["actual_completion_tokens"] == replay["actual_reasoning_tokens"] == 0
     assert replay["actual_cost_usd"] is None
+
+
+@pytest.mark.parametrize("policy", action_runner.FAIL_ON_VALUES)
+def test_action_rejects_a_contradictory_verdict_under_every_policy(monkeypatch, tmp_path, policy):
+    """結束碼與摘要判定矛盾時，任何政策都應回報錯誤，不登記報告。
+    A contradiction between exit code and verdict is an error under every policy. Publish no report paths."""
+    code, outputs, step = _run_runner(monkeypatch, tmp_path, 0, {"verdict": "BLOCKED_CRITICAL_RISK"}, policy)
+    assert code == 5
+    assert outputs.splitlines() == ["verdict=ERROR", "exit-code=5", "report=", "sarif="]
+    assert "ERROR (exit 5)" in step

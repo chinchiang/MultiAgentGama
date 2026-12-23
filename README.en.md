@@ -574,7 +574,7 @@ The action's inputs (all optional):
 | `output` | empty | Report path; empty derives `vibeharness-report.md`, or `vibeharness-report.json` with `format: json` |
 | `format` | `md` | `md` or `json` |
 | `sarif` | `vibeharness.sarif` | SARIF path; empty disables it |
-| `fail-on` | `needs-fixes` | Lowest verdict that fails the job: `blocked`, `needs-fixes`, `inconclusive` or `never` |
+| `fail-on` | `needs-fixes` | Lowest verdict that fails the job: `blocked`, `needs-fixes`, `inconclusive` or `never`. The Action returns ERROR (exit 5) if it cannot create its private summary directory under `RUNNER_TEMP` or if the reported verdict contradicts the CLI exit code, even with `fail-on: never`. |
 | `sandbox` | `local_subprocess` | `local_subprocess` keeps the config's `sandbox_provider`; `docker` builds both sandbox images from the action's own `docker/*.Dockerfile` and runs with a copy of the config (the bundled one, or the `--config` in `extra-args`) set to `sandbox_provider: docker` and `sandbox_node_provider: docker` (so JS / TS tests run in containers too), on a runner with Docker such as `ubuntu-latest` |
 | `mutation` | empty | `true` / `false` turn mutation testing on / off for this run; empty follows `global.mutation_testing` |
 | `artifact-name` | `vibeharness-report` | Name of the artifact holding the report, the SARIF and a crash's `.partial.json`; artifact names must be unique within a workflow run, so matrix jobs or repeated uses of the action need distinct names |
