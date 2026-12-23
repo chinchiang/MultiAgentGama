@@ -712,3 +712,60 @@ def test_hybrid_reask_failure_reports_all_final_outputs_as_simulated(fake_live, 
     assert data["all_simulated"] is True
     assert data["model_calls"]["total"] == data["model_calls"]["simulated"] > 0
     assert "SIMULATED RESULTS — ALL agent outputs" in md
+
+
+def test_offline_labeled_rule_hits_agree_across_reports_and_baseline(tmp_path, monkeypatch):
+    """四組正反例按規則及行號核對。基準線只涵蓋第一筆，新增命中仍須阻擋。
+    Score four labeled pairs by rule and line. Only the first hit is known, so new hits must still block."""
+    import re
+
+    pairs = [
+        ("VH-AI-001", "AutoModel.from_pretrained('acme/m', revision='abc', trust_remote_code=True)",
+         "AutoModel.from_pretrained('acme/m', revision='abc', trust_remote_code=False)"),
+        ("VH-AI-002", "torch.load('w.pt')", "torch.load('w.pt', weights_only=True)"),
+        ("VH-AI-003", "np.load('v.npy', allow_pickle=True)", "np.load('v.npy', allow_pickle=False)"),
+        ("VH-AI-004", "AutoModel.from_pretrained('acme/n')", "AutoModel.from_pretrained('./local')"),
+    ]
+    lines = ["import torch", "import numpy as np", "from transformers import AutoModel", "def example():"]
+    positives, negatives = set(), set()
+    for rule, hit, control in pairs:
+        lines.append("    " + hit)
+        positives.add((rule, len(lines)))
+        lines.append("    " + control)
+        negatives.add((rule, len(lines)))
+
+    target = tmp_path / "cases.py"
+    baseline, report, markdown = (tmp_path / name for name in ("base.json", "audit.json", "audit.md"))
+    summary, sarif = tmp_path / "summary.json", tmp_path / "audit.sarif"
+    args = ["-m", "mock", "-t", str(target), "--config", DEFAULT_CONFIG_PATH]
+    target.write_text("\n".join(lines[:6]) + "\n", encoding="utf-8")
+    assert _run_cli(monkeypatch, *args, "--format", "json", "-o", str(baseline)) == 1
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    args.extend(["--baseline", str(baseline)])
+    assert _run_cli(monkeypatch, *args, "--format", "json", "-o", str(report),
+                    "--summary-json", str(summary), "--sarif", str(sarif)) == 1
+    assert _run_cli(monkeypatch, *args, "--format", "md", "-o", str(markdown)) == 1
+
+    audit = json.loads(report.read_text(encoding="utf-8"))["summary"]
+    data = json.loads(summary.read_text(encoding="utf-8"))
+    run = json.loads(sarif.read_text(encoding="utf-8"))["runs"][0]
+    md = markdown.read_text(encoding="utf-8")
+    assert audit["overall_status"] == data["verdict"] == run["properties"]["overall_status"] == "NEEDS_FIXES"
+    assert data["exit_code"] == 1 and data["all_simulated"] and not data["model_calls"]["live"]
+    assert "Overall Status" in md and "`NEEDS_FIXES`" in md
+    assert audit["new_blocking_rule_hits"] == 1
+    assert [(item["kind"], item["id"]) for item in audit["baseline_suppressed"]] == [
+        ("static", "VH-AI-001@cases.py:5")
+    ]
+
+    hits = [(f["rule_id"], f["line_number"]) for f in audit["static_findings"]]
+    locations = [(r["ruleId"].removeprefix("vibeharness/"),
+                  r["locations"][0]["physicalLocation"]["region"]["startLine"]) for r in run["results"]]
+    table = [(rule, int(line)) for rule, line in re.findall(r"^\| `(VH-AI-\d+)` .*?cases\.py:(\d+)", md, re.M)]
+    for channel, observed in (("JSON", hits), ("SARIF", locations), ("Markdown", table)):
+        actual = set(observed)
+        print(channel, "TP", len(actual & positives), "TN", len(negatives - actual),
+              "FP", len(actual - positives), "FN", len(positives - actual))
+        assert len(observed) == len(actual)
+        assert not actual & negatives
+        assert actual == positives, {"false_positives": actual - positives, "false_negatives": positives - actual}
