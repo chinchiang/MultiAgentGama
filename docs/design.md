@@ -967,7 +967,7 @@ DAST／fuzzing、以 hypothesis 為測試策略（Docker 沙盒映像已附 `hyp
 ### 16.4 交付與工程
 
 - （已於 0.3.0 處理）`pypi-publish` 改下載建置 job 的產物（當時名為 `build-and-upload`，0.6.0 起改名為 `build`）；兩個 job 都有 `timeout-minutes`；pre-commit 加了 mypy hook；Dependabot 追蹤 Actions 與鎖定檔。
-- （已處理）README 與 `action.yml` 給目標專案的 SARIF 範例改用 SHA 釘版，現為 `upload-sarif@8195958…` v4.39.6（與本 repo 的 CodeQL workflow 同一個 commit），並列出 job 需要的 `contents: read`／`security-events: write` 權限。
+- （已處理）README 與 `action.yml` 給目標專案的 SARIF 範例改用 SHA 釘版，現為 `upload-sarif@536ab0c…` v4.39.7（與本 repo 的 CodeQL workflow 同一個 commit），並列出 job 需要的 `contents: read`／`security-events: write` 權限。
 - （已於 `[0.6.0]` 處理）釘版的 actions 改為手動升版（取代 Dependabot PR #38），`pypa/gh-action-pypi-publish` 改釘 commit 而不是 annotated tag 物件，`publish.yml` 先跑測試、只有 release job 拿到 `contents: write`，Dependabot 另外追蹤沙盒基底映像（`docker/sandbox-requirements.txt` 則依 `CONTRIBUTING.md` 手動以 `-c requirements.lock` 升版）。
 - v0.1.0 的 CHANGELOG 日期 2026-10-03 正確：tag commit 是 2026-10-02 21:41（UTC−7），換算 UTC 與臺灣時間都是 10-03。
 

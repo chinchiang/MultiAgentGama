@@ -967,7 +967,7 @@ DAST / fuzzing, hypothesis as a test strategy (the Docker sandbox image ships `h
 ### 16.4 Delivery and engineering
 
 - (Addressed in 0.3.0) `pypi-publish` now downloads the build job's artifacts (that job was `build-and-upload` then and is `build` since 0.6.0); both jobs have `timeout-minutes`; pre-commit has a mypy hook; Dependabot tracks the Actions and the lock.
-- (Handled) The SARIF example for target projects in the README and `action.yml` is SHA-pinned, now `upload-sarif@8195958…` v4.39.6 (the same commit as this repo's CodeQL workflow), and lists the `contents: read` / `security-events: write` permissions the job needs.
+- (Handled) The SARIF example for target projects in the README and `action.yml` is SHA-pinned, now `upload-sarif@536ab0c…` v4.39.7 (the same commit as this repo's CodeQL workflow), and lists the `contents: read` / `security-events: write` permissions the job needs.
 - (Handled in `[0.6.0]`) The pinned actions were bumped by hand (superseding Dependabot PR #38), `pypa/gh-action-pypi-publish` is pinned to its commit rather than the annotated tag object, `publish.yml` runs the tests first and grants `contents: write` to the release job only, and Dependabot also tracks the sandbox base images (`docker/sandbox-requirements.txt` is bumped manually with `-c requirements.lock` per `CONTRIBUTING.md`).
 - The CHANGELOG date 2026-10-03 for v0.1.0 is correct: the tag commit is 2026-10-02 21:41 (UTC−7), which is 10-03 in UTC and Taiwan time.
 
