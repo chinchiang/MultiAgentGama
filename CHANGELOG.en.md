@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Correct the Markdown simulation notice when a hybrid re-ask falls back to simulation (#497).
+
 - Reject discovered Docker policies that leave Node on the host. Report sandbox policy and discard test evidence when limits fail, except for address space on macOS. Strict Docker audits disable container networking and check verdicts. Redact recognized credentials before model calls and caching (#476–#481).
 
 ### Engineering

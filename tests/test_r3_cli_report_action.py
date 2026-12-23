@@ -682,3 +682,33 @@ def test_action_output_collision_preserves_existing_summary_before_cleanup(tmp_p
 def test_strict_action_rejects_missing_or_conflicting_verdict(monkeypatch, tmp_path, verdict):
     code, _, _ = _run_runner(monkeypatch, tmp_path, 0, {"verdict": verdict}, "inconclusive")
     assert code == 5
+
+
+def test_hybrid_reask_failure_reports_all_final_outputs_as_simulated(fake_live, monkeypatch, tmp_path):
+    """重新詢問失敗後改用模擬，兩份報告都只以最終輸出判斷模擬範圍。
+    After a failed re-ask falls back to simulation, both reports count only final outputs for simulation scope."""
+    from config_files import load_config, write_config
+
+    failures = []
+
+    def respond(system, user):
+        if "Your previous answer could not be used (" in user:
+            failures.append(True)
+            raise RuntimeError("offline re-ask failed")
+        return "not json"
+
+    fake = fake_live(respond)
+    cfg = load_config()
+    cfg["global"].update(max_retries=0, retry_invalid_output=1, mutation_testing=False)
+    target, report, summary = tmp_path / "app.py", tmp_path / "report.md", tmp_path / "summary.json"
+    target.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    code = _run_cli(monkeypatch, "-m", "hybrid", "-t", str(target), "-o", str(report),
+                    "--config", write_config(tmp_path, cfg), "--summary-json", str(summary))
+    data = json.loads(summary.read_text(encoding="utf-8"))
+    md = report.read_text(encoding="utf-8")
+    assert 0 < len(failures) < len(fake.calls)
+    assert "unusable, re-asked" in md
+    assert data["exit_code"] == code and data["verdict"] == Verdict.from_exit_code(code)
+    assert data["all_simulated"] is True
+    assert data["model_calls"]["total"] == data["model_calls"]["simulated"] > 0
+    assert "SIMULATED RESULTS — ALL agent outputs" in md

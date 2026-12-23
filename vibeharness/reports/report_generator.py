@@ -21,7 +21,7 @@ from vibeharness.core.models import (
     VibeHarnessSummary,
     TestStatus,
     FindingSeverity,
-    StaticFinding, unique_test_ids
+    StaticFinding, count_model_calls, unique_test_ids
 )
 from vibeharness.core.baseline import annotate_report_payload
 from vibeharness.core.identity import (
@@ -263,9 +263,9 @@ class ReportGenerator:
                 md.append(f"**{bi('檔案篩選', 'File selection')}**: {self._code_span('; '.join(run.file_filters))}  ")
         md.append("\n---\n")
 
-        simulated_calls = [c for c in summary.agent_calls if c.mode == "simulated"]
-        if simulated_calls:
-            all_simulated = len(simulated_calls) == len(summary.agent_calls)
+        counts = count_model_calls(summary.agent_calls)
+        if counts.simulated:
+            all_simulated = counts.all_simulated
             scope = "ALL" if all_simulated else "SOME"
             scope_zh = "全部" if all_simulated else "部分"
             md.append(
