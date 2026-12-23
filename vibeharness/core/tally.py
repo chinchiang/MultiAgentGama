@@ -5,7 +5,7 @@ Known problems. The Quality Gate and the summary read the run's full tally; the 
 results available in phases 3 and 5."""
 import os
 from dataclasses import dataclass
-from typing import Callable, Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
+from typing import Callable, Dict, Generic, List, Optional, Sequence, Tuple, TypedDict, TypeVar
 
 from vibeharness.core.baseline import Baseline
 from vibeharness.core.identity import breach_key, static_key, whitebox_failure_key
@@ -29,6 +29,23 @@ class Split(Generic[T]):
     known: Tuple[T, ...]
 
 
+class _SummaryFields(TypedDict):
+    """證據計數在報告摘要中的欄位。 ／ Report summary fields supplied by the Evidence tally."""
+    whitebox_tests_failed: int
+    new_whitebox_tests_failed: int
+    whitebox_tests_not_run: int
+    blackbox_security_breaches: int
+    new_blackbox_security_breaches: int
+    blackbox_hardening_recommendations: int
+    new_blackbox_hardening_recommendations: int
+    blackbox_tests_failed: int
+    blackbox_tests_not_run: int
+    untested_threat_ids: List[str]
+    blocking_rule_hits: int
+    new_blocking_rule_hits: int
+    baseline_suppressed: List[BaselineSuppressedItem]
+
+
 @dataclass(frozen=True)
 class EvidenceTally:
     """一次執行的證據計數。
@@ -44,6 +61,25 @@ class EvidenceTally:
     # 報告列出的已知問題（規則命中、白箱失敗、資安突破、強化建議）
     # The Known problems as the reports list them (rule hits, white-box failures, Breaches, Hardening recommendations)
     known_problems: Tuple[BaselineSuppressedItem, ...] = ()
+
+    def summary_fields(self) -> _SummaryFields:
+        """報告保留全部項目，只有 new_ 欄位排除基準中已有的問題。
+        Keep totals intact and exclude known problems only from new_ counts."""
+        return _SummaryFields(
+            whitebox_tests_failed=len(self.whitebox_failures.all),
+            new_whitebox_tests_failed=len(self.whitebox_failures.new),
+            whitebox_tests_not_run=len(self.whitebox_not_run.all),
+            blackbox_security_breaches=len(self.breaches.all),
+            new_blackbox_security_breaches=len(self.breaches.new),
+            blackbox_hardening_recommendations=len(self.hardening_recommendations.all),
+            new_blackbox_hardening_recommendations=len(self.hardening_recommendations.new),
+            blackbox_tests_failed=len(self.unclassified_failures.all),
+            blackbox_tests_not_run=len(self.blackbox_not_run.all),
+            untested_threat_ids=list(self.untested_threats.all),
+            blocking_rule_hits=len(self.blocking_rule_hits.all),
+            new_blocking_rule_hits=len(self.blocking_rule_hits.new),
+            baseline_suppressed=list(self.known_problems),
+        )
 
 
 @dataclass(frozen=True)

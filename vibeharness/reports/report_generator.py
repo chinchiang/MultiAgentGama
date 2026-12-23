@@ -147,16 +147,13 @@ def _threats_by_id(threat_model: ThreatModelReport) -> Dict[str, ThreatItem]:
     return {t.threat_id: t for t in threat_model.threats}
 
 
-def _new_and_known(summary: VibeHarnessSummary, new: Optional[int], kind: KnownProblemKind, zh_new: str,
+def _new_and_known(summary: VibeHarnessSummary, kind: KnownProblemKind, zh_new: str,
                    en_new: str) -> Optional[str]:
-    """--baseline 時摘要表一列的「N 個新的，M 個基準中已知」：新的計入判定，已知的依 kind 數已知問題清單，不用減法算；
-    沒有 --baseline 或不是品質閘門產生的摘要時為 None。
-    A summary-table row's "N new, M known from baseline" under --baseline: the new ones count toward the verdict, the
-    known ones are counted by kind in the Known problems list, not by subtraction; None without --baseline or for a
-    summary the Quality Gate did not produce."""
-    if not summary.baseline_path or new is None:
+    """顯示摘要提供的新舊計數。 ／ Render the summary's new and known counts."""
+    counts = summary.baseline_counts(kind)
+    if counts is None:
         return None
-    known = sum(1 for item in summary.baseline_suppressed if item.kind == kind)
+    new, known = counts
     return bi(f"{new} {zh_new}，{known} 個基準中已知", f"{new} {en_new}, {known} known from baseline")
 
 
@@ -338,7 +335,7 @@ class ReportGenerator:
                   f"({bi(f'{n_not_run} 個未執行', f'{n_not_run} not run')}) | {bi('通過率 100%', '100% Pass Rate')} |")
         md.append(f"| **{bi('已建模的 STRIDE 威脅情境', 'STRIDE Threat Scenarios Modeled')}** | `{summary.total_threats_modeled}` | {bi('完整資產涵蓋', 'Full Asset Coverage')} |")
         md.append(f"| **{bi('沒有可執行測試的威脅', 'Threats Without Executable Test')}** | `{len(summary.untested_threat_ids)}` | {bi('0 個未測試', '0 Untested')} |")
-        breach_split = _new_and_known(summary, summary.new_blackbox_security_breaches, KnownProblemKind.BREACH, "個新的", "new")
+        breach_split = _new_and_known(summary, KnownProblemKind.BREACH, "個新的", "new")
         if breach_split:
             breaches, breach_target = f"`{summary.blackbox_security_breaches}` ({breach_split})", bi("0 個新的突破", "0 new breaches")
         else:
@@ -347,8 +344,7 @@ class ReportGenerator:
         # 強化建議（#233）：不是資安突破，但讓判定至少是 NEEDS_FIXES；--baseline 時比照突破列，分出新的與已知的
         # Hardening recommendations (#233): not Breaches, but they keep the Verdict at NEEDS_FIXES or worse; under
         # --baseline, like the Breach row, the new and the known ones are shown apart
-        hardening_split = _new_and_known(summary, summary.new_blackbox_hardening_recommendations,
-                                         KnownProblemKind.HARDENING_RECOMMENDATION, "個新的", "new")
+        hardening_split = _new_and_known(summary, KnownProblemKind.HARDENING_RECOMMENDATION, "個新的", "new")
         hardening = f"`{summary.blackbox_hardening_recommendations}`" + (f" ({hardening_split})" if hardening_split else "")
         hardening_target = bi("0 個新的強化建議", "0 new hardening recommendations") if hardening_split \
             else bi("0 — 不是資安突破，但判定至少是 NEEDS_FIXES", "0 — not Breaches, but the Verdict is NEEDS_FIXES or worse")
@@ -356,7 +352,7 @@ class ReportGenerator:
                   f"{hardening} | {hardening_target} |")
         md.append(f"| **{bi('黑箱測試失敗（未分類）', 'Black-Box Tests Failed (unclassified)')}** | `{summary.blackbox_tests_failed}` | "
                   f"{bi('0 — 失敗的攻擊腳本需人工審查', '0 — failing attack scripts need manual review')} |")
-        hits = _new_and_known(summary, summary.new_blocking_rule_hits, KnownProblemKind.STATIC, "個新的 HIGH+", "HIGH+ new")
+        hits = _new_and_known(summary, KnownProblemKind.STATIC, "個新的 HIGH+", "HIGH+ new")
         target = bi("0 個新的 HIGH+", "0 new HIGH+") if hits else "0 HIGH+"
         if not hits and summary.blocking_rule_hits is not None:
             hits = f"{summary.blocking_rule_hits} HIGH+"

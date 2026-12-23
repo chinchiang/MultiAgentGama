@@ -783,7 +783,7 @@ class VibeHarnessCommander:
             ),
         ))
         overall_status, inconclusive_reasons, recommendations = gate.verdict, gate.reasons, gate.recommendations
-        known_problems = list(tally.known_problems)
+        known_problems = tally.known_problems
         if known_problems and self.baseline is not None:
             self.console.print(
                 f"[yellow][!] {bi('基準', 'Baseline')}: "
@@ -820,19 +820,9 @@ class VibeHarnessCommander:
             distinct_whitebox_findings=len(findings),
             confirmed_whitebox_bugs=confirmed_majority,
             whitebox_tests_passed=wb_passed,
-            whitebox_tests_failed=len(tally.whitebox_failures.all),
-            new_whitebox_tests_failed=len(tally.whitebox_failures.new),
-            whitebox_tests_not_run=len(tally.whitebox_not_run.all),
             total_threats_modeled=len(threat_report.threats),
             critical_threats_count=critical_threats,
             blackbox_tests_passed=bb_passed,
-            blackbox_security_breaches=len(tally.breaches.all),
-            new_blackbox_security_breaches=len(tally.breaches.new),
-            blackbox_hardening_recommendations=len(tally.hardening_recommendations.all),
-            new_blackbox_hardening_recommendations=len(tally.hardening_recommendations.new),
-            blackbox_tests_failed=len(tally.unclassified_failures.all),
-            blackbox_tests_not_run=len(tally.blackbox_not_run.all),
-            untested_threat_ids=list(tally.untested_threats.all),
             missing_target_packages=gate.missing_target_packages,
             agent_calls=sorted_call_log(calls),
             inconclusive_reasons=inconclusive_reasons,
@@ -844,10 +834,8 @@ class VibeHarnessCommander:
             static_findings=static_findings,
             ai_components=ai_components,
             reviewer_models=reviewer_models,
-            blocking_rule_hits=len(tally.blocking_rule_hits.all),
-            new_blocking_rule_hits=len(tally.blocking_rule_hits.new),
             baseline_path=self.baseline.path if self.baseline else None,
-            baseline_suppressed=known_problems,
+            **tally.summary_fields(),
             actual_prompt_tokens=usage.prompt_tokens,
             actual_completion_tokens=usage.completion_tokens,
             actual_reasoning_tokens=usage.reasoning_tokens,
