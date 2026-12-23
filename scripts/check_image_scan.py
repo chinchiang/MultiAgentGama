@@ -1,6 +1,7 @@
 """比對 Trivy 報告與有期限的審查紀錄。 ／ Gate Trivy results on time-limited review records."""
 import csv
 import json
+import os
 import re
 import sys
 from collections import Counter
@@ -43,6 +44,10 @@ def check(image: str, report: Path, register: Path) -> int:
     scan = json.loads(report.read_text(encoding="utf-8"))
     if scan["SchemaVersion"] != 2 or scan["ArtifactName"] != f"local/{image}:scan":
         raise ValueError("掃描來源不符 ／ Unexpected scan source")
+    expected = os.environ.get("VH_EXPECTED_IMAGE_ID")
+    if expected is not None and (not re.fullmatch(r"sha256:[0-9a-f]{64}", expected)
+                                 or scan.get("Metadata", {}).get("ImageID") != expected):
+        raise ValueError("映像識別碼不符 ／ Image ID mismatch")
     results = scan["Results"]
     classes = {(r["Class"], r["Type"]) for r in results}
     if ("os-pkgs", "debian") not in classes or (image == "sandbox" and ("lang-pkgs", "python-pkg") not in classes):
@@ -50,10 +55,15 @@ def check(image: str, report: Path, register: Path) -> int:
     counts: Counter[str] = Counter()
     remaining = set(records)
     for result in results:
+        debian = (result["Class"], result["Type"]) == ("os-pkgs", "debian")
+        inventory = {(pkg["ID"], pkg["Name"], pkg["Identifier"]["PURL"])
+                     for pkg in result["Packages"] if pkg["Identifier"]["PURL"].startswith("pkg:deb/debian/")} if debian else set()
+        if debian and not inventory:
+            raise ValueError("缺少 Debian 套件清單 ／ Missing Debian inventory")
         for v in result.get("Vulnerabilities", []):
             key = v["VulnerabilityID"], v["PkgName"]
             current = v["InstalledVersion"], v["Severity"], v["Status"]
-            record = records.get(key) if (result["Class"], result["Type"]) == ("os-pkgs", "debian") else None
+            record = records.get(key) if debian else None
             if record:
                 remaining.discard(key)
             if v.get("FixedVersion") or v["Status"] == "fixed":
@@ -61,6 +71,9 @@ def check(image: str, report: Path, register: Path) -> int:
             elif not record:
                 state = "new"
             elif record[0] != current:
+                state = "changed"
+            elif (v.get("PkgID") != f"{key[1]}@{current[0]}"
+                  or (v["PkgID"], key[1], v.get("PkgIdentifier", {}).get("PURL")) not in inventory):
                 state = "changed"
             else:
                 days = (record[1] - today).days
