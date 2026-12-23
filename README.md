@@ -555,7 +555,7 @@ steps:
     ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
     DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
     GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-- uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6   # 與本 repo 的 CodeQL workflow 同一個 commit
+- uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7   # 與本 repo 的 CodeQL workflow 同一個 commit
   if: always() && steps.audit.outputs.sarif != ''
   with:
     sarif_file: ${{ steps.audit.outputs.sarif }}
