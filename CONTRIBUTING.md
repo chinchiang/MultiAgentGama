@@ -175,6 +175,10 @@ python scripts/update_dependencies.py --check
 
 #### 映像例外審查 ／ Image review decisions
 
+2026-12-24 依[掃描清單](https://github.com/chinchiang/MultiAgentGama/actions/runs/51435931413)與 [Debian 公告](https://security-tracker.debian.org/tracker/)逐筆核對來源套件、發行版與安裝版本。Trixie 53 筆、Bookworm 12 筆均仍在清單內，未發現適用修補。限受限離線沙盒續審至 12/31 UTC 零時。Bookworm 的 zlib 未建置受影響的 MiniZip，仍保留掃描紀錄。SQLite 的實際使用依受測程式而異。Python 新索引 `df5f432edede` 的八個 Linux 平台僅 riscv64 變動，保留現有釘選。若部署 riscv64，先另行建置與掃描。
+
+On 2026-12-24 we matched each [scan finding](https://github.com/chinchiang/MultiAgentGama/actions/runs/51435931413) to its source package, suite and installed version against the [Debian tracker](https://security-tracker.debian.org/tracker/). All 53 Trixie and 12 Bookworm findings remain with no applicable fix reported. Reviews cover restricted offline sandboxes only and expire at 00:00 UTC on December 31. Keep the Bookworm zlib finding visible because the scanner still reports it even though Debian omits the affected MiniZip component. SQLite use depends on the target. Only riscv64 changed across the eight Linux platforms in Python index `df5f432edede`. Keep the current pin and build and scan riscv64 separately before deploying there.
+
 每日、PR 與發布掃描會在工作摘要顯示數量，完整差異在工作紀錄。剩 4–7 天標記 due-7d，剩 1–3 天標記 due-3d，UTC 到期日當天阻擋。new、changed、fixable、expired 都會阻擋，即使舊紀錄仍有效。removed 表示這次 HIGH／CRITICAL 掃描沒有該項，需核對後移除紀錄，不代表上游一定已修補。維護者應逐筆查核 Debian 與實際映像，不得整批延長期限。兩個映像、版本或狀態不符時不共用審查結論。
 
 Daily, PR and release scans summarize counts per job and list details in the log. Warnings distinguish 4–7 days (due-7d) and 1–3 days (due-3d). A new, changed, fixable or expired finding blocks the check. Removed means absent from the current HIGH/CRITICAL scan. Check why before deleting the record. Keep each review tied to its image, package version and status. Renew individually only after a new assessment.
