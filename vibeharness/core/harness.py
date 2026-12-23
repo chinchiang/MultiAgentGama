@@ -20,7 +20,7 @@ from vibeharness.core.models import (
     TestStatus,
     MultiModelDebateResult,
     ThreatModelReport,
-    AgentCallRecord,
+    AgentCallRecord, model_usage,
 )
 from vibeharness.core.llm_gateway import LLMGateway, DEFAULT_CONFIG_PATH
 from vibeharness.core.sandbox import (
@@ -712,6 +712,7 @@ class VibeHarnessCommander:
             threats=threat_report.threats, confirmed_findings=debate_result.confirmed_findings,
             target_dir=target_dir, baseline=self.baseline,
         )
+        # 閘門、用量和報告共用同一份最終紀錄。 ／ Gate, usage and report share the final call snapshot.
         calls = self.gateway.snapshot_call_log()
 
         def routed_models(aliases: List[str], kind: str) -> Dict[str, set[str]]:
@@ -811,13 +812,7 @@ class VibeHarnessCommander:
             mutation_source=self.mutation_source,
             declarations=declarations.report(),
         )
-        calls_snapshot = self.gateway.snapshot_call_log()
-        live_usage_calls = [c for c in calls_snapshot if not c.cached]
-        actual_prompt_tokens = sum(c.prompt_tokens or 0 for c in live_usage_calls)
-        actual_completion_tokens = sum(c.completion_tokens or 0 for c in live_usage_calls)
-        actual_reasoning_tokens = sum(c.reasoning_tokens or 0 for c in live_usage_calls)
-        priced_costs = [c.cost_usd for c in live_usage_calls if c.cost_usd is not None]
-        actual_cost_usd = round(sum(priced_costs), 6) if priced_costs else None
+        usage = model_usage(calls)
         summary = VibeHarnessSummary(
             overall_status=overall_status,
             run=run_meta,
@@ -839,7 +834,7 @@ class VibeHarnessCommander:
             blackbox_tests_not_run=len(tally.blackbox_not_run.all),
             untested_threat_ids=list(tally.untested_threats.all),
             missing_target_packages=gate.missing_target_packages,
-            agent_calls=sorted_call_log(self.gateway.snapshot_call_log()),
+            agent_calls=sorted_call_log(calls),
             inconclusive_reasons=inconclusive_reasons,
             line_coverage_pct=cov_pct,
             js_line_coverage_pct=js_cov_pct,
@@ -853,10 +848,10 @@ class VibeHarnessCommander:
             new_blocking_rule_hits=len(tally.blocking_rule_hits.new),
             baseline_path=self.baseline.path if self.baseline else None,
             baseline_suppressed=known_problems,
-            actual_prompt_tokens=actual_prompt_tokens,
-            actual_completion_tokens=actual_completion_tokens,
-            actual_reasoning_tokens=actual_reasoning_tokens,
-            actual_cost_usd=actual_cost_usd,
+            actual_prompt_tokens=usage.prompt_tokens,
+            actual_completion_tokens=usage.completion_tokens,
+            actual_reasoning_tokens=usage.reasoning_tokens,
+            actual_cost_usd=usage.cost_usd,
         )
 
         # 輸出報告
