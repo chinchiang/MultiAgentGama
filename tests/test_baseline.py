@@ -404,3 +404,21 @@ def test_under_a_baseline_the_console_counts_agree_with_the_summary(tmp_path, mo
     assert printed("Threats Not Tested") == len(summary.untested_threat_ids)
     # 最後的結果方框也一樣 ／ So does the closing panel
     assert int(re.search(r"Black-Box Breaches: (\d+)", console).group(1)) == summary.blackbox_security_breaches == 2
+
+
+def test_report_separates_mixed_known_problems_from_new_hardening_counts():
+    """混合基準資料中，只加總同類已知問題，零個新增項目也應顯示。
+    Count only matching known problems in a mixed baseline and display a zero new count."""
+    from vibeharness.core.models import BaselineSuppressedItem
+
+    kinds = ["breach", "hardening_recommendation", "static", "hardening_recommendation", "whitebox_failure"]
+    known = [BaselineSuppressedItem(kind=kind, id=str(i), title=kind, fingerprint=str(i))
+             for i, kind in enumerate(kinds)]
+    fields = dict(baseline_path="base.json", baseline_suppressed=known,
+                  blackbox_hardening_recommendations=2, new_blackbox_hardening_recommendations=0,
+                  blackbox_security_breaches=4, new_blackbox_security_breaches=3, new_blocking_rule_hits=2)
+    assert "0 new, 2 known from baseline" in _summary_row("Black-Box Hardening Recommendations", **fields)
+    assert "3 new, 1 known from baseline" in _summary_row("Confirmed Black-Box Security Breaches", **fields)
+    assert "2 HIGH+ new, 1 known from baseline" in _rule_row(**fields)
+    fields["new_blackbox_hardening_recommendations"] = None
+    assert "known from baseline" not in _summary_row("Black-Box Hardening Recommendations", **fields)

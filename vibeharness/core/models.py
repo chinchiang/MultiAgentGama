@@ -526,6 +526,21 @@ class VibeHarnessSummary(BaseModel):
     actual_reasoning_tokens: int = 0
     actual_cost_usd: Optional[float] = None
 
+    def baseline_counts(self, kind: KnownProblemKind) -> Optional[tuple[int, int]]:
+        """依種類取得新增與已知數量。沒有基準或舊摘要缺少新增數量時不提供拆分。
+        Return new and known counts by kind. Omit the split without a baseline or a recorded new count."""
+        if not self.baseline_path:
+            return None
+        new = {
+            KnownProblemKind.BREACH: self.new_blackbox_security_breaches,
+            KnownProblemKind.HARDENING_RECOMMENDATION: self.new_blackbox_hardening_recommendations,
+            KnownProblemKind.STATIC: self.new_blocking_rule_hits,
+            KnownProblemKind.WHITEBOX_FAILURE: self.new_whitebox_tests_failed,
+        }[kind]
+        if new is None:
+            return None
+        return new, sum(item.kind == kind for item in self.baseline_suppressed)
+
 
 class KnownProblemKind(str, Enum):
     """已知問題（GLOSSARY：Known problem）的種類：證據計數拆分、`baseline_suppressed` 與報告的新舊數量都用它（#244）。
