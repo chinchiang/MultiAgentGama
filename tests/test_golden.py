@@ -633,3 +633,63 @@ def test_every_injecting_profile_names_an_event_its_injection_must_trigger():
     compare without its injection; this test names such profiles."""
     unchecked = [profile for profile in fake_llm.PROFILES if profile != "standard" and not fake_llm._REQUIRED[profile]]
     assert unchecked == []
+
+
+def _report_repo(root, outputs):
+    """讓子行程從測試版本庫寫出指定的報告位元組。
+    Let the child process emit the specified report bytes from a fixture repository."""
+    _write(root, {
+        "vibeharness/__init__.py": "",
+        "vibeharness/config/agents_config.yaml": "{}",
+        "vibeharness/cli.py": (
+            "from pathlib import Path\n"
+            "def main():\n"
+            f"    for name, data in {outputs!r}.items():\n"
+            "        Path(name).write_bytes(data)\n"
+        ),
+    })
+
+
+def test_identical_blank_reports_cannot_pass_a_comparison(tmp_path, git_repo, capsys):
+    """兩邊都是空白報告時無法比對，保留原檔。
+    Identical blank reports prevent comparison and the original file is retained."""
+    repo, out = tmp_path / "repo", tmp_path / "kept"
+    _report_repo(repo, {"report.md": b" \t\n"})
+    git = git_repo(repo)
+    rc = main(["--against", "HEAD", "--keep", str(out), "mock_md"], repo=str(repo))
+    captured = capsys.readouterr()
+    assert (out / "base/mock_md/report.md").read_bytes() == b" \t\n"
+    assert rc == 2
+    assert "mock_md" in captured.err and "report.md" in captured.err
+    assert "differing line" not in captured.out
+    assert _worktrees(git) == 1
+
+
+@pytest.mark.parametrize("filename,data", [
+    ("report.json", b'{"summary":'),
+    ("report.json", b'{"summary": {}}'),
+    ("summary.json", b'[]'),
+    ("summary.json", b'{"verdict": null}'),
+    ("report.sarif", b'{"runs": []}'),
+    ("report.sarif", b'{"runs": [{"results": null}]}'),
+    ("report.sarif", b'\xff'),
+], ids=["truncated", "no-status", "array", "null-verdict", "no-runs", "null-results", "encoding"])
+def test_unusable_report_stops_the_scenario_and_preserves_all_files(tmp_path, filename, data):
+    """格式損壞時指出情境和檔案，其他報告也都保留。
+    An invalid report identifies the scenario and file without losing the other reports."""
+    outputs = {
+        "report.json": b'{"summary":{"overall_status":"READY_TO_SHIP"}}',
+        "summary.json": b'{"verdict":"READY_TO_SHIP"}',
+        "report.sarif": b'{"runs":[{"results":[]}]}',
+    }
+    repo, out = tmp_path / "repo", tmp_path / "out"
+    _report_repo(repo, outputs)
+    run_scenarios(repo, out, tmp_path / "work", names=["mock_json"])
+    outputs[filename] = data
+    broken = tmp_path / "broken"
+    _report_repo(broken, outputs)
+    with pytest.raises(ScenarioCrashed) as error:
+        run_scenarios(broken, tmp_path / "bad", tmp_path / "work", names=["mock_json"])
+    assert "mock_json" in str(error.value) and filename in str(error.value)
+    for name, expected in outputs.items():
+        assert (tmp_path / "bad/mock_json" / name).read_bytes() == expected
