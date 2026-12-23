@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- The Action returns ERROR (exit 5) if it cannot create its private summary directory under `RUNNER_TEMP` or if the reported verdict contradicts the CLI exit code, even with `fail-on: never`. (#509)
+
 - Correct the Markdown simulation notice when a hybrid re-ask falls back to simulation (#497).
 
 - Reject discovered Docker policies that leave Node on the host. Report sandbox policy and discard test evidence when limits fail, except for address space on macOS. Strict Docker audits disable container networking and check verdicts. Redact recognized credentials before model calls and caching (#476–#481).

@@ -629,3 +629,18 @@ def test_strict_job_requires_ready_evidence(tmp_path, monkeypatch, code):
     monkeypatch.setenv("VH_FAIL_ON", "inconclusive")
     monkeypatch.setattr(action_runner, "run_cli", run)
     assert (action_runner.main(["--target", "."]) == 0) == (code == 0)
+
+
+def test_runner_temp_failure_is_a_usage_error_before_the_audit(tmp_path, monkeypatch, capsys):
+    """暫存目錄不可用時，回報設定錯誤，避免把路徑帶進註解。
+    An unusable temporary directory is a setup error. Keep the path out of annotations."""
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "private-missing-root"))
+    monkeypatch.setenv("VH_FAIL_ON", "never")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "step.md"))
+    monkeypatch.setattr(action_runner, "run_cli", lambda argv: pytest.fail("the CLI must not run"))
+    assert action_runner.main(["--target", "."]) == 5
+    assert _outputs(tmp_path) == {"verdict": "ERROR", "exit-code": "5", "report": "", "sarif": ""}
+    assert "ERROR (exit 5)" in (tmp_path / "step.md").read_text(encoding="utf-8")
+    text = capsys.readouterr().out
+    assert "::error::" in text and "RUNNER_TEMP" in text and "private-missing-root" not in text

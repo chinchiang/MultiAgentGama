@@ -10,6 +10,8 @@ Which config file is used, in order of precedence: `--config <path>` > `./vibeha
 
 From the CLI, use `--config <path>` to point at a different file and `--mode` to override `execution_mode` (precedence: CLI `--mode` > `global.execution_mode` > default `hybrid`); `--max-files` and `--max-model-calls` override their `global` fields the same way.
 
+The Action returns ERROR (exit 5) if it cannot create its private summary directory under `RUNNER_TEMP` or if the reported verdict contradicts the CLI exit code, even with `fail-on: never`.
+
 ---
 
 ## The `global` section

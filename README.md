@@ -574,7 +574,7 @@ Action 的 inputs（都可省略）：
 | `output` | 空 | 報告路徑；留空時取 `vibeharness-report.md`，`format: json` 時取 `vibeharness-report.json` |
 | `format` | `md` | `md` 或 `json` |
 | `sarif` | `vibeharness.sarif` | SARIF 路徑；留空則不產生 |
-| `fail-on` | `needs-fixes` | 讓 job 失敗的最低判定：`blocked`、`needs-fixes`、`inconclusive` 或 `never` |
+| `fail-on` | `needs-fixes` | 讓 job 失敗的最低判定：`blocked`、`needs-fixes`、`inconclusive` 或 `never`。若無法在 `RUNNER_TEMP` 建立私有摘要目錄，或摘要判定與 CLI 結束碼矛盾，即使設定 `fail-on: never`，Action 仍回報 ERROR（結束碼 5）。 |
 | `sandbox` | `local_subprocess` | `local_subprocess` 沿用設定檔的 `sandbox_provider`；`docker` 從 action 自帶的 `docker/*.Dockerfile` 建置兩個沙盒映像，並以設成 `sandbox_provider: docker` 與 `sandbox_node_provider: docker` 的設定檔覆本執行（底稿為內建設定檔，或 `extra-args` 裡 `--config` 指定的檔案；JS／TS 測試也在容器內執行），需要有 Docker 的 runner，例如 `ubuntu-latest` |
 | `mutation` | 空 | `true`／`false` 單次開關突變測試；留空沿用 `global.mutation_testing` |
 | `artifact-name` | `vibeharness-report` | 存放報告、SARIF 與崩潰時 `.partial.json` 的 artifact 名稱；同一次 workflow 執行內 artifact 名稱不可重複，矩陣或多次使用本 action 時要各自命名 |

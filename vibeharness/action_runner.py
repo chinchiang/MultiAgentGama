@@ -258,7 +258,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     # 使用專屬 0700 暫存目錄存放 summary JSON，避免固定檔名碰撞與同機程序預測路徑（GHSA-xchq-65p5-52fc）
     # Place the summary JSON in a private 0700 mkdtemp directory to avoid fixed-filename collisions and path prediction (GHSA-xchq-65p5-52fc)
     temp_root = os.environ.get("RUNNER_TEMP") or None
-    summary_dir = tempfile.mkdtemp(prefix="vibeharness-summary-", dir=temp_root)
+    try:
+        summary_dir = tempfile.mkdtemp(prefix="vibeharness-summary-", dir=temp_root)
+    except OSError:
+        print("::error::" + bi("無法建立摘要暫存目錄，請檢查 RUNNER_TEMP 與寫入權限。",
+                               "Cannot create a summary directory. Check RUNNER_TEMP and write permissions."), flush=True)
+        _record_outcome("ERROR", USAGE_ERROR_EXIT_CODE)
+        return USAGE_ERROR_EXIT_CODE
     summary_path = os.path.join(summary_dir, "summary.json")
     output, sarif = os.environ.get("VH_OUTPUT", ""), os.environ.get("VH_SARIF", "")
     remove_summary_file = False
@@ -305,7 +311,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if expected is not None and not (
         summary and summary.get("tool") == "vibeharness" and type(summary.get("exit_code")) is int
         and summary["exit_code"] == rc
-        and (fail_on != "inconclusive" or summary.get("verdict") == expected)
+        # 舊摘要可省略判定（嚴格政策除外），但明列的判定必須相符。
+        # Legacy summaries may omit the verdict outside strict mode. An explicit verdict must always agree.
+        and (summary["verdict"] == expected if "verdict" in summary else fail_on != "inconclusive")
     ):
         # 判定碼卻沒有對應的稽核摘要：CLI 沒有執行稽核（例如漏網的非稽核旗標），絕不能讀成判定
         # A verdict code without a matching audit summary: the CLI did not run an audit (e.g. a non-audit flag that

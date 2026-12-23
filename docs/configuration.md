@@ -10,6 +10,8 @@
 
 CLI 啟動時可用 `--config <路徑>` 改用其他設定檔、`--mode` 覆蓋 `execution_mode`（優先序：CLI `--mode` ＞ `global.execution_mode` ＞ 預設 `hybrid`）；`--max-files`、`--max-model-calls` 同樣覆蓋對應的 `global` 欄位。
 
+若無法在 `RUNNER_TEMP` 建立私有摘要目錄，或摘要判定與 CLI 結束碼矛盾，即使設定 `fail-on: never`，Action 仍回報 ERROR（結束碼 5）。
+
 ---
 
 ## `global` 區段

@@ -823,3 +823,18 @@ def test_usage_and_provenance_include_retries_but_cache_replay_is_free(tmp_path,
     assert len(replay["agent_calls"]) == attempts - 1 and all(c["cached"] for c in replay["agent_calls"])
     assert replay["actual_prompt_tokens"] == replay["actual_completion_tokens"] == replay["actual_reasoning_tokens"] == 0
     assert replay["actual_cost_usd"] is None
+
+
+@pytest.mark.parametrize("policy", [p for p in action_runner.FAIL_ON_VALUES if p != "inconclusive"])
+def test_action_rejects_contradictory_verdict_like_strict_policy(monkeypatch, tmp_path, policy):
+    """摘要與結束碼矛盾時，各政策須與嚴格政策回報相同錯誤，且不登記報告。
+    Contradictory verdicts must produce the same error and empty report paths as the strict policy."""
+    summary = {"verdict": "BLOCKED_CRITICAL_RISK"}
+    strict, other = tmp_path / "strict", tmp_path / policy
+    strict.mkdir()
+    other.mkdir()
+    code, outputs, step = _run_runner(monkeypatch, strict, 0, summary, "inconclusive")
+    assert code == 5
+    assert outputs.splitlines() == ["verdict=ERROR", "exit-code=5", "report=", "sarif="]
+    assert "ERROR (exit 5)" in step
+    assert _run_runner(monkeypatch, other, 0, summary, policy) == (code, outputs, step)
