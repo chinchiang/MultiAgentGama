@@ -578,8 +578,8 @@ def _summary_json(
     sandbox_node_provider are the Python / Node sandboxes the tests ran in (`local_subprocess` is not an isolation
     boundary; the Action warns about it)."""
     import json
-    calls = [c for c in summary.agent_calls if c.mode != "retried"]
-    counts = {mode: sum(1 for c in calls if c.mode == mode) for mode in ("live", "simulated", "invalid")}
+    from vibeharness.core.models import count_model_calls
+    counts = count_model_calls(summary.agent_calls)
     payload = {
         "tool": "vibeharness",
         "version": __version__,
@@ -589,8 +589,8 @@ def _summary_json(
         "sandbox_provider": sandbox_provider,
         "sandbox_node_provider": sandbox_node_provider,
         "sandbox_policy": sandbox_policy,
-        "model_calls": {"total": len(calls), **counts, "cached": sum(1 for c in calls if c.cached)},
-        "all_simulated": bool(calls) and counts["simulated"] == len(calls),
+        "model_calls": counts._asdict(),
+        "all_simulated": counts.all_simulated,
         "inconclusive_reasons": list(summary.inconclusive_reasons),
         # 沒有前綴的算全部，new_ 只算決定判定的新項目（#233） ／ Unprefixed is all, new_ only the new ones that decide
         # the Verdict (#233)

@@ -559,3 +559,30 @@ def unique_test_ids(tests: Sequence[GeneratedTest]) -> List[str]:
         unique.append(t.test_id if count == 1 else f"{t.test_id}-{count}")
     return unique
 
+
+
+class ModelCallCounts(NamedTuple):
+    """每次邏輯呼叫只計最終結果，快取命中另計。
+    Count each logical call by its final outcome, tracking cache hits separately."""
+    total: int
+    live: int
+    simulated: int
+    invalid: int
+    cached: int
+
+    @property
+    def all_simulated(self) -> bool:
+        return self.total > 0 and self.simulated == self.total
+
+
+def count_model_calls(records: Sequence[AgentCallRecord]) -> ModelCallCounts:
+    """重新詢問的中間紀錄只供追溯與計費。
+    Intermediate retry records remain available for provenance and billing."""
+    calls = [record for record in records if record.mode != "retried"]
+    return ModelCallCounts(
+        total=len(calls),
+        live=sum(c.mode == "live" for c in calls),
+        simulated=sum(c.mode == "simulated" for c in calls),
+        invalid=sum(c.mode == "invalid" for c in calls),
+        cached=sum(c.cached for c in calls),
+    )
