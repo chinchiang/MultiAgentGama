@@ -104,7 +104,8 @@ def test_the_json_and_partial_reports_show_each_calls_kind(tmp_path, monkeypatch
     commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
     commander.run_full_pipeline(target_dir=str(target), output_report_path=str(tmp_path / "r.json"),
                                 output_format="json")
-    calls = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["summary"]["agent_calls"]
+    complete = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    calls = complete["summary"]["agent_calls"]
     assert {(c["agent_id"], c["kind"]) for c in calls} >= {
         ("whitebox_reviewer_claude", "reviewer"), ("blackbox_threat_modeler", "threat_modeler"),
         ("blackbox_test_synthesizer", "synthesizer"),
@@ -112,11 +113,31 @@ def test_the_json_and_partial_reports_show_each_calls_kind(tmp_path, monkeypatch
     assert all(c["kind"] for c in calls)
 
     crashing = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
-    monkeypatch.setattr(crashing.threat_modeler, "model_system",
-                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("provider melted")))
-    with pytest.raises(RuntimeError):
+    secret = "sk-proj-" + "1234567890abcdef" * 2
+    failure = RuntimeError(f"provider melted OPENAI_API_KEY={secret}")
+
+    def stop_before_threat_model(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(crashing.threat_modeler, "model_system", stop_before_threat_model)
+    with pytest.raises(RuntimeError) as caught:
         crashing.run_full_pipeline(target_dir=str(target), output_report_path=str(tmp_path / "p.md"))
-    partial = json.loads((tmp_path / "p.md.partial.json").read_text(encoding="utf-8"))
+    assert caught.value is failure
+    raw = (tmp_path / "p.md.partial.json").read_text(encoding="utf-8")
+    assert secret not in raw
+    partial = json.loads(raw)
+    assert partial["error"]["message"].startswith("provider melted") and "<REDACTED:" in partial["error"]["message"]
+    assert partial["partial"] is True and partial["phase_reached"] == 3
+    for field in ("tool", "schema_version", "target_path"):
+        assert partial[field] == complete[field]
+    for field in ("harness_version", "execution_mode"):
+        assert partial[field] == complete["summary"]["run"][field]
+    assert partial["whitebox_tests"] == complete["whitebox"]["generated_tests"]
+    results = [(r["test_id"], r["status"]) for r in partial["whitebox_results"]]
+    assert results and results == [(r["test_id"], r["status"]) for r in complete["whitebox"]["test_results"]]
     # 威脅建模當掉之前只跑了白箱的代理 ／ Only the white-box agents ran before the threat modeler crashed
     assert partial["agent_calls"]
+    agents = [c["agent_id"] for c in partial["agent_calls"]]
+    assert agents == [c["agent_id"] for c in calls if c["agent_id"].startswith("whitebox_")]
+    assert agents == sorted(agents)
     assert {c["kind"] for c in partial["agent_calls"]} <= {"reviewer", "verifier", "test_generator", "heal"}
