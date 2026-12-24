@@ -635,7 +635,7 @@ def test_every_injecting_profile_names_an_event_its_injection_must_trigger():
     assert unchecked == []
 
 
-def _report_repo(root, outputs):
+def _report_repo(root, outputs, rc=0):
     """讓子行程從測試版本庫寫出指定的報告位元組。
     Let the child process emit the specified report bytes from a fixture repository."""
     _write(root, {
@@ -646,6 +646,7 @@ def _report_repo(root, outputs):
             "def main():\n"
             f"    for name, data in {outputs!r}.items():\n"
             "        Path(name).write_bytes(data)\n"
+            f"    raise SystemExit({rc})\n"
         ),
     })
 
@@ -710,7 +711,7 @@ def test_unknown_verdict_stops_golden_comparison(tmp_path, filename):
 
     for verdict in Verdict:
         repo = tmp_path / verdict.value
-        _report_repo(repo, reports(verdict.value))
+        _report_repo(repo, reports(verdict.value), verdict.exit_code)
         run_scenarios(repo, repo / "out", tmp_path / "work", names=["mock_json"])
 
     outputs = reports("READY_TO_SHIP")
@@ -721,3 +722,68 @@ def test_unknown_verdict_stops_golden_comparison(tmp_path, filename):
         run_scenarios(broken, out, tmp_path / "work", names=["mock_json"])
     assert filename in str(error.value)
     assert (out / "mock_json" / filename).read_bytes() == outputs[filename]
+
+
+@pytest.mark.parametrize("report,summary,rc", [
+    ({"summary": {"overall_status": "INCONCLUSIVE"}}, {}, 0),
+    ({}, {"verdict": "NEEDS_FIXES", "exit_code": 1}, 0),
+    ({}, {"exit_code": 3}, 0),
+    ({}, {"exit_code": False}, 0),
+    ({}, {}, 1),
+    ({"partial": True}, {}, 0),
+])
+def test_golden_rejects_contradictory_audit_outcomes(tmp_path, report, summary, rc):
+    outputs = {
+        "report.json": json.dumps({"summary": {"overall_status": "READY_TO_SHIP"}, **report}).encode(),
+        "summary.json": json.dumps({"verdict": "READY_TO_SHIP", "exit_code": 0, **summary}).encode(),
+        "report.sarif": b'{"runs":[{"results":[]}]}',
+    }
+    repo, out = tmp_path / "repo", tmp_path / "out"
+    _report_repo(repo, outputs, rc)
+    with pytest.raises(ScenarioCrashed, match="mock_json"):
+        run_scenarios(repo, out, tmp_path / "work", names=["mock_json"])
+    for name, data in outputs.items():
+        assert (out / "mock_json" / name).read_bytes() == data
+
+
+@pytest.mark.parametrize("changes", [
+    {"live": -1, "simulated": 2}, {"cached": 2}, {"total": True},
+    {"simulated": 0}, {"live": 1, "simulated": 0}, {"invalid": None},
+])
+def test_golden_rejects_inconsistent_model_counts(tmp_path, changes):
+    calls = {"total": 1, "live": 0, "simulated": 1, "invalid": 0, "cached": 0}
+    report = {"overall_status": "READY_TO_SHIP", "agent_calls": [{"mode": "retried"}, {"mode": "simulated"}]}
+    outputs = {
+        "report.json": json.dumps({"summary": report}).encode(),
+        "report.sarif": b'{"runs":[{"results":[]}]}',
+    }
+    for name, counts in (("good", calls), ("bad", {**calls, **changes})):
+        summary = {"verdict": "READY_TO_SHIP", "model_calls": counts, "all_simulated": True}
+        outputs["summary.json"] = json.dumps(summary).encode()
+        _report_repo(tmp_path / name, outputs)
+    run_scenarios(tmp_path / "good", tmp_path / "out", tmp_path / "work", names=["mock_json"])
+    with pytest.raises(ScenarioCrashed, match="summary.json"):
+        run_scenarios(tmp_path / "bad", tmp_path / "bad-out", tmp_path / "work", names=["mock_json"])
+
+
+@pytest.mark.parametrize("mode,cached", [("live", False), ("simulated", True)])
+def test_golden_compares_model_counts_with_final_call_records(tmp_path, mode, cached):
+    report = {"overall_status": "READY_TO_SHIP", "agent_calls": [{"mode": mode, "cached": cached}]}
+    summary = {"verdict": "READY_TO_SHIP", "all_simulated": True,
+               "model_calls": {"total": 1, "live": 0, "simulated": 1, "invalid": 0, "cached": 0}}
+    repo = tmp_path / "repo"
+    _report_repo(repo, {"report.json": json.dumps({"summary": report}).encode(),
+                        "summary.json": json.dumps(summary).encode(), "report.sarif": b'{"runs":[{"results":[]}]}'})
+    with pytest.raises(ScenarioCrashed, match="summary.json"):
+        run_scenarios(repo, tmp_path / "out", tmp_path / "work", names=["mock_json"])
+
+
+def test_golden_checks_sarif_verdict_against_the_producing_step(tmp_path):
+    repo = tmp_path / "repo"
+    _report_repo(repo, {
+        "report.json": b'{"summary":{"overall_status":"READY_TO_SHIP"}}',
+        "summary.json": b'{"verdict":"READY_TO_SHIP"}',
+        "report.sarif": b'{"runs":[{"results":[],"properties":{"overall_status":"NEEDS_FIXES"}}]}',
+    })
+    with pytest.raises(ScenarioCrashed, match="report.sarif"):
+        run_scenarios(repo, tmp_path / "out", tmp_path / "work", names=["mock_json"])
