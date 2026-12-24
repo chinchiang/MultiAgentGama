@@ -783,3 +783,19 @@ def test_a_skipped_step_gets_no_running_line_and_the_log_still_ends_with_the_ver
         f"running {name}" for name in tool.STEP_NAMES if name != "golden"]
     assert lines[-2:] == ["== all steps exited 0", "exit=0"]
     assert [line for line in lines if line.startswith("exit=")] == ["exit=0"]
+
+
+def test_check_all_forwards_guard_ids_only_to_the_base_check(tmp_path):
+    node = "tests/test_calc.py::test_contract"
+    commands = []
+
+    def run(cmd, cwd, timeout):
+        commands.append(cmd)
+        return 0, f"guard  {node}\nmixed  tests/test_calc.py::test_other\n" if node in cmd else "ok\n"
+
+    log = tmp_path / "result.log"
+    args = ["--log", str(log), "--guard", node]
+    assert tool.main(args, repo=str(tmp_path), run=run) == 0
+    selected, = [cmd for cmd in commands if node in cmd]
+    assert selected[1].endswith("check_new_tests_red_on_base.py") and selected[-2:] == ["--guard", node]
+    assert "guard=1" in log.read_text(encoding="utf-8") and "mixed=1" in log.read_text(encoding="utf-8")

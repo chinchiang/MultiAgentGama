@@ -3,9 +3,9 @@
 修正的回歸測試要在修正之前失敗：「a fix's test that also passes on `master`」是違規；另外固定既有行為的測試可以在
 基準上綠，PR 要說明原因。這支 script 找出工作目錄的
 `tests/` 裡，相對於與 `--against` 的 merge-base 新增或 AST 不同的測試函式，把 merge-base 掛成暫時的 detached
-worktree、換上工作目錄的 `tests/`，跑這些測試所在的檔案，只讀它們的結果，逐一列出它們在基準上是紅、綠還是
-skipped。紅的附上失敗原因，看得出是不是因為錯的理由紅（例如 `ImportError`）；參數化的測試算一筆，有任何 case
-通過就是綠的，並列出那些 case；在基準上被 skip 的（包括整個檔案被 skip）列成 skipped（它沒在基準上失敗）；
+worktree、換上工作目錄的 `tests/`，跑這些測試所在的檔案，只讀它們的結果，逐一列出基準上紅、綠、混合、保護或略過的結果。
+紅的附上失敗原因，看得出是不是因為錯的理由紅（例如 `ImportError`）；參數化測試若只有部分案例通過就列為 mixed。
+在基準上被 skip 的（包括整個檔案被 skip）列成 skipped（它沒在基準上失敗）；
 標了 xfail 而在基準上失敗的是紅的。用在新增回歸測試的分支（`fix:`，或關掉繞過漏洞的 `chore:`、`test:`）：
 `refactor:` 的測試本來就該兩邊都綠。
 
@@ -24,12 +24,12 @@ skipped。紅的附上失敗原因，看得出是不是因為錯的理由紅（�
 測試照進度記錄分類，其餘列成 `hang`（不算紅也不算綠），並印出 pytest 最後的輸出；faulthandler 在一個測試跑超過
 60 秒與時限一半中較短的那個（至少 1 秒）時印出它卡在哪裡。
 
-結束碼：0 全部是紅的（或沒有新增、改動的測試），1 有綠的或 skipped 的（列出來），2 無法比對（找不到 merge-base 或
+結束碼：0 全部為紅色或已確認的保護測試（或無測試），1 有綠色、混合、略過或保護測試不符，2 無法比對（找不到 merge-base 或
 無法建 worktree、測試檔解析不了或不是 UTF-8、pytest 在基準上沒寫出報告（附上它最後幾行輸出）或報告讀不了、
 選到的測試在基準上收集不到、超過 `--timeout`）。
 
 用法：
-    python scripts/check_new_tests_red_on_base.py --against master [--timeout 1200]
+    python scripts/check_new_tests_red_on_base.py --against master [--guard NODEID ...] [--timeout 1200]
 
 The test that proves a fix must be red on the base revision's code (CODING_STANDARDS rule 1; #150).
 
@@ -37,9 +37,9 @@ A fix's regression test fails before the fix: "a fix's test that also passes on 
 test that pins existing behaviour may be green on the base, and the PR says why. This script
 finds the test functions in the working tree's `tests/` that are new or whose AST differs from the merge-base with
 `--against`, adds that merge-base as a temporary detached worktree with the working tree's `tests/` in place of its
-own, runs the files those tests are in, reads only their results, and lists each one as red, green or skipped on the
+own, runs the files those tests are in, reads only their results, and lists each as red, green, mixed, guard or skipped on the
 base. A red one shows its failure reason, so a test that is red for the wrong reason (an `ImportError`, say) is
-visible; a parametrized test is one entry, green when any case passes, naming those cases; one skipped on the base
+visible. A partial pass is mixed and names the passing cases. A test skipped on the base
 (the whole file included) is listed as skipped (it did not fail there), and one marked xfail that fails on the base is
 red. For branches that add regression tests (a `fix:`, or a `chore:` or `test:` closing a bypass): a `refactor:`
 keeps its tests green on both sides on purpose.
@@ -64,13 +64,13 @@ that already have a result are sorted from the progress records, the rest are li
 green), and pytest's last output is printed; faulthandler prints where a test is stuck once it runs longer than the
 shorter of 60 seconds and half the time limit (at least 1 second).
 
-Exit code: 0 every test is red (or no test is new or changed), 1 some are green or skipped (they are listed), 2 could
+Exit code: 0 all red or declared guards (or no changes), 1 green, mixed, skipped or unmet guard, 2 could
 not compare (no merge-base or the worktree could not be added, a test file does not parse or is not UTF-8, pytest
 wrote no report on the base (its last output lines are shown) or one that does not read, a selected test was not
 collected on the base, the run took longer than `--timeout`).
 
 Usage:
-    python scripts/check_new_tests_red_on_base.py --against master [--timeout 1200]
+    python scripts/check_new_tests_red_on_base.py --against master [--guard NODEID ...] [--timeout 1200]
 """
 
 from __future__ import annotations
@@ -284,17 +284,18 @@ def _module_skip_reason(skip: ET.Element) -> str:
     return text.splitlines()[0] if text else skip.get("message") or "skipped"
 
 
-def run_on_base(worktree: Path, node_ids: list[str], report: Path, timeout: float = DEFAULT_TIMEOUT) -> BaseRun:
+def run_on_base(worktree: Path, node_ids: list[str], report: Path, timeout: float = DEFAULT_TIMEOUT,
+                guards: frozenset[str] = frozenset()) -> BaseRun:
     """在 worktree 裡跑 node_ids 所在的整個檔案，只讀它們的結果，回傳每個 node id 在基準上的 (狀態, 說明)。狀態是
-    `red`、`green` 或 `skipped`：參數化的測試算一筆，有任何 case 通過就是綠的，說明列出那些 case；沒有通過但有 case
+    `red`、`green`、`mixed`、`guard` 或 `skipped`。部分通過是 mixed，明列且通過的保護案例另計。沒有通過但有 case
     被 skip（或整個檔案被 skip）是 skipped，說明是 skip 的原因（它沒在基準上失敗，結束碼和綠的一樣算）；全部失敗是
     紅的，說明是第一個 case 的失敗原因。收集不到的測試檔，裡面每個選到的測試是紅的、帶那個收集錯誤；檔案收集得到、
     報告裡卻沒有的測試是 `not collected`，`main` 把它當成無法比對，絕不算紅或綠。pytest 沒寫出報告時丟出 `NoReport`。
     另外回傳每個收集失敗的檔案與它的錯誤，給 `main` 的無法比對訊息用。超過 timeout 秒還沒跑完時照 `_run_with_timeout` 停掉，
     已經有結果的測試照進度記錄分類，其餘列成 `hang`，並帶回 pytest 的最後幾行。
     Runs the whole files node_ids are in on the worktree, reads only their results, and returns each node id's (status,
-    detail) on the base. The status is `red`, `green` or `skipped`: a parametrized test is one entry, green when any
-    case passes, with those cases as the detail; skipped when none passes and a case (or the whole file) was skipped,
+    detail) on the base. Explicit passing guards are separate. Remaining cases are green if all pass,
+    mixed if only some pass, skipped when none passes and a case (or the whole file) was skipped,
     with the skip reason as the detail (it did not fail on the base, so the exit code counts it like green); red when
     all fail, with the first case's failure as the detail. Each selected test in a file that failed to collect is red
     with that collection error; a test missing from the report of a file that did collect is `not collected`, which
@@ -380,13 +381,31 @@ def run_on_base(worktree: Path, node_ids: list[str], report: Path, timeout: floa
     results: dict[str, tuple[str, str]] = {}
     for node_id in node_ids:
         test_file = _file_of(node_id)
-        if node_id in passed:
-            cases = [case for case in passed[node_id] if case]
-            results[node_id] = ("green", f"green on the base: {', '.join(cases)}" if cases else "")
+        # 整個函式必須全部通過才能列為保護測試。混合結果只允許逐案指定。
+        # A whole-function guard must pass every case. Mixed functions require individual case IDs.
+        if node_id in guards and node_id in passed and node_id not in failed and node_id not in skipped:
+            results[node_id] = ("guard", "")
+            continue
+        remaining = []
+        for case_id in passed.get(node_id, []):
+            case_node = f"{node_id}[{case_id}]"
+            if case_id and case_node in guards:
+                results[case_node] = ("guard", "")
+            else:
+                remaining.append(case_id)
+        if remaining:
+            cases = [case for case in remaining if case]
+            detail = f"green on the base: {', '.join(cases)}" if cases else ""
+            if node_id in failed or node_id in skipped:
+                results[node_id] = ("mixed", f"{detail}  {failed.get(node_id) or skipped.get(node_id)}")
+            else:
+                results[node_id] = ("green", detail)
         elif node_id in skipped:
             results[node_id] = ("skipped", skipped[node_id])
         elif node_id in failed:
             results[node_id] = ("red", failed[node_id])
+        elif node_id in passed:
+            continue  # 每個案例皆已列出 ／ All cases were listed individually
         elif test_file in skipped_files:
             results[node_id] = ("skipped", skipped_files[test_file])
         elif test_file in broken_files:
@@ -479,7 +498,10 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, metavar="SECONDS",
                         help=f"stop the run on the base after this long and list the tests without a result as hang "
                              f"(default: {DEFAULT_TIMEOUT:g})")
+    parser.add_argument("--guard", action="append", default=[], metavar="NODEID",
+                        help="expect this exact changed test or case to pass on the base (repeatable)")
     args = parser.parse_args(argv)
+    guards = frozenset(args.guard)
     # 解開符號連結（macOS 的 /var/folders 指向 /private/var/folders）：--rootdir 與 pytest 算 node id 用的路徑要相同，
     # classname 才對得上
     # Resolve symlinks (macOS's /var/folders points at /private/var/folders): --rootdir and the path pytest computes
@@ -496,6 +518,9 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
             noun = "test" if len(docstring_only) == 1 else "tests"
             print(f"docstring-only: {len(docstring_only)} {noun} not selected, only the docstring changed: "
                   + ", ".join(docstring_only))
+        if not node_ids and guards:
+            print("no changed tests match --guard", file=sys.stderr)
+            return 2
         if not node_ids:
             print("no new or changed tests under tests/")
             return 0
@@ -510,7 +535,7 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
         # Swap in the working tree's tests/: the branch's tests run against the base's code
         shutil.rmtree(worktree / "tests", ignore_errors=True)
         shutil.copytree(Path(repo, "tests"), worktree / "tests")
-        results, broken_files, hang_tail = run_on_base(worktree, node_ids, scratch / "report.xml", args.timeout)
+        results, broken_files, hang_tail = run_on_base(worktree, node_ids, scratch / "report.xml", args.timeout, guards)
     except (subprocess.CalledProcessError, OSError, ET.ParseError, SyntaxError, UnicodeDecodeError, NoReport) as exc:
         # git 的錯誤在它的 stderr；pytest 沒寫出報告是 NoReport（帶著 pytest 的最後幾行），報告讀不了是 ParseError；
         # 測試檔解析不了是 SyntaxError，不是 UTF-8 是 UnicodeDecodeError
@@ -533,15 +558,14 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
         subprocess.run(["git", "worktree", "remove", "--force", str(worktree)], cwd=repo, capture_output=True)
         subprocess.run(["git", "worktree", "prune"], cwd=repo, capture_output=True)
         shutil.rmtree(scratch, ignore_errors=True)
-    missing = [node_id for node_id in node_ids if results[node_id][0] == "not collected"]
+    missing = [node_id for node_id, (status, _) in results.items() if status == "not collected"]
     # 分支改了 tests/ 底下的共用檔案時，綠的與 skipped 的可能是基準也用了分支那份檔案的結果，不是測試擋不住錯（#277）
     # When the branch changes a shared file under tests/, a green or skipped result may come from the base using the
     # branch's copy of it, not from a test that guards against nothing (#277)
     marked = False
-    for node_id in node_ids:
-        status, detail = results[node_id]
+    for node_id, (status, detail) in results.items():
         if status != "not collected":
-            mark = bool(shared) and status in ("green", "skipped")
+            mark = bool(shared) and status in ("green", "skipped", "mixed", "guard")
             marked = marked or mark
             print(f"{status:<6} {node_id}  {detail}".rstrip() + ("  [shared test files changed]" if mark else ""))
     if marked:
@@ -567,7 +591,11 @@ def main(argv: list[str] | None = None, repo: str = _REPO) -> int:
         # and the test list alone does not show the cause (#186)
         _print_broken_files(broken_files)
         return 2
-    return 1 if any(status != "red" for status, _ in results.values()) else 0
+    unmatched = guards - {node for node, (status, _) in results.items() if status == "guard"}
+    if unmatched:
+        print("expected a passing guard on the base: " + ", ".join(sorted(unmatched)), file=sys.stderr)
+        return 1
+    return 1 if any(status not in ("red", "guard") for status, _ in results.values()) else 0
 
 
 if __name__ == "__main__":

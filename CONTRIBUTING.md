@@ -27,7 +27,7 @@ golden、test_sdist 與 red-on-base 讀工作目錄，跑的時候不要改檔�
 
 ### red-on-base
 
-red-on-base 是給新增回歸測試的分支看的（`fix:`，或補上繞過的 `chore:`、`test:`；`refactor:` 的測試兩邊都是綠的）：新增或改動的測試在 merge-base 的程式碼上要是紅的，已經綠或被 skip 的會讓這一步回傳 1，要逐一判斷是不是預期中的守護（CI 不跑這一步）。分支改了 `tests/` 底下的共用檔案、只改了 docstring 的測試、基準上收集失敗與卡住時怎麼處理，見 [`docs/checks.md`](docs/checks.md#red-on-base)。
+red-on-base 是給新增回歸測試的分支看的（`fix:`，或補上繞過的 `chore:`、`test:`；`refactor:` 的測試兩邊都是綠的）：新增或改動的測試在 merge-base 的程式碼上要是紅的，已經綠或被 skip 的會讓這一步回傳 1，要逐一判斷是不是預期中的守護（CI 不跑這一步）。分支改了 `tests/` 底下的共用檔案、只改了 docstring 的測試、基準上收集失敗與卡住時怎麼處理，見 [`docs/checks.md`](docs/checks.md#red-on-base)。 兩個指令均可用 `--guard NODEID` 指定既有行為保護測試，並在 PR 說明原因。混合結果須逐一指定應通過的案例。
 
 ### 敏感度檢查
 
@@ -91,7 +91,7 @@ CI（`.github/workflows/tests.yml`）跑的是同一組指令，加上 Ubuntu／
 
 **While the check runs**: golden, test_sdist and red-on-base read the working tree, so change no file while it runs: after each step that runs it compares HEAD and the working tree (files git ignores and its own logs aside), and the commits the `--against` ref and `origin/master` (bi_english's base) point at, with the start, and when they differ it stops there, names that step (and, when a ref moved, the first ref that moved, `--against` first; a ref being created or deleted counts as moving; when the working tree changed in the same step, only that is named) and exits 2 (could not check); when an untracked file cannot be read at the start, or `git ls-files` warns while listing the untracked files (a directory it cannot open or a `.gitignore` it cannot read, say), no step runs, the first one is named (each warning line from git counts as one, placed before the unreadable files; "(+N more)" follows when there are more) and the exit code is 2 as well; an untracked symlink is compared by the text it points at and an untracked directory (a nested git repo, say) by its name, so neither stops the run.
 
-**Red-on-base**: the red-on-base step is for a branch that adds regression tests (a `fix:`, or a `chore:` or `test:` closing a bypass; not a `refactor:`, whose tests stay green on both sides): new and changed tests must be red on the merge-base's code, and any already green or skipped there make the step exit 1, so judge each one as an expected guard or not (CI does not run this step). How it treats shared files under `tests/`, docstring-only changes, and collection failures and hangs on the base: [`docs/checks.en.md`](docs/checks.en.md#red-on-base).
+**Red-on-base**: the red-on-base step is for a branch that adds regression tests (a `fix:`, or a `chore:` or `test:` closing a bypass; not a `refactor:`, whose tests stay green on both sides): new and changed tests must be red on the merge-base's code, and any already green or skipped there make the step exit 1, so judge each one as an expected guard or not (CI does not run this step). How it treats shared files under `tests/`, docstring-only changes, and collection failures and hangs on the base: [`docs/checks.en.md`](docs/checks.en.md#red-on-base). For a known behavior guard, use `--guard NODEID` with either command and justify the selection in the PR. Mixed functions require individual passing case IDs.
 
 **Sensitivity check**: to check that the tests notice each part of a fix, commit it, then run `python scripts/check_reversions.py <file> <reversions.json> [tests]` (CI does not run it). How it runs, when it exits 2 and how to read its output: [`docs/checks.en.md`](docs/checks.en.md#check_reversions).
 
