@@ -7,9 +7,10 @@ import posixpath
 import re
 import urllib.parse
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from vibeharness.core.declarations import DECLARATION_TOKENS
 from vibeharness.core.models import (
+    AgentCallRecord,
     CodeSymbol,
     KnownProblemKind,
     MultiModelDebateResult,
@@ -576,6 +577,32 @@ class ReportGenerator:
             whitebox_results, blackbox_results, threat_model.threats,
         )
         return json.dumps(payload, indent=2, ensure_ascii=False, default=str)
+
+    @staticmethod
+    def partial_report_payload(
+        *, target_dir: str, progress: Mapping[str, Any], generated_at: str, harness_version: str,
+        execution_mode: str, error_type: str, safe_message: str, agent_calls: Sequence[AgentCallRecord],
+    ) -> Dict[str, Any]:
+        """將已完成的證據、已遮蔽的錯誤與排序後的呼叫紀錄組成中斷報告。
+        Map accumulated evidence, a sanitized error and ordered calls to the partial JSON report."""
+        def dump(value: Any) -> Any:
+            if isinstance(value, list):
+                return [dump(v) for v in value]
+            return value.model_dump() if hasattr(value, "model_dump") else value
+
+        return {
+            "tool": "vibeharness-mas",
+            "partial": True,
+            "schema_version": JSON_SCHEMA_VERSION,
+            "generated_at": generated_at,
+            "harness_version": harness_version,
+            "execution_mode": execution_mode,
+            "target_path": os.path.abspath(target_dir),
+            "phase_reached": progress.get("phase", 0),
+            "error": {"type": error_type, "message": safe_message},
+            "agent_calls": [rec.model_dump() for rec in agent_calls],
+            **{key: dump(value) for key, value in progress.items() if key != "phase"},
+        }
 
     def generate_sarif_report(
         self,

@@ -51,7 +51,7 @@ from vibeharness.agents.blackbox.threat_modeler import AutomatedThreatModeler
 from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
 from vibeharness.agents.blackbox.hardening import HardeningClassifier
 from vibeharness.runners.test_executor import TestSuiteExecutor, target_module_names
-from vibeharness.reports.report_generator import JSON_SCHEMA_VERSION, ReportGenerator, agreement_display
+from vibeharness.reports.report_generator import ReportGenerator, agreement_display
 
 logger = logging.getLogger("VibeHarness.Commander")
 
@@ -909,24 +909,13 @@ class VibeHarnessCommander:
         Writes `<output>.partial.json` with whatever the run produced before `exc` stopped it."""
         path = f"{output_report_path}.partial.json"
 
-        def dump(value: Any) -> Any:
-            if isinstance(value, list):
-                return [dump(v) for v in value]
-            return value.model_dump() if hasattr(value, "model_dump") else value
-
-        payload = {
-            "tool": "vibeharness-mas",
-            "partial": True,
-            "schema_version": JSON_SCHEMA_VERSION,
-            "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
-            "harness_version": __version__,
-            "execution_mode": self.gateway.execution_mode,
-            "target_path": os.path.abspath(target_dir),
-            "phase_reached": progress.get("phase", 0),
-            "error": {"type": type(exc).__name__, "message": self.gateway.safe_reason(str(exc))},
-            "agent_calls": [rec.model_dump() for rec in sorted_call_log(self.gateway.snapshot_call_log())],
-            **{key: dump(value) for key, value in progress.items() if key != "phase"},
-        }
+        payload = self.reporter.partial_report_payload(
+            target_dir=target_dir, progress=progress,
+            generated_at=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+            harness_version=__version__, execution_mode=self.gateway.execution_mode,
+            error_type=type(exc).__name__, safe_message=self.gateway.safe_reason(str(exc)),
+            agent_calls=sorted_call_log(self.gateway.snapshot_call_log()),
+        )
         tmp_path: Optional[str] = None
         try:
             parent = os.path.dirname(os.path.abspath(path)) or "."
