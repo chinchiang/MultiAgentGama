@@ -263,7 +263,11 @@ def _usable_report(path: Path) -> bool:
     else:
         summary = payload.get("summary")
         verdict = summary.get("overall_status") if isinstance(summary, dict) else None
-    return isinstance(verdict, str) and bool(verdict.strip())
+    # 比對工具不載入任一版本的程式碼，測試用 Verdict 核對此格式契約。
+    # Keep the comparator independent of both revisions. Tests check this contract against Verdict.
+    return isinstance(verdict, str) and verdict in (
+        "READY_TO_SHIP", "NEEDS_FIXES", "INCONCLUSIVE", "BLOCKED_CRITICAL_RISK",
+    )
 
 
 def _override(path: Path, overrides: dict[str, Any]) -> None:

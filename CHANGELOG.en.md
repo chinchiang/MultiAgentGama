@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Engineering
+
+- Stop golden comparison when a JSON report or summary contains an unknown verdict. Keep the original files for diagnosis (#515).
+
 ## [0.20.1] - 2026-12-24
 
 ### Fixed

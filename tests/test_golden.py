@@ -693,3 +693,31 @@ def test_unusable_report_stops_the_scenario_and_preserves_all_files(tmp_path, fi
     assert "mock_json" in str(error.value) and filename in str(error.value)
     for name, expected in outputs.items():
         assert (tmp_path / "bad/mock_json" / name).read_bytes() == expected
+
+
+@pytest.mark.parametrize("filename", ["report.json", "summary.json"])
+def test_unknown_verdict_stops_golden_comparison(tmp_path, filename):
+    """只接受已定義的判定，遇到未知字串時保留原始報告。
+    Accept every defined verdict and preserve the original report on an unknown value."""
+    from vibeharness.core.verdict import Verdict
+
+    def reports(status):
+        return {
+            "report.json": json.dumps({"summary": {"overall_status": status}}).encode(),
+            "summary.json": json.dumps({"verdict": status}).encode(),
+            "report.sarif": b'{"runs":[{"results":[]}]}',
+        }
+
+    for verdict in Verdict:
+        repo = tmp_path / verdict.value
+        _report_repo(repo, reports(verdict.value))
+        run_scenarios(repo, repo / "out", tmp_path / "work", names=["mock_json"])
+
+    outputs = reports("READY_TO_SHIP")
+    outputs[filename] = reports("UNKNOWN")[filename]
+    broken, out = tmp_path / "broken", tmp_path / "bad"
+    _report_repo(broken, outputs)
+    with pytest.raises(ScenarioCrashed) as error:
+        run_scenarios(broken, out, tmp_path / "work", names=["mock_json"])
+    assert filename in str(error.value)
+    assert (out / "mock_json" / filename).read_bytes() == outputs[filename]
