@@ -767,3 +767,17 @@ def test_mutation_matches_findings_via_normalized_symbol_for_finding(tmp_path, r
                                   str(target), max_mutants=5, timeout_seconds=5)
     assert report.skipped_reason is None
     assert report.killed >= 1 and report.score == 100.0
+
+
+def test_eligible_tests_joins_by_test_id_regardless_of_order():
+    """eligible_tests 依 test_id 對應測試與結果，results 順序與 tests 不同時仍選出真正通過的測試。
+    eligible_tests joins tests and results by test_id so reordered results still select the passing tests."""
+    from vibeharness.core.mutation import eligible_tests
+
+    t1 = _test("WB-1", "def test_a():\n    assert 1 == 1\n", "F1")
+    t2 = _test("WB-2", "def test_b():\n    assert 2 == 2\n", "F2")
+    results = [
+        TestExecutionResult(test_id="WB-2", test_type="whitebox_unit", status="PASSED"),
+        TestExecutionResult(test_id="WB-1", test_type="whitebox_unit", status="FAILED"),
+    ]
+    assert [t.test_id for t in eligible_tests([t1, t2], results)] == ["WB-2"]

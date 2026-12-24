@@ -195,6 +195,18 @@ def _terse_subset(a: ReviewFinding, b: ReviewFinding, ta: Set[str], tb: Set[str]
     return _owasp_compatible(terse.owasp_mapping, detailed.owasp_mapping)
 
 
+def _same_symbol(sym_a: str, sym_b: str) -> bool:
+    """兩個符號名稱相同，或其中一方帶類別前綴而另一方為未限定名稱（例如 `UserService.update` 與 `update`）時為 True；
+    兩方都帶前綴且類別不同（`UserService.update` 與 `OrderService.update`）時為 False。
+    True when both symbol names match, or when exactly one is dot-qualified and its tail matches the other
+    (e.g. `UserService.update` vs `update`); False when both are qualified under different parents."""
+    if sym_a == sym_b:
+        return True
+    if ("." in sym_a) != ("." in sym_b):
+        return sym_a.rsplit(".", 1)[-1] == sym_b.rsplit(".", 1)[-1]
+    return False
+
+
 def _same_location(a: ReviewFinding, b: ReviewFinding) -> bool:
     # 無法對應到檔案或符號的發現只在標題完全相同時合併；兩個未知位置（不論佔位字怎麼寫）算同一位置
     # Findings that could not be tied to a file or a symbol only merge on an identical title; two unknown locations
@@ -203,7 +215,7 @@ def _same_location(a: ReviewFinding, b: ReviewFinding) -> bool:
     if unknown_a or unknown_b or not a.symbol_name or not b.symbol_name:
         same_file = (unknown_a and unknown_b) or a.file_path == b.file_path
         return same_file and a.title.strip().lower() == b.title.strip().lower()
-    return a.file_path == b.file_path and a.symbol_name == b.symbol_name
+    return a.file_path == b.file_path and _same_symbol(a.symbol_name, b.symbol_name)
 
 
 def deduplicate_findings(findings: List[ReviewFinding]) -> List[ReviewFinding]:

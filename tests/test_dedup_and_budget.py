@@ -323,3 +323,17 @@ def test_redos_defect_class_anchor_matches_regardless_of_casing():
 
     assert "redos" in _anchors("Possible redos in email regex")
     assert _anchors("Possible redos in regex") == _anchors("Possible ReDoS in regex")
+
+
+def test_dedup_merges_qualified_and_unqualified_symbol_names_but_keeps_distinct_classes_apart():
+    """同一檔案中 `UserService.update` 與 `update` 視為同一符號而合併；不同類別 `UserService.update` 與
+    `OrderService.update` 則不合併。
+    In the same file, `UserService.update` and `update` match as the same symbol and merge, while
+    `UserService.update` and `OrderService.update` stay separate."""
+    f1 = _finding("A", "Claude", "Missing authorization check on update", symbol="UserService.update")
+    f2 = _finding("B", "DeepSeek", "Missing authorization check on update", symbol="update")
+    f3 = _finding("C", "GLM", "Missing authorization check on update", symbol="OrderService.update")
+    merged = deduplicate_findings([f1, f2])
+    assert len(merged) == 1 and merged[0].corroborating_models == ["deepseek"]
+    separate = deduplicate_findings([f1, f3])
+    assert len(separate) == 2
