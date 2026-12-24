@@ -130,17 +130,6 @@ _BLACKBOX_RULES: Dict[KnownProblemKind, _BlackboxRule] = {
 }
 
 
-def _blackbox_kind(result: TestExecutionResult) -> Optional[KnownProblemKind]:
-    """黑箱結果在 SARIF 裡算哪一種已知問題：強化建議優先，其次是已確認的資安突破；兩者都不是時為 None。
-    Which Known problem kind a black-box result is in SARIF: a Hardening recommendation first, then a confirmed
-    Breach; None when it is neither."""
-    if result.is_hardening_recommendation:
-        return KnownProblemKind.HARDENING_RECOMMENDATION
-    if result.is_security_exploit_confirmed:
-        return KnownProblemKind.BREACH
-    return None
-
-
 def _threats_by_id(threat_model: ThreatModelReport) -> Dict[str, ThreatItem]:
     """威脅模型的威脅依 threat_id 查找；SARIF 的黑箱結果與 Markdown 的強化建議段落共用（#248）。
     The threat model's threats by threat_id; shared by SARIF's black-box results and the Markdown Hardening
@@ -497,13 +486,15 @@ class ReportGenerator:
             md.append(BLACKBOX_TABLE_HEADER)
             md.append("| :--- | :--- | :--- | :--- | :--- |")
             for r in blackbox_results:
-                status_icon = (OUTCOME_VULNERABLE if r.is_security_exploit_confirmed
-                               else OUTCOME_HARDENING if r.is_hardening_recommendation else self._status_label(r.status))
+                kind = r.blackbox_failure_kind
+                status_icon = (OUTCOME_VULNERABLE if kind is KnownProblemKind.BREACH
+                               else OUTCOME_HARDENING if kind is KnownProblemKind.HARDENING_RECOMMENDATION
+                               else self._status_label(r.status))
                 md.append(f"| {self._cell_code(r.test_id)} | {r.test_type} | {status_icon} | `{r.duration_seconds}s` | {self._cell(r.failure_reason) or bi('邊界已防禦', 'Boundary defended')} |")
 
             # 檢查是否有重現 PoC
             # Check for reproduction PoCs
-            pocs = [r for r in blackbox_results if r.reproduction_poc and r.is_security_exploit_confirmed]
+            pocs = [r for r in blackbox_results if r.reproduction_poc and r.blackbox_failure_kind is KnownProblemKind.BREACH]
             if pocs:
                 md.append(f"\n{HEADING_POCS}:")
                 for p in pocs:
@@ -776,7 +767,7 @@ class ReportGenerator:
         threats_by_id = _threats_by_id(threat_model)
         omitted = {kind: 0 for kind in _BLACKBOX_RULES}
         for r in blackbox_results:
-            kind = _blackbox_kind(r)
+            kind = r.blackbox_failure_kind
             if kind is None:
                 continue
             rule = _BLACKBOX_RULES[kind]
@@ -1107,9 +1098,9 @@ class ReportGenerator:
                 result = by_id.get(test_id)
                 if result is None:
                     outcome = OUTCOME_NOT_RUN
-                elif result.is_security_exploit_confirmed:
+                elif result.blackbox_failure_kind is KnownProblemKind.BREACH:
                     outcome = OUTCOME_VULNERABLE
-                elif result.is_hardening_recommendation:
+                elif result.blackbox_failure_kind is KnownProblemKind.HARDENING_RECOMMENDATION:
                     outcome = OUTCOME_HARDENING
                 else:
                     outcome = self._status_label(result.status)
@@ -1134,7 +1125,7 @@ class ReportGenerator:
         The Hardening recommendations section (#233): each one's test, threat and failure message, and every vote with
         its reason. All of it is model-written text, so it goes through `_inline` / `_code_span`; it uses a list, not
         sub-headings, so the section has a single heading. Empty when there is no Hardening recommendation."""
-        items = [r for r in blackbox_results if r.is_hardening_recommendation]
+        items = [r for r in blackbox_results if r.blackbox_failure_kind is KnownProblemKind.HARDENING_RECOMMENDATION]
         if not items:
             return []
         threats_by_id = _threats_by_id(threat_model)

@@ -32,7 +32,7 @@ from vibeharness.core.identity import (  # noqa: F401
     whitebox_failure_key,
 )
 from vibeharness.core.models import (
-    ReviewFinding, StaticFinding, TestExecutionResult, ThreatItem,
+    ReviewFinding, StaticFinding, TestExecutionResult, TestStatus, ThreatItem,
 )
 
 TOOL_NAME = "vibeharness-mas"
@@ -152,9 +152,12 @@ def _keys_from_report(payload: Dict[str, Any]) -> Baseline:
     # Breach or downgraded Hardening recommendation, but a Baseline Hardening entry only offsets Hardening and never
     # suppresses an escalated Breach
     for item in _dicts(payload.get("blackbox_test_results")):
-        is_breach = bool(item.get("is_security_exploit_confirmed"))
-        is_hardening = bool(item.get("is_hardening_recommendation"))
-        if not (is_breach or is_hardening):
+        # 只有明確的失敗分類可以抵扣新問題。 ／ Only unambiguous failed outcomes can offset new problems.
+        if item.get("status") != TestStatus.FAILED:
+            continue
+        is_breach = item.get("is_security_exploit_confirmed", False)
+        is_hardening = item.get("is_hardening_recommendation", False)
+        if type(is_breach) is not bool or type(is_hardening) is not bool or is_breach == is_hardening:
             continue
         key = item.get("fingerprint")
         if not isinstance(key, str):
@@ -218,7 +221,7 @@ def annotate_report_payload(
                 item["fingerprint"] = key
     threats_by_id = {t.threat_id: t for t in threats}
     for item, r in zip(_dicts(payload.get("blackbox_test_results")), list(blackbox_results), strict=True):
-        if r.is_security_exploit_confirmed or r.is_hardening_recommendation:
+        if r.blackbox_failure_kind is not None:
             item["fingerprint"] = breach_key(r, threats_by_id.get(r.source_ref or ""))
     return payload
 

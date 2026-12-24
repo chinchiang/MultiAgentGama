@@ -521,6 +521,8 @@ Before a live run, `--check-models` sends one short request to every model an ag
 
 Report formats (`--format`, short `-f`): `md` (default) or `json` (machine-readable, with the complete findings, threat model, and test results — suited to CI/CD; `schema_version` is `"3"`: the summary's unprefixed counts are all and its `new_` counts only the new, Verdict-deciding items (they differ only under `--baseline`), the Not run (ERROR and SKIPPED) counts are `whitebox_tests_not_run` / `blackbox_tests_not_run`, and `summary.confirmed_whitebox_bugs` is `null` when cross-verification was not applied; older `"1"` and `"2"` reports still work as a `--baseline`; line coverage is split into `summary.line_coverage_pct` (Python) and the new `summary.js_line_coverage_pct` (JS/TS), an additive field that keeps the version, and the Markdown metric table shows "Python X% / JS/TS Y%" when JS/TS white-box tests exist). Both keep every generated test's code: the Markdown appendix "產生的測試程式碼（稽核軌跡） ／ Generated Test Code (audit trail)" lists each test's code next to its outcome in collapsible blocks (control characters removed), and the JSON `whitebox.generated_tests` / `blackbox_generated_tests` keep it verbatim for audits or re-runs. Model-written tests are hypotheses too — a "passing" test may be asserting the defect itself (e.g. `pytest.raises(KeyError)`), so check that the assertions describe the correct behaviour:
 
+Only `FAILED` black-box results can count as breaches or hardening recommendations. If both flags are set, the current run counts one breach. A baseline entry needs exactly one true classification flag and an explicit `FAILED` status to offset a finding.
+
 ```bash
 python main.py --target examples --output report.json --format json
 ```

@@ -521,6 +521,8 @@ vibeharness --target path/to/your/project --mode mock               # 從 PyPI �
 
 報告格式以 `--format`（短旗標 `-f`）指定：`md`（預設）或 `json`（機器可讀，含完整的 findings、威脅模型與測試結果，適合接 CI/CD；`schema_version` 為 `"3"`：summary 沒有前綴的計數算全部，`new_` 計數只算決定判定的新項目（有 `--baseline` 時才會不同），未執行（ERROR 與 SKIPPED）的計數是 `whitebox_tests_not_run`／`blackbox_tests_not_run`；沒有套用交叉驗證時 `summary.confirmed_whitebox_bugs` 為 `null`；舊的 `"1"`、`"2"` 報告仍可當 `--baseline` 使用；行涵蓋率分成 `summary.line_coverage_pct`（Python）與新增的 `summary.js_line_coverage_pct`（JS/TS），新增欄位不改版本，Markdown 指標表在有 JS/TS 白箱測試時顯示「Python X% / JS/TS Y%」）。兩種格式都會保存每個生成測試的程式碼：Markdown 附錄「產生的測試程式碼（稽核軌跡） ／ Generated Test Code (audit trail)」以可收合區塊列出程式碼與其執行結果（已去除控制字元）；JSON 的 `whitebox.generated_tests`／`blackbox_generated_tests` 則原封不動保存，可用來稽核或重跑。模型寫的測試也只是假設——「通過」的測試可能是在斷言缺陷本身（例如 `pytest.raises(KeyError)`），請一併檢查斷言是否描述正確的行為：
 
+只有 `FAILED` 的黑箱測試能計為資安突破或強化建議。兩個旗標同時成立時，本次執行只計一次資安突破。基準線須明列 `FAILED` 且恰有一個分類旗標為真，才能抵扣問題。
+
 ```bash
 python main.py --target examples --output report.json --format json
 ```

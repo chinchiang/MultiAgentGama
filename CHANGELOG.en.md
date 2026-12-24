@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Require failed black-box results for breach and hardening counts. Ignore ambiguous or unexecuted baseline classifications and keep report outcomes aligned with the quality gate (#521–#523).
+
 ### Engineering
 
 - Stop golden comparison when a JSON report or summary contains an unknown verdict. Keep the original files for diagnosis (#515).

@@ -249,6 +249,18 @@ class TestExecutionResult(BaseModel):
         return self.status in (TestStatus.ERROR, TestStatus.SKIPPED)
 
     @property
+    def blackbox_failure_kind(self) -> Optional["KnownProblemKind"]:
+        """只分類失敗的黑箱測試。旗標衝突時保留較嚴重的資安突破，且只計一次。
+        Only classify failed black-box tests. Conflicting flags count once as a Breach."""
+        if not self.is_failure:
+            return None
+        if self.is_security_exploit_confirmed:
+            return KnownProblemKind.BREACH
+        if self.is_hardening_recommendation:
+            return KnownProblemKind.HARDENING_RECOMMENDATION
+        return None
+
+    @property
     def is_unclassified_failure(self) -> bool:
         """未分類失敗（GLOSSARY）：FAILED 但不是資安突破，也不是強化建議；它是證據缺口，絕不能被略過。只對黑箱結果有意義：
         白箱結果的 FAILED 是白箱失敗，這個屬性不檢查測試類型，呼叫端只傳入黑箱結果。
@@ -256,7 +268,7 @@ class TestExecutionResult(BaseModel):
         gap and is never dropped. Meaningful
         for black-box results only: a FAILED white-box result is a white-box failure, and since this property does not
         check the test type, callers pass black-box results alone."""
-        return self.is_failure and not self.is_security_exploit_confirmed and not self.is_hardening_recommendation
+        return self.is_failure and self.blackbox_failure_kind is None
 
 
 class CallKind(str, Enum):

@@ -297,3 +297,22 @@ def test_only_executed_results_cover_threats():
         ("passed", TestStatus.PASSED), ("failed", TestStatus.FAILED))]
     assert tally_evidence(bb_tests=tests, bb_results=results, threats=threats).untested_threats.all == (
         "draft", "error", "skipped")
+
+
+def test_only_failed_blackbox_results_contribute_classified_failures():
+    """分類旗標不能把未執行或通過的結果變成失敗。
+    Classification flags cannot turn unexecuted or passing results into failures."""
+    results = [
+        _bb("error", TestStatus.ERROR, breach=True),
+        _bb("skip", TestStatus.SKIPPED).model_copy(update={"is_hardening_recommendation": True}),
+        _bb("pass", TestStatus.PASSED, breach=True),
+        _bb("both", TestStatus.FAILED, breach=True).model_copy(update={"is_hardening_recommendation": True}),
+    ]
+    tally = tally_evidence(bb_results=results)
+    assert tally.breaches.new == (results[3],)
+    assert tally.hardening_recommendations.all == ()
+    assert tally.blackbox_not_run.all == tuple(results[:2])
+    fields = tally.summary_fields()
+    assert fields["blackbox_security_breaches"] == fields["new_blackbox_security_breaches"] == 1
+    assert fields["blackbox_tests_not_run"] == 2
+    assert fields["blackbox_hardening_recommendations"] == fields["new_blackbox_hardening_recommendations"] == 0

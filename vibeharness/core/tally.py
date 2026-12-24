@@ -186,8 +186,8 @@ def tally_evidence(*, wb_results: Sequence[TestExecutionResult] = (),
                    baseline: Optional[Baseline] = None) -> EvidenceTally:
     """由目前已有的結果建出證據計數；沒傳入的結果當作還沒有。
     Build the Evidence tally from the results available so far; results not passed in count as not there yet."""
-    breaches = [r for r in bb_results if r.is_security_exploit_confirmed]
-    hardening = [r for r in bb_results if r.is_hardening_recommendation]
+    breaches = [r for r in bb_results if r.blackbox_failure_kind is KnownProblemKind.BREACH]
+    hardening = [r for r in bb_results if r.blackbox_failure_kind is KnownProblemKind.HARDENING_RECOMMENDATION]
     wb_failures = [r for r in wb_results if r.is_failure]
     blocking = [f for f in static_findings if f.severity in _BLOCKING_SEVERITIES]
     draft_refs = dict(zip(unique_test_ids(bb_tests), (t.source_ref for t in bb_tests), strict=True))

@@ -422,3 +422,16 @@ def test_report_separates_mixed_known_problems_from_new_hardening_counts():
     assert "2 HIGH+ new, 1 known from baseline" in _rule_row(**fields)
     fields["new_blackbox_hardening_recommendations"] = None
     assert "known from baseline" not in _summary_row("Black-Box Hardening Recommendations", **fields)
+
+
+@pytest.mark.parametrize("status,flag", [
+    ("ERROR", True), ("SKIPPED", True), ("PASSED", True), ("FAILED", "false"), (None, True),
+])
+def test_baseline_counts_only_confirmed_failed_results(tmp_path, status, flag):
+    valid = {"fingerprint": "same", "status": "FAILED", "is_security_exploit_confirmed": True}
+    payload = {"tool": "vibeharness-mas", "blackbox_test_results": [
+        valid, {**valid, "status": status, "is_security_exploit_confirmed": flag},
+    ]}
+    path = tmp_path / "prior.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert bl.load_baseline(str(path)).breaches == {"same": 1}

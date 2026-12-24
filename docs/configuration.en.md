@@ -62,6 +62,8 @@ The Action returns ERROR (exit 5) if it cannot create its private summary direct
 
 ---
 
+In every execution mode, the gate counts only failed black-box tests as classified failures. A retried model response contributes to usage, while its final outcome determines the logical call count.
+
 ## The `models` section
 
 Each **key** is a `model_alias` (referenced by the `agents` section's `model_alias`). Each alias supports:
