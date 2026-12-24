@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-24
+
 ### Fixed
 
 - The Action returns ERROR (exit 5) if it cannot create its private summary directory under `RUNNER_TEMP` or if the reported verdict contradicts the CLI exit code, even with `fail-on: never`. (#509)
@@ -963,7 +965,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.1...HEAD
+[0.20.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...v0.20.0
 [0.19.5]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.3...v0.19.4
