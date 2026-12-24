@@ -10,6 +10,7 @@ may only lower spend and may set no security-sensitive key), applies the default
 order, then applies the overrides the CLI has already checked, and returns a frozen `Settings`. Every default is defined
 here; the old locations (the gateway, the harness, the extractor, mutation testing, the sandbox) re-export it under the
 same name. This module loads no third-party package at import time (yaml is imported lazily)."""
+import ipaddress
 import math
 import os
 import posixpath
@@ -114,10 +115,11 @@ RESERVED_EXTRA_PARAMS = frozenset({
     "num_retries", "max_retries", "fallbacks", "stream", "aws_profile_name", "aws_region_name",
     "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "aws_bedrock_runtime_endpoint",
     "aws_role_name", "aws_web_identity_token", "custom_llm_provider",
-    # 輸出 token 上限只能用 max_output_tokens 設定：這些鍵會覆寫它，--estimate 與快取鍵也會看錯上限
+    # 輸出 token 上限只能用 max_output_tokens 設定：這些鍵會覆寫它，--estimate 與快取鍵也會看錯上限；
+    # extra_query 也能在查詢字串中附加任意參數（例如 API key 或路由參數）
     # The output-token cap is set only through max_output_tokens: these keys would override it, and
-    # --estimate and the cache key would see the wrong cap
-    "max_tokens", "max_completion_tokens", "max_output_tokens",
+    # --estimate and the cache key would see the wrong cap; extra_query could also append arbitrary query parameters
+    "max_tokens", "max_completion_tokens", "max_output_tokens", "extra_query",
     # litellm 的罐頭回應鍵：完全不連網就回傳 mock_completion 的假答案，模擬的輸出會被登記成 live 證據
     # litellm's canned-response keys: they return mock_completion's fake answer with no network call at all,
     # so simulated output would be booked as live evidence
@@ -997,13 +999,38 @@ def _gateway_settings(g: Dict[str, Any], models: Dict[str, Any], agents: Dict[st
     )
 
 
+_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "instance-data"})
+_AWS_IPV6_IMDS = ipaddress.IPv6Address("fd00:ec2::254")
+
+
+def is_disallowed_metadata_host(host: str) -> bool:
+    """主機名稱或 IP 若指向雲端執行個體中繼資料服務（例如 169.254.169.254、metadata.google.internal、
+    fd00:ec2::254）或 link-local 位址（含 IPv4-mapped IPv6 如 ::ffff:169.254.169.254）則回傳 True。
+    True when `host` names a cloud instance metadata service (e.g. 169.254.169.254, metadata.google.internal,
+    fd00:ec2::254) or a link-local address (including IPv4-mapped IPv6 such as ::ffff:169.254.169.254)."""
+    bare = host.strip().rstrip(".").lower()
+    if not bare:
+        return False
+    if bare in _METADATA_HOSTS:
+        return True
+    # 剝除 IPv6 zone identifier（例如 fe80::1%eth0） ／ Strip IPv6 zone identifier (e.g. fe80::1%eth0)
+    bare_ip = bare.split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(bare_ip)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_link_local or ip == _AWS_IPV6_IMDS
+
+
 def _validate_endpoints(models: Dict[str, Any]) -> None:
-    """每個自訂的 api_base 都必須是 https（純 http 只允許連到 loopback）：目標原始碼與
-    提示會傳送到這些端點，因此打錯字或惡意設定不得把它們以明文送到任意主機
+    """每個自訂的 api_base 都必須是 https（純 http 只允許連到 loopback），且不得指向雲端 metadata／link-local 位址：
+    目標原始碼與提示會傳送到這些端點，因此打錯字或惡意設定不得把它們以明文送到任意主機或觸發 SSRF
     （OWASP LLM04:2026；允許清單內的模型端點）。
-    Every custom api_base must be https (plain http only to loopback): target source code and
-    prompts travel to these endpoints, so a typo or a hostile config must not send them in clear
-    text to an arbitrary host (OWASP LLM04:2026; allow-listed model endpoints)."""
+    Every custom api_base must be https (plain http only to loopback) and must not target cloud metadata /
+    link-local addresses: target source code and prompts travel to these endpoints, so a typo or a hostile
+    config must not send them in clear text to an arbitrary host or trigger SSRF (OWASP LLM04:2026)."""
     for alias, info in models.items():
         base = info.get("api_base") if isinstance(info, dict) else None
         if not base:
@@ -1014,6 +1041,11 @@ def _validate_endpoints(models: Dict[str, Any]) -> None:
         except ValueError as e:
             raise ConfigError(bi(f"models.{alias}.api_base 不是有效的 URL：{base!r}",
                                  f"models.{alias}.api_base is not a valid URL: {base!r}")) from e
+        if is_disallowed_metadata_host(host):
+            raise ConfigError(bi(
+                f"models.{alias}.api_base 不得指向雲端中繼資料或 link-local 位址：{base!r}",
+                f"models.{alias}.api_base must not target a cloud metadata or link-local address: {base!r}",
+            ))
         if parts.scheme == "https" and host:
             continue
         if parts.scheme == "http" and host in _LOOPBACK_HOSTS:
