@@ -665,3 +665,85 @@ def test_cli_output_writes_refuse_symlinks(tmp_path):
     with pytest.raises(OSError, match="symlink"):
         cli._write_output_file(str(link), '{"ok": true}')
     assert victim.read_text(encoding="utf-8") == "keep"
+
+
+def test_docker_config_copy_disables_network_without_base_url_under_default_fail_on(tmp_path):
+    """預設 fail-on: needs-fixes 下未指定 --base-url 時，sandbox: docker 覆本仍強制 docker_network: none；
+    指定 --base-url 時才保留底稿的 docker_network 設定。
+    Under default fail-on: needs-fixes without --base-url, the sandbox: docker config copy still forces
+    docker_network: none; when --base-url is given, the base config's docker_network is preserved."""
+    base = tmp_path / "custom.yaml"
+    base.write_text("global:\n  docker_network: host\n", encoding="utf-8")
+    script = tmp_path / "snippet.py"
+    script.write_text(_sandbox_config_snippet(), encoding="utf-8")
+
+    # 未傳 --base-url：強制 none ／ Without --base-url: force none
+    args_no_url = tmp_path / "args_no_url"
+    args_no_url.write_text(f"--config\0{base}\0", encoding="utf-8")
+    out_no_url = tmp_path / "out_no_url.yaml"
+    subprocess.run([sys.executable, str(script), str(args_no_url), str(out_no_url)], check=True,
+                   env=_env(tmp_path, VH_FAIL_ON="needs-fixes"), capture_output=True, text=True, cwd=str(tmp_path))
+    assert yaml.safe_load(out_no_url.read_text(encoding="utf-8"))["global"]["docker_network"] == "none"
+
+    # 有傳 --base-url：保留底稿設定 ／ With --base-url: keep base setting
+    args_with_url = tmp_path / "args_with_url"
+    args_with_url.write_text(f"--config\0{base}\0--base-url\0http://127.0.0.1:8000\0", encoding="utf-8")
+    out_with_url = tmp_path / "out_with_url.yaml"
+    subprocess.run([sys.executable, str(script), str(args_with_url), str(out_with_url)], check=True,
+                   env=_env(tmp_path, VH_FAIL_ON="needs-fixes"), capture_output=True, text=True, cwd=str(tmp_path))
+    assert yaml.safe_load(out_with_url.read_text(encoding="utf-8"))["global"]["docker_network"] == "host"
+
+
+def test_action_uses_mktemp_private_dirs_in_runner_temp():
+    """action.yml 使用 mktemp -d 建立私有暫存目錄，不再於 $RUNNER_TEMP 下使用可預測的固定檔名。
+    action.yml creates private temp directories with mktemp -d instead of writing predictable fixed paths under $RUNNER_TEMP."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")
+    for fixed in (
+        '"$RUNNER_TEMP/vibeharness-src"',
+        '"$RUNNER_TEMP/vh_extra_args"',
+        '"$RUNNER_TEMP/vh_config_arg"',
+        '"$RUNNER_TEMP/vibeharness-sandbox-config.yaml"',
+    ):
+        assert fixed not in text, f"action.yml still uses fixed temp path: {fixed}"
+    assert 'mktemp -d "$RUNNER_TEMP/vibeharness-src-XXXXXX"' in text
+    assert 'mktemp -d "$RUNNER_TEMP/vibeharness-audit-XXXXXX"' in text
+
+
+def test_action_runner_sanitizes_newlines_in_error_annotations(tmp_path, monkeypatch, capsys):
+    """action_runner 印出 ::error:: 註解前必須消毒換行字元，避免 workflow command injection。
+    action_runner must sanitize newlines before printing ::error:: annotations to prevent workflow command injection."""
+    monkeypatch.setenv("VH_FAIL_ON", "bad\n::add-mask::injected")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "step.md"))
+    assert action_runner.main(["--target", "."]) == 5
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1 and lines[0].startswith("::error::")
+    assert not any(line.startswith("::add-mask::") for line in lines)
+
+
+def test_action_installs_into_isolated_venv_and_scopes_path_to_audit_step():
+    """action.yml 在私有暫存目錄建立獨立 venv 安裝相依套件，只在 audit step 內將其置於 PATH 前段，不污染呼叫端環境。
+    action.yml installs dependencies into a private venv under RUNNER_TEMP and prepends it to PATH only inside the audit step."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")
+    assert 'venv=$(mktemp -d "$RUNNER_TEMP/vibeharness-venv-XXXXXX")' in text
+    assert 'python -I -m venv "$venv"' in text
+    assert "VH_VENV_BIN: ${{ steps.install.outputs.venv-bin }}" in text
+    assert 'export PATH="$VH_VENV_BIN:$PATH"' in text
+
+
+def test_tests_workflow_limits_buildx_cache_to_master_pushes():
+    """CI 的 Buildx GHA cache-to 僅在推送至 master 時寫入，避免 PR 分支寫入共享快取。
+    CI restricts Buildx GHA cache-to writes to pushes on master so PR runs do not write to shared cache."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    for scope in ("sandbox-python", "sandbox-node"):
+        expected = (
+            "cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' "
+            f"&& matrix.python-version == '3.12' && 'type=gha,mode=max,scope={scope},ignore-error=true' || '' }}"
+        )
+        assert expected in text, f"missing master-only cache-to guard for {scope}"

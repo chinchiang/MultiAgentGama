@@ -21,6 +21,7 @@ import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 from vibeharness.core.i18n import bi
+from vibeharness.core.sanitize import log_safe
 from vibeharness.core.settings import check_output_paths
 from vibeharness.core.stdio import force_utf8_stdio
 from vibeharness.core.verdict import Verdict
@@ -149,7 +150,7 @@ def extra_args_main(args_file: str, config_file: str) -> int:
         pass
     config, errors = check_extra_args(extra)
     for error in errors:
-        print(f"::error::{error}", flush=True)
+        print(f"::error::{log_safe(error)}", flush=True)
     if errors:
         return USAGE_ERROR_EXIT_CODE
     if config is not None:
@@ -252,7 +253,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     fail_on = os.environ.get("VH_FAIL_ON", "needs-fixes")
     if fail_on not in FAIL_ON_VALUES:
-        print(f"::error::unknown fail-on value '{fail_on}' (use {', '.join(FAIL_ON_VALUES)})", flush=True)
+        print(f"::error::unknown fail-on value '{log_safe(fail_on)}' (use {', '.join(FAIL_ON_VALUES)})", flush=True)
         _record_outcome("ERROR", USAGE_ERROR_EXIT_CODE)
         return USAGE_ERROR_EXIT_CODE
     # 使用專屬 0700 暫存目錄存放 summary JSON，避免固定檔名碰撞與同機程序預測路徑（GHSA-xchq-65p5-52fc）

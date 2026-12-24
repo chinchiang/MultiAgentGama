@@ -207,6 +207,7 @@ runs:
         python-version: ${{ inputs.python-version }}
 
     - name: Install VibeHarness-MAS ／ 安裝 VibeHarness-MAS
+      id: install
       shell: bash
       env:
         VH_ACTION_REF: ${{ github.action_ref }}
@@ -215,14 +216,14 @@ runs:
         # `uses: owner/repo@ref` 與 `uses: ./` 都適用，也不需要再從網路抓一次原始碼。
         # 相依套件與建置後端（setuptools）先以 requirements.lock／requirements-build.txt 帶雜湊安裝（--require-hashes），
         # 再以 --no-deps --no-build-isolation 安裝套件本身：建置不會另外抓未釘版的 setuptools，整個安裝都經雜湊驗證。
-        # 原始碼先複製到 $RUNNER_TEMP 再建置，建置產物（build/、*.egg-info）不會落在 action 目錄或 workspace。
+        # 原始碼與獨立 venv 建在 $RUNNER_TEMP 私有暫存目錄下，不污染呼叫端 runner 的全域 Python 環境，建置產物也不落進 workspace。
         # Install from the action's own copy the runner already fetched ($GITHUB_ACTION_PATH), so the audit
         # always matches the action version; works for both `uses: owner/repo@ref` and `uses: ./`, with no
         # second source download. Dependencies and the build backend (setuptools) are installed hash-verified
         # from requirements.lock / requirements-build.txt (--require-hashes), then the package itself with
         # --no-deps --no-build-isolation: the build never fetches an unpinned setuptools, so the whole install is
-        # hash-verified. The sources are copied to $RUNNER_TEMP before building so build output (build/,
-        # *.egg-info) never lands in the action directory or the workspace.
+        # hash-verified. Sources and an isolated venv live in private $RUNNER_TEMP dirs so the caller's global
+        # Python environment and workspace stay untouched.
         if [ -z "$GITHUB_ACTION_PATH" ] || [ ! -f "$GITHUB_ACTION_PATH/pyproject.toml" ] \
           || [ ! -f "$GITHUB_ACTION_PATH/requirements.lock" ] || [ ! -f "$GITHUB_ACTION_PATH/requirements-build.txt" ]; then
           echo "::error::VibeHarness-MAS action sources not found at GITHUB_ACTION_PATH='$GITHUB_ACTION_PATH' (ref '${VH_ACTION_REF:-<none>}')"
@@ -231,18 +232,26 @@ runs:
           exit 5
         fi
         echo "Installing VibeHarness-MAS from $GITHUB_ACTION_PATH (ref ${VH_ACTION_REF:-local})"
-        src="$RUNNER_TEMP/vibeharness-src"
-        rm -rf "$src" && mkdir -p "$src"
+        src=$(mktemp -d "$RUNNER_TEMP/vibeharness-src-XXXXXX")
+        venv=$(mktemp -d "$RUNNER_TEMP/vibeharness-venv-XXXXXX")
         # pyproject.toml 的 readme 指向 README.en.md，建置時必須存在 ／ pyproject.toml's readme points at README.en.md, which the build needs
         cp -R "$GITHUB_ACTION_PATH/pyproject.toml" "$GITHUB_ACTION_PATH/README.md" "$GITHUB_ACTION_PATH/README.en.md" \
           "$GITHUB_ACTION_PATH/LICENSE" "$GITHUB_ACTION_PATH/MANIFEST.in" "$GITHUB_ACTION_PATH/vibeharness" "$src/"
         # python -I：工作目錄（受稽核、可能不可信的 checkout）不會進 sys.path，裡面放的 pip/ 或 vibeharness/ 不會被匯入
         # python -I: the working directory (the audited, possibly untrusted checkout) never enters sys.path, so a
         # pip/ or vibeharness/ planted there is never imported
+        python -I -m venv "$venv"
+        if [ -x "$venv/Scripts/python.exe" ]; then
+          venv_bin="$venv/Scripts"
+        else
+          venv_bin="$venv/bin"
+        fi
+        export PATH="$venv_bin:$PATH"
         python -I -m pip install --quiet --require-hashes -r "$GITHUB_ACTION_PATH/requirements.lock" \
           -r "$GITHUB_ACTION_PATH/requirements-build.txt"
         python -I -m pip install --quiet --no-deps --no-build-isolation "$src"
         python -I -m pip check
+        printf 'venv-bin=%s\n' "$venv_bin" >> "$GITHUB_OUTPUT"
 
     - name: Build the Docker sandbox images ／ 建置 Docker 沙盒映像
       if: inputs.sandbox == 'docker'
@@ -277,7 +286,11 @@ runs:
         VH_MUTATION: ${{ inputs.mutation }}
         VH_FAIL_ON: ${{ inputs.fail-on }}
         VH_SANDBOX: ${{ inputs.sandbox }}
+        VH_VENV_BIN: ${{ steps.install.outputs.venv-bin }}
       run: |
+        # 只在這個 audit step 內把獨立 venv 放進 PATH 前段，不污染呼叫端後續 step 的全域 Python 環境
+        # Prepend the isolated venv to PATH only for this audit step so subsequent caller steps stay untouched
+        [ -n "${VH_VENV_BIN:-}" ] && export PATH="$VH_VENV_BIN:$PATH"
         # fail-on、mutation、sandbox、mode、format 與數值 input 已在 prep step（安裝與建置之前）驗證過
         # fail-on, mutation, sandbox, mode, format and the numeric inputs were validated by the prep step (before the install and build)
         # 以下的每個 python 呼叫都帶 -I（忽略工作目錄、PYTHONPATH 與 PYTHONUSERBASE）：受稽核的 checkout 放的
@@ -293,10 +306,11 @@ runs:
           exit 5
         }
         vh_fail5() { echo "::error::$1"; vh_error_outputs; }
-        python -I -c 'import shlex, sys; sys.stdout.write("".join(a + "\0" for a in shlex.split(sys.argv[1])))' "$VH_EXTRA" > "$RUNNER_TEMP/vh_extra_args" \
+        vh_tmp=$(mktemp -d "$RUNNER_TEMP/vibeharness-audit-XXXXXX") || vh_fail5 "could not create temporary audit directory"
+        python -I -c 'import shlex, sys; sys.stdout.write("".join(a + "\0" for a in shlex.split(sys.argv[1])))' "$VH_EXTRA" > "$vh_tmp/vh_extra_args" \
           || vh_fail5 "extra-args could not be parsed: $VH_EXTRA"
         extra=()
-        while IFS= read -r -d '' arg; do extra+=("$arg"); done < "$RUNNER_TEMP/vh_extra_args"
+        while IFS= read -r -d '' arg; do extra+=("$arg"); done < "$vh_tmp/vh_extra_args"
         # extra-args-split-end
         # sandbox: docker → 以設定檔（extra-args 的 --config，否則套件內建的）為底稿寫一份同時將
         # sandbox_provider 與 sandbox_node_provider 設為 docker 的覆本，並把 --config 放在最後（argparse 取最後一個）
@@ -316,9 +330,9 @@ runs:
         # dedicated input (--target, --mode, --max-model-calls, --max-files, --changed-since, --baseline, --output, --format, --sarif, --sandbox, --mutation / --no-mutation)
         # are refused with exit 5; a --config is written to vh_config_arg
         python -I -c 'import sys; from vibeharness.action_runner import extra_args_main; sys.exit(extra_args_main(sys.argv[1], sys.argv[2]))' \
-          "$RUNNER_TEMP/vh_extra_args" "$RUNNER_TEMP/vh_config_arg" || vh_error_outputs
+          "$vh_tmp/vh_extra_args" "$vh_tmp/vh_config_arg" || vh_error_outputs
         has_config=0
-        [ -e "$RUNNER_TEMP/vh_config_arg" ] && has_config=1
+        [ -e "$vh_tmp/vh_config_arg" ] && has_config=1
         case "$VH_SANDBOX" in
           local_subprocess)
             if [ "$has_config" = 0 ]; then
@@ -327,8 +341,8 @@ runs:
               config_override=(--config "$bundled")
             fi ;;
           docker)
-            cfg="$RUNNER_TEMP/vibeharness-sandbox-config.yaml"
-            python -I - "$RUNNER_TEMP/vh_extra_args" "$cfg" <<'PY' || vh_fail5 "could not write the docker sandbox config"
+            cfg="$vh_tmp/vibeharness-sandbox-config.yaml"
+            python -I - "$vh_tmp/vh_extra_args" "$cfg" <<'PY' || vh_fail5 "could not write the docker sandbox config"
         import os, sys, yaml
         from vibeharness.action_runner import config_from_extra_args
         from vibeharness.core.llm_gateway import DEFAULT_CONFIG_PATH
@@ -351,7 +365,10 @@ runs:
         # JS／TS 測試也進 docker：底稿的 sandbox_node_provider: local_subprocess 不能把它們留在 runner 上
         # JS / TS tests go to docker too: a base's sandbox_node_provider: local_subprocess must not keep them on the runner
         config["global"] = {**(config.get("global") or {}), "sandbox_provider": "docker", "sandbox_node_provider": "docker"}
-        if os.environ.get("VH_FAIL_ON") == "inconclusive":
+        # 嚴格模式（fail-on: inconclusive）或未指定 --base-url 時一律關閉容器網路，避免外部設定意外開啟網路存取
+        # Always disable container networking in strict mode (fail-on: inconclusive) or when --base-url is not given
+        has_base_url = any(a == "--base-url" or a.startswith("--base-url=") for a in args)
+        if os.environ.get("VH_FAIL_ON") == "inconclusive" or not has_base_url:
             config["global"]["docker_network"] = "none"
         with open(sys.argv[2], "w", encoding="utf-8") as f:
             yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False)
