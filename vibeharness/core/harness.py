@@ -51,7 +51,7 @@ from vibeharness.agents.blackbox.threat_modeler import AutomatedThreatModeler
 from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
 from vibeharness.agents.blackbox.hardening import HardeningClassifier
 from vibeharness.runners.test_executor import TestSuiteExecutor, target_module_names
-from vibeharness.reports.report_generator import ReportGenerator, agreement_display
+from vibeharness.reports.report_generator import ReportGenerator, ReportInputs, agreement_display
 
 logger = logging.getLogger("VibeHarness.Commander")
 
@@ -844,32 +844,18 @@ class VibeHarnessCommander:
 
         # 輸出報告
         # Output report
-        report_args: Dict[str, Any] = dict(
-            summary=summary,
-            debate_result=debate_result,
-            threat_model=threat_report,
-            whitebox_results=wb_results,
-            blackbox_results=bb_results,
-            target_path=target_dir
+        audit = ReportInputs(
+            summary=summary, debate_result=debate_result, threat_model=threat_report,
+            whitebox_results=wb_results, blackbox_results=bb_results, target_path=target_dir,
+            whitebox_tests=wb_tests, blackbox_tests=bb_tests, symbols=symbols,
         )
-        # 測試程式碼是稽核軌跡的一部分（md / json）；SARIF 只承載發現
-        # The tests' code is part of the audit trail (md / json); SARIF carries findings only
-        test_args: Dict[str, Any] = dict(whitebox_tests=wb_tests, blackbox_tests=bb_tests)
-        if output_format == "json":
-            # generate_json_report 會在序列化前直接為靜態命中、確認發現、白箱失敗與黑箱突破印上 fingerprint，
-            # 不再需要先 json.loads 讀回再重新 json.dumps。
-            # generate_json_report stamps fingerprints directly onto static hits, confirmed findings, white-box failures,
-            # and black-box breaches before serializing, without a json.loads / json.dumps round-trip.
-            md_content = self.reporter.generate_json_report(**report_args, **test_args)
-        else:
-            md_content = self.reporter.generate_markdown_report(**report_args, **test_args)
-
-        self._write_text_atomic(output_report_path, md_content, prefix=".report-")
+        content = self.reporter.render(audit, output_format)
+        self._write_text_atomic(output_report_path, content, prefix=".report-")
 
         self.console.print(f"[+] {bi('最終稽核報告已寫入', 'Final audit report written to')}: [bold green]{escape(output_report_path)}[/bold green]")
 
         if output_sarif_path:
-            sarif_content = self.reporter.generate_sarif_report(symbols=symbols, **report_args)
+            sarif_content = self.reporter.render(audit, "sarif")
             self._write_text_atomic(output_sarif_path, sarif_content, prefix=".sarif-")
             self.console.print(f"[+] {bi('SARIF 報告已寫入', 'SARIF report written to')}: [bold green]{escape(output_sarif_path)}[/bold green] ({bi('供 GitHub Code Scanning 使用', 'for GitHub Code Scanning')})")
         verdict_color = {Verdict.READY_TO_SHIP: "green", Verdict.INCONCLUSIVE: "yellow"}.get(overall_status, "red")

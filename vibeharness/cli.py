@@ -577,30 +577,11 @@ def _summary_json(
     calls and every one was simulated (e.g. hybrid mode without any provider key). sandbox_provider and
     sandbox_node_provider are the Python / Node sandboxes the tests ran in (`local_subprocess` is not an isolation
     boundary; the Action warns about it)."""
-    import json
-    from vibeharness.core.models import count_model_calls
-    counts = count_model_calls(summary.agent_calls)
-    payload = {
-        "tool": "vibeharness",
-        "version": __version__,
-        "verdict": summary.overall_status,
-        "exit_code": verdict_exit_code(summary.overall_status),
-        "execution_mode": execution_mode,
-        "sandbox_provider": sandbox_provider,
-        "sandbox_node_provider": sandbox_node_provider,
-        "sandbox_policy": sandbox_policy,
-        "model_calls": counts._asdict(),
-        "all_simulated": counts.all_simulated,
-        "inconclusive_reasons": list(summary.inconclusive_reasons),
-        # 沒有前綴的算全部，new_ 只算決定判定的新項目（#233） ／ Unprefixed is all, new_ only the new ones that decide
-        # the Verdict (#233)
-        "hardening_recommendations": summary.blackbox_hardening_recommendations,
-        "new_hardening_recommendations": summary.new_blackbox_hardening_recommendations,
-        # 每個缺的套件擋下幾個測試，多的在前；沒有時是 {}（#372） ／ How many tests each missing package stopped, most
-        # first; {} when none did (#372)
-        "missing_target_packages": dict(summary.missing_target_packages),
-    }
-    return json.dumps(payload, indent=2, ensure_ascii=False)
+    from vibeharness.reports.report_generator import summary_json
+    return summary_json(
+        summary, exit_code=verdict_exit_code(summary.overall_status), execution_mode=execution_mode,
+        sandbox_provider=sandbox_provider, sandbox_node_provider=sandbox_node_provider, sandbox_policy=sandbox_policy,
+    )
 
 
 def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

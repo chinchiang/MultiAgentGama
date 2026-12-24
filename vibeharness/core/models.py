@@ -623,6 +623,16 @@ class ModelUsage(NamedTuple):
     cost_usd: Optional[float]
 
 
+def has_unpriced_usage(records: Sequence[AgentCallRecord]) -> bool:
+    """重試也可能有未定價的用量，快取不計費。
+    Retries can incur unpriced usage. Cache hits are not billed."""
+    return any(
+        not c.cached and c.mode in ("live", "retried", "invalid") and c.cost_usd is None
+        and (c.prompt_tokens is not None or c.completion_tokens is not None)
+        for c in records
+    )
+
+
 def model_usage(records: Sequence[AgentCallRecord]) -> ModelUsage:
     """以每次嘗試計費，包含重新詢問，排除快取命中。
     Account for each attempt, including retries and excluding cache hits."""
