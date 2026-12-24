@@ -602,6 +602,49 @@ def copy_path_mapping(base_dir: str, exec_dir: str, windows: Optional[bool] = No
     return mapping
 
 
+def _copy_path_start(text: str, sep_pos: int, limit: int) -> tuple[int, bool]:
+    """從 `token` 前分隔符的位置 `sep_pos` 往左線性掃描路徑起點（不越過 `limit`），
+    回傳 `(start, is_file_url)`，避免前綴正規表達式的回溯爆炸。
+    Linearly scans left from `sep_pos` (the separator before `token`, bounded by `limit`) to find the
+    path start, returning `(start, is_file_url)` without prefix-regex backtracking."""
+    path_start = sep_pos
+    i = sep_pos
+    while i > limit:
+        if i - limit >= 7 and text[i - 7 : i].lower() == "file://":
+            # file:// 後面只能直接接分隔符（i == path_start）或磁碟機代號（[A-Za-z]:）
+            # file:// must be followed directly by a separator (i == path_start) or a drive letter ([A-Za-z]:)
+            if i == path_start:
+                return i - 7, True
+            if (
+                path_start - i == 2
+                and text[i].isascii()
+                and text[i].isalpha()
+                and text[i + 1] == ":"
+            ):
+                return i - 7, True
+            break
+        ch = text[i - 1]
+        if ch.isspace() or ch in "'\"()<>|,;=":
+            break
+        i -= 1
+        if ch in ("/", "\\"):
+            path_start = i
+    # 檢查最左邊分隔符之前是否緊接著磁碟機代號（[A-Za-z]:，且前面不是 ASCII 字母或數字）
+    # Check for a drive letter ([A-Za-z]:) immediately before the leftmost separator, not preceded by ASCII alnum
+    if (
+        path_start - limit >= 2
+        and text[path_start - 1] == ":"
+        and text[path_start - 2].isascii()
+        and text[path_start - 2].isalpha()
+    ):
+        prev_idx = path_start - 3
+        if prev_idx < 0 or not (text[prev_idx].isascii() and text[prev_idx].isalnum()):
+            path_start -= 2
+            if path_start - limit >= 7 and text[path_start - 7 : path_start].lower() == "file://":
+                return path_start - 7, True
+    return path_start, False
+
+
 def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str, windows: Optional[bool] = None) -> str:
     """把輸出裡副本的路徑（`<任何寫法>/<copy_root 的名稱>/<name>`）換回真正的目標 `base_dir`，路徑尾端保留原本的分隔符
     （#351）。只比對隨機的副本目錄名稱與目標名稱，前面接什麼都算：Windows 上同一個暫存目錄可能寫成 8.3 短檔名
@@ -614,18 +657,21 @@ def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str, win
     mixed separators or escaped backslashes, which matching the full path would miss. On Windows a single `/` in the
     tail becomes `\\`: the copy's path in test code uses forward slashes (copy_path_mapping), so `__file__` comes back
     as `C:/…/app/app.py`, while the real target's path is `C:\\…\\app\\app.py`; a `file://` URL keeps its `/`."""
-    if not text:
+    raw_token = re.split(r"[\\/]", copy_root.rstrip("/\\"))[-1]
+    if not text or not raw_token or not name:
         return text
-    sep = r"(?:\\\\|\\|/)"
-    token = re.escape(re.split(r"[\\/]", copy_root.rstrip("/\\"))[-1])
-    # 路徑從磁碟機代號（前面不接英數字）或分隔符開始，由「分隔符＋一段名稱」組成，所以貼在前面的文字（`MODULE=`）
-    # 不會被吃掉；前面是 file:// 時換成 URL 形式的真正目標
-    # A path starts at a drive letter (not after a letter or digit) or a separator and is made of "separator +
-    # segment", so text right before it (`MODULE=`) is kept; after file:// the real target goes in as a URL path
-    pattern = re.compile(
-        r"(?P<url>file://)?(?P<path>(?:(?<![A-Za-z0-9])[A-Za-z]:)?(?:" + sep + r"[^\s'\"()<>|,;=\\/]*)*?" + sep
-        + token + sep + "+" + re.escape(name) + r")(?![A-Za-z0-9_.-])"
-        + r"(?P<tail>(?:" + sep + r"[^\s'\"()<>|,;=\\/:]+)*)",
+    # 快速線性篩選：不含副本目錄名或目標名就不必掃描
+    # Fast linear check: skip scanning when the copy directory name or target name is absent
+    lower_text = text.lower()
+    if raw_token.lower() not in lower_text or name.lower() not in lower_text:
+        return text
+    # 先以無重疊字元類別的錨點正規表達式定位 `/<token>/<name><tail>`，再由每個命中往左線性找路徑起點，
+    # 確保對任意不可信測試輸出（含大量連續反斜線或斜線）皆為 O(N) 線性時間
+    # Locate `/<token>/<name><tail>` with a non-overlapping anchor regex, then scan left linearly for each
+    # match's path start so arbitrary untrusted test output (including runs of backslashes or slashes) stays O(N)
+    anchor = re.compile(
+        r"[\\/]+" + re.escape(raw_token) + r"[\\/]+" + re.escape(name) + r"(?![A-Za-z0-9_.-])"
+        + r"(?P<tail>(?:[\\/]+[^\s'\"()<>|,;=\\/:]+)*)",
         re.IGNORECASE,
     )
     windows = sys.platform == "win32" if windows is None else windows
@@ -633,14 +679,23 @@ def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str, win
     if not url_path.startswith("/"):
         url_path = "/" + url_path
 
-    def replace(match: "re.Match[str]") -> str:
+    parts: List[str] = []
+    last_end = 0
+    for match in anchor.finditer(text):
+        start, is_url = _copy_path_start(text, match.start(), last_end)
+        parts.append(text[last_end:start])
         tail = match.group("tail")
-        if match.group("url"):
-            return "file://" + url_path + tail
-        if windows:
-            tail = re.sub(r"(?<!/)/(?!/)", lambda _m: "\\", tail)
-        return base_dir + tail
-    return pattern.sub(replace, text)
+        if is_url:
+            parts.append("file://" + url_path + tail)
+        else:
+            if windows:
+                tail = re.sub(r"(?<!/)/(?!/)", lambda _m: "\\", tail)
+            parts.append(base_dir + tail)
+        last_end = match.end()
+    if last_end == 0:
+        return text
+    parts.append(text[last_end:])
+    return "".join(parts)
 
 
 def _copy_name(base_dir: str) -> str:
