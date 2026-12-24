@@ -838,3 +838,17 @@ def test_action_rejects_contradictory_verdict_like_strict_policy(monkeypatch, tm
     assert outputs.splitlines() == ["verdict=ERROR", "exit-code=5", "report=", "sarif="]
     assert "ERROR (exit 5)" in step
     assert _run_runner(monkeypatch, other, 0, summary, policy) == (code, outputs, step)
+
+
+def test_sarif_uses_only_executed_blackbox_failures(tmp_path):
+    summary = VibeHarnessSummary(
+        overall_status="INCONCLUSIVE", total_whitebox_findings=0, confirmed_whitebox_bugs=0,
+        whitebox_tests_passed=0, whitebox_tests_failed=0, total_threats_modeled=1, critical_threats_count=0,
+        blackbox_tests_passed=0, blackbox_security_breaches=0,
+    )
+    debate = MultiModelDebateResult(consensus_summary="", arbitration_applied=True)
+    threats = ThreatModelReport(system_description="s", threats=[_threat("THREAT-REAL", False)])
+    results = [_breach("BB-1", "THREAT-REAL").model_copy(update={"status": TestStatus.ERROR}),
+               _hardening_recommendation("BB-2", "THREAT-REAL").model_copy(update={"status": TestStatus.SKIPPED})]
+    sarif = ReportGenerator().generate_sarif_report(summary, debate, threats, [], results, str(tmp_path))
+    assert json.loads(sarif)["runs"][0]["results"] == []

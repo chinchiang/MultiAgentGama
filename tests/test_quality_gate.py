@@ -860,3 +860,49 @@ def test_r3_p2_settings_validation_and_unsafe_ancestor_symlink(tmp_path):
         cfg.write_text(bad_yaml, encoding="utf-8")
         with pytest.raises(ConfigError):
             load_settings(str(cfg), origin="explicit")
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("gap", [False, True])
+@pytest.mark.parametrize("outcome", ["pass", "breach", "not_run"])
+def test_gate_precedence_with_mixed_execution_evidence(failed, gap, outcome):
+    evidence = clean()
+    if gap:
+        evidence = _with_threat(evidence, "THREAT-EXTRA")
+    status = {"pass": TestStatus.PASSED, "breach": TestStatus.FAILED, "not_run": TestStatus.ERROR}[outcome]
+    evidence = _with(evidence, "execution",
+                     wb_results=[_result("WB-T-01", TestStatus.FAILED if failed else TestStatus.PASSED)],
+                     bb_results=[_result("BB-T-01", status, exploit=outcome != "pass", test_type="blackbox_security")])
+    result = evaluate(evidence)
+    if outcome == "breach":
+        assert result.verdict is Verdict.BLOCKED_CRITICAL_RISK
+    elif failed:
+        assert result.verdict is Verdict.NEEDS_FIXES
+    elif gap or outcome == "not_run":
+        assert result.verdict is Verdict.INCONCLUSIVE
+    else:
+        assert result.verdict is Verdict.READY_TO_SHIP
+    assert bool(result.gaps) == (gap or outcome == "not_run")
+
+
+@pytest.mark.parametrize("final", ["live", "invalid", "simulated"])
+def test_retry_does_not_change_baseline_multiplicity_or_hide_final_gaps(final):
+    """重試計入用量，只以最終回覆判斷缺口，基準只抵扣一次。
+    Bill the retry, assess the final response and offset only one occurrence."""
+    from vibeharness.core.models import count_model_calls, model_usage
+
+    calls = [_call("retried").model_copy(update={"prompt_tokens": 3}),
+             _call(final).model_copy(update={"prompt_tokens": 2 if final != "simulated" else 0})]
+    counts = count_model_calls(calls)
+    assert counts.total == 1 and getattr(counts, final) == 1
+    assert counts.all_simulated == (final == "simulated")
+    assert model_usage(calls).prompt_tokens == (3 if final == "simulated" else 5)
+
+    hit = _rule_hit()
+    baseline = Baseline(path="prior.json", static={static_key(hit, TARGET): 1})
+    known = clean(static_findings=[hit], call_log=calls)
+    result = evaluate(known, baseline=baseline)
+    assert result.verdict is (Verdict.READY_TO_SHIP if final == "live" else Verdict.INCONCLUSIVE)
+    repeated = replace(known, static_findings=[hit, hit.model_copy()])
+    assert evaluate(repeated, baseline=baseline).verdict is Verdict.NEEDS_FIXES
+    assert evaluate(known, baseline=baseline).verdict is result.verdict

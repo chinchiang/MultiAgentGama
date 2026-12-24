@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Require failed black-box results for breach and hardening counts. Ignore ambiguous or unexecuted baseline classifications and keep report outcomes aligned with the quality gate (#521–#523).
+
 ### Engineering
 
 - Check JSON and SARIF verdicts against each golden step’s exit code and reconcile summary counts with final model calls (#520).
