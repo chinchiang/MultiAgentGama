@@ -551,3 +551,45 @@ def test_a_white_box_test_keeps_reporting_its_first_failure():
     result = attribute(_test("WB-T-01", "def test_a():\n    pass\n", test_type="whitebox_unit"), "WB-T-01", cases)
     assert result.failure_reason == "ZeroDivisionError: division by zero"
     assert result.is_security_exploit_confirmed is False
+
+
+@pytest.mark.parametrize("snippet", [
+    "import inspect\ndef test_x():\n    assert inspect.currentframe() is not None\n",
+    "import timeit\ndef test_x():\n    assert timeit.timeit('1', number=1) >= 0\n",
+    "import webbrowser\ndef test_x():\n    assert webbrowser is not None\n",
+    "def f():\n    return 1\ndef test_x():\n    assert f.__globals__ is not None\n",
+    "def test_x():\n    assert ().__class__.__subclasses__()\n",
+    "def test_x():\n    while False:\n        assert 1 == 2\n",
+])
+def test_codecheck_rejects_python_introspection_and_dead_while_bypasses(snippet):
+    """Python 靜態前檢拒絕 inspect／timeit／webbrowser、__globals__／__subclasses__ 自省屬性與 while False 死分支斷言。
+    The Python static pre-run gate refuses inspect / timeit / webbrowser, __globals__ / __subclasses__ introspection
+    attributes, and assertions inside a dead `while False:` branch."""
+    from vibeharness.core.codecheck import check_test_code
+
+    ok, reason = check_test_code(snippet)
+    assert not ok, f"expected rejection for:\n{snippet}"
+    assert reason
+
+
+@pytest.mark.parametrize("snippet", [
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("data url", async () => { await import("data:text/javascript,export default 1"); assert.equal(1, 1); });\n',
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("escaped", async () => { await import("\\x63hild_process"); assert.equal(1, 1); });\n',
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("alias eval", () => { const e = eval; assert.equal(e("1"), 1); });\n',
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("ctor", () => { assert.equal(({}).constructor.constructor("return 1")(), 1); });\n',
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("bracket", () => { assert.ok(process["getBuiltinModule"]); });\n',
+])
+def test_codecheck_rejects_js_data_url_escape_and_dynamic_bypasses(snippet):
+    """JS/TS 靜態前檢拒絕 data: URL 匯入、含 \\x/\\u 跳脫的模組名稱、eval 別名、.constructor() 與 process[...] 存取。
+    The JS/TS static pre-run gate refuses data: URL imports, escaped module specifiers, eval aliasing,
+    .constructor() calls, and bracket access on process."""
+    from vibeharness.core.codecheck import check_js_test_code
+
+    ok, reason = check_js_test_code(snippet)
+    assert not ok, f"expected rejection for:\n{snippet}"
+    assert reason
