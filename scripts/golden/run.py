@@ -200,6 +200,7 @@ def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path, home: 
     env["GIT_CEILING_DIRECTORIES"] = str(home)
     for var in scenario.unset_env:
         env.pop(var, None)
+    exit_codes: dict[str, int] = {}
     for number, args in enumerate(scenario.steps, 1):
         if number == 2 and scenario.changed_target:
             for rel, content in scenario.changed_target.items():
@@ -218,10 +219,14 @@ def _run(repo: str, name: str, scenario: Scenario, out: Path, work: Path, home: 
         # same output, which does not mean the behaviour is unchanged
         if _TRACEBACK in proc.stderr:
             raise ScenarioCrashed(f"{name} step {number} crashed; see {out / f'step{number}.stderr'}")
-    _collect_reports(name, scenario, work, out)
+        # 基準與當前報告可有不同判定。 ／ The baseline and current report can have different verdicts.
+        for flag in ("-o", "--summary-json", "--sarif"):
+            if flag in args:
+                exit_codes[args[args.index(flag) + 1]] = proc.returncode
+    _collect_reports(name, scenario, work, out, exit_codes)
 
 
-def _collect_reports(name: str, scenario: Scenario, work: Path, out: Path) -> None:
+def _collect_reports(name: str, scenario: Scenario, work: Path, out: Path, exit_codes: dict[str, int]) -> None:
     """先保留所有報告的原始內容，再驗證，讓失敗時仍能檢查其他檔案。
     Preserve all original reports before validation so siblings remain available for diagnosis."""
     missing = []
@@ -232,42 +237,95 @@ def _collect_reports(name: str, scenario: Scenario, work: Path, out: Path) -> No
             missing.append(rel)
     if missing:
         raise ScenarioCrashed(f"{name} wrote no {', '.join(missing)}; see the stepN.stderr files in {out}")
+    reports: dict[str, Any] = {}
     for rel in scenario.outputs:
         path = out / rel
         try:
-            valid = _usable_report(path)
+            text = path.read_text(encoding="utf-8")
+            if path.suffix in (".json", ".sarif"):
+                reports[rel] = json.loads(text)
+                valid = _usable_report(path, exit_codes.get(rel), reports[rel])
+            else:
+                valid = bool(text.strip())
         except (ValueError, RecursionError) as exc:
             raise ScenarioCrashed(f"{name}: 報告解析失敗 ／ Cannot parse report: {path}") from exc
         if not valid:
             raise ScenarioCrashed(f"{name}: 報告空白或結構不符 ／ Blank or malformed report: {path}")
 
+    if "summary.json" in reports and "report.json" in reports:
+        if not _counts_agree(reports["summary.json"], reports["report.json"]["summary"]):
+            raise ScenarioCrashed(f"{name}: 摘要計數不符 ／ Inconsistent counters in summary.json and report.json")
 
-def _usable_report(path: Path) -> bool:
+
+def _counts_agree(summary: dict, report: dict) -> bool:
+    """舊報告可省略統計。重試只供追溯，快取命中另計。
+    Older reports can omit counts. Retries are provenance only and cache hits overlap outcomes."""
+    if "model_calls" not in summary:
+        return True
+    counts = summary["model_calls"]
+    modes = ("live", "simulated", "invalid")
+    if not isinstance(counts, dict) or any(
+        type(counts.get(k)) is not int or counts[k] < 0 for k in ("total", "cached", *modes)
+    ):
+        return False
+    total = counts["total"]
+    if total != sum(counts[k] for k in modes) or counts["cached"] > total:
+        return False
+    if "all_simulated" in summary and summary["all_simulated"] is not (total > 0 and total == counts["simulated"]):
+        return False
+    if "agent_calls" not in report:
+        return True
+    calls = report["agent_calls"]
+    if not isinstance(calls, list) or not all(isinstance(c, dict) for c in calls):
+        return False
+    final = [c for c in calls if c.get("mode") != "retried"]
+    return (len(final) == total
+            and counts["cached"] == sum(c.get("cached") is True for c in final)
+            and all(counts[k] == sum(c.get("mode") == k for c in final) for k in modes))
+
+
+# 不匯入任一受測版本。 ／ Keep the comparator independent of both revisions.
+_VERDICT_CODES = {"READY_TO_SHIP": 0, "NEEDS_FIXES": 1, "BLOCKED_CRITICAL_RISK": 2, "INCONCLUSIVE": 3}
+
+
+def _usable_report(path: Path, rc: Optional[int], payload: Any) -> bool:
     """僅檢查比對所需的基本結構，不匯入任一版本的模型。
     Check minimum report structure without importing either revision's models."""
-    text = path.read_text(encoding="utf-8")
-    if path.suffix not in (".json", ".sarif"):
-        return bool(text.strip())
-    payload = json.loads(text)
     if not isinstance(payload, dict):
         return False
     if path.suffix == ".sarif":
         runs = payload.get("runs")
-        return isinstance(runs, list) and bool(runs) and all(
-            isinstance(run, dict) and isinstance(run.get("results"), list) for run in runs
-        )
+        if not isinstance(runs, list) or not runs:
+            return False
+        for run in runs:
+            if not isinstance(run, dict) or not isinstance(run.get("results"), list):
+                return False
+            invocations = run.get("invocations", [])
+            if not isinstance(invocations, list):
+                return False
+            for entry in (run, *invocations):
+                props = entry.get("properties", {}) if isinstance(entry, dict) else None
+                if not isinstance(props, dict):
+                    return False
+                if "overall_status" in props and not _matches_exit(props["overall_status"], rc):
+                    return False
+        return True
     if path.name == "estimate.json":
         return type(payload.get("files_analyzed")) is int
+    if rc is None or payload.get("partial", False) is not False:
+        return False
     if path.name == "summary.json":
         verdict = payload.get("verdict")
+        if "exit_code" in payload and (type(payload["exit_code"]) is not int or payload["exit_code"] != rc):
+            return False
     else:
         summary = payload.get("summary")
         verdict = summary.get("overall_status") if isinstance(summary, dict) else None
-    # 比對工具不載入任一版本的程式碼，測試用 Verdict 核對此格式契約。
-    # Keep the comparator independent of both revisions. Tests check this contract against Verdict.
-    return isinstance(verdict, str) and verdict in (
-        "READY_TO_SHIP", "NEEDS_FIXES", "INCONCLUSIVE", "BLOCKED_CRITICAL_RISK",
-    )
+    return _matches_exit(verdict, rc)
+
+
+def _matches_exit(verdict: Any, rc: Optional[int]) -> bool:
+    return rc is not None and isinstance(verdict, str) and _VERDICT_CODES.get(verdict) == rc
 
 
 def _override(path: Path, overrides: dict[str, Any]) -> None:
