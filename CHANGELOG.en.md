@@ -12,6 +12,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - Harden CLI output writes (`--estimate --format json`, `--summary-json`) with atomic writes that refuse symlinks; reject cloud metadata and link-local addresses in `api_base` and `--base-url`, block `extra_query` in `extra_params`, and validate cache keys with `read_untrusted_bytes` in `ResponseCache.lookup`; refuse symlinked `node_modules` in the local Node sandbox's `link_node_modules`; tighten `codecheck` against Python introspection calls/attributes, dead `while False:` branches, and JS `data:` / escaped specifiers and aliased dynamic execution (#531).
 
+- Harden `action.yml` with private `mktemp -d` directories, an isolated `venv` scoped to the audit step, and `docker_network: none` whenever `--base-url` is not set; sanitize `::error::` annotations in `action_runner` with `log_safe`; restrict CI Buildx `cache-to` writes to `master` pushes (#532).
+
 - Require failed black-box results for breach and hardening counts. Ignore ambiguous or unexecuted baseline classifications and keep report outcomes aligned with the quality gate (#521–#523).
 
 ### Engineering
