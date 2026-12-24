@@ -148,14 +148,23 @@ class _NodeCoverageMixin:
         return run.percent(), run
 
 
-def link_node_modules(run_dir: str, base_dir: str) -> Optional[str]:
+def link_node_modules(run_dir: str, base_dir: str, *, allow_symlink: bool = False) -> Optional[str]:
     """讓目標的 node_modules 能從執行目錄被解析到（裸露的模組指定符會從匯入檔往上
     逐層尋找）：建立 symlink，在 Windows 上則建立 junction，否則回傳 None（呼叫端會退回
-    NODE_PATH，而只有 CommonJS 會遵循它）。
+    NODE_PATH，而只有 CommonJS 會遵循它）。預設拒絕符號連結與重新剖析點（與 Docker 沙盒一致），
+    只有呼叫端明確確認來源已是 `_copy_target` 驗證過的安全副本時才設 `allow_symlink=True`。
     Makes the target's node_modules resolvable from the run directory (bare specifiers resolve by
     walking up from the importing file): a symlink, a junction on Windows, else None (the caller falls
-    back to NODE_PATH, which only CommonJS honours)."""
+    back to NODE_PATH, which only CommonJS honours). Refuses symlinks and reparse points by default
+    (matching the Docker sandbox); pass `allow_symlink=True` only for a target copy already validated
+    by `_copy_target`."""
     source = os.path.join(base_dir, "node_modules")
+    try:
+        nm_stat = os.lstat(source)
+    except OSError:
+        return None
+    if not allow_symlink and (os.path.islink(source) or _reparse_point(nm_stat)):
+        return None
     if not os.path.isdir(source):
         return None
     link = os.path.join(run_dir, "node_modules")
@@ -225,8 +234,11 @@ class NodeSubprocessSandbox(_NodeCoverageMixin, _sandbox.LocalSubprocessSandbox)
         timeout_seconds: Optional[int] = None
     ) -> Tuple[List[str], str, Dict[str, str]]:
         extra: Dict[str, str] = {"NODE_ENV": "test"}
-        if _sandbox.link_node_modules(run_dir, base_dir) is None and os.path.isdir(os.path.join(base_dir, "node_modules")):
-            extra["NODE_PATH"] = os.path.join(base_dir, "node_modules")
+        nm_dir = os.path.join(base_dir, "node_modules")
+        # 副本目錄的 node_modules 由 _copy_target 預先驗證（原始目標的 symlink 已被拒絕）
+        # The copy's node_modules was already validated by _copy_target (symlinks in the real target were refused)
+        if _sandbox.link_node_modules(run_dir, base_dir, allow_symlink=True) is None and os.path.isdir(nm_dir):
+            extra["NODE_PATH"] = nm_dir
         extra.update(_sandbox.sandbox_home_env(run_dir))  # 假家目錄，見 sandbox_home_env ／ fake home, see sandbox_home_env
         extra.update(_sandbox.sandbox_temp_env(run_dir))  # 暫存目錄，見 sandbox_temp_env ／ temp directory, see sandbox_temp_env
         env = _sandbox._without_real_home(_sandbox.build_safe_env(extra))
