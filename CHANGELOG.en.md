@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Fix exponential regex backtracking (ReDoS) in `map_copy_paths_back` on untrusted test output containing long runs of backslashes or slashes by using a non-overlapping anchor and linear left-scan (#530).
+
 - Require failed black-box results for breach and hardening counts. Ignore ambiguous or unexecuted baseline classifications and keep report outcomes aligned with the quality gate (#521–#523).
 
 ### Engineering
