@@ -33,7 +33,7 @@ while listing untracked files: <git 的警告>」。git 的警告每一行各算
 就有讀不到的未追蹤檔案、或 git 列出未追蹤檔案時有警告，或 stdout／stderr 就是自己的摘要 log 或 `.full.log`。
 
 用法：
-    python scripts/check_all.py [--against master] [--skip STEP ...] [--timeout 1800] [--log PATH]
+    python scripts/check_all.py [--against master] [--guard NODEID ...] [--skip STEP ...] [--timeout 1800] [--log PATH]
 
 Runs the full check before a PR in order and writes each step's exit code and key lines to a summary log (the single
 source of the full check).
@@ -74,12 +74,12 @@ files: <git's warning>". Each warning line from git counts as one, placed before
 git printed them; when there is more than one, the first is named and "(+N more)" follows.
 
 Exit code: 0 every step that ran exited 0; 1 some step did not or timed out (red-on-base also exits 1 when a test is
-green or skipped, so read the log to judge whether those are expected guards); 2 it could not check: the working
+green, mixed, skipped or an unmet guard); 2 it could not check: the working
 tree, HEAD, the `--against` ref or `origin/master` changed during the run, or at the start an untracked file could
 not be read or git warned while listing the untracked files, or stdout / stderr is its own summary log or `.full.log`.
 
 Usage:
-    python scripts/check_all.py [--against master] [--skip STEP ...] [--timeout 1800] [--log PATH]
+    python scripts/check_all.py [--against master] [--guard NODEID ...] [--skip STEP ...] [--timeout 1800] [--log PATH]
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ _KEYS = {
     "red_on_base": None,
 }
 # red-on-base 的每一行結果 ／ red-on-base's result lines
-_RED_ON_BASE_LINE = re.compile(r"^(red|green|skipped|hang)\s")
+_RED_ON_BASE_LINE = re.compile(r"^(red|green|skipped|hang|guard|mixed)\s")
 
 
 def steps(python: str, against: str) -> List[Tuple[str, List[str]]]:
@@ -154,7 +154,9 @@ def key_lines(name: str, output: str, failed: bool) -> List[str]:
     kept = lines if pattern is None else [line for line in lines if pattern.search(line)]
     if name == "red_on_base":
         statuses = [m.group(1) for m in map(_RED_ON_BASE_LINE.match, lines) if m]
-        counts = " ".join(f"{s}={statuses.count(s)}" for s in ("red", "green", "skipped", "hang"))
+        labels = ["red", "green", "skipped", "hang"]
+        labels.extend(s for s in ("guard", "mixed") if s in statuses)
+        counts = " ".join(f"{s}={statuses.count(s)}" for s in labels)
         kept = [counts, *kept]
     if failed and (not kept or (name == "red_on_base" and len(kept) == 1)):
         kept += lines[-TAIL_LINES:]
@@ -344,7 +346,11 @@ def main(argv: Optional[List[str]] = None, repo: str = _REPO, run: Runner = run_
     parser.add_argument("--timeout", type=float, default=1800, metavar="SECONDS",
                         help="stop a step after this long and report it as timed out (default: 1800)")
     parser.add_argument("--log", metavar="PATH", help="the summary log (default: scratch/checks-<short HEAD>.log)")
+    parser.add_argument("--guard", action="append", default=[], metavar="NODEID",
+                        help="expect this exact test or case to pass during red_on_base (repeatable)")
     args = parser.parse_args(argv)
+    if args.guard and "red_on_base" in args.skip:
+        parser.error("--guard requires red_on_base")
     head = _short_head(repo)
     log = args.log or os.path.join(repo, "scratch", f"checks-{head}.log")
     full = os.path.splitext(log)[0] + ".full.log"
@@ -385,6 +391,9 @@ def main(argv: Optional[List[str]] = None, repo: str = _REPO, run: Runner = run_
             could_not_check_reason = _describe(problems)
         else:
             for name, cmd in steps(sys.executable, args.against):
+                if name == "red_on_base":
+                    for node_id in args.guard:
+                        cmd.extend(["--guard", node_id])
                 if name in args.skip:
                     lines = [f"{name} skipped (--skip)"]
                 else:

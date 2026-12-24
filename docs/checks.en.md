@@ -8,6 +8,10 @@ English (US) ｜ [正體中文（臺灣）](checks.md)
 
 `scripts/check_new_tests_red_on_base.py`, the `red_on_base` step of `scripts/check_all.py`.
 
+Both commands accept repeated `--guard NODEID` options. Select an exact changed function only if every case should pass on the base. For a mixed function, name each passing case separately, for example `--guard 'tests/test_calc.py::test_sum[zeros]'`. List the reason in the PR. The test still runs. A guard must pass.
+
+Without an explicit guard, passing cases produce `green` or `mixed` (some cases passed), and both fail the step. A passing guard appears as `guard`. Any remaining failing cases provide `red` regression evidence. Skips, misspelled or stale selectors and incomplete runs cannot pass. Do not combine guards with `--skip red_on_base`.
+
 - When the branch changes a file under `tests/` other than `test_*.py`, such as `conftest.py`, the base uses the branch's copy too, and those results are marked `[shared test files changed]` with a note.
 - A test whose only change is its docstring does not count as changed and is not selected, and a `docstring-only:` line names it.
 - A file that fails to collect on the base no longer stops the other files and is named.

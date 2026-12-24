@@ -383,18 +383,15 @@ def test_adding_gives_the_sum(a, b, total):
 '''
 
 
-def test_a_parametrized_test_with_a_case_green_on_the_base_is_green_and_names_that_case(make_repo, tmp_path, capsys):
-    """參數化的測試算一筆：只要有一個 case 在基準上也通過，整筆就是綠的，並列出是哪個 case；原本紅的 case 蓋掉綠的，
-    整筆列成紅的。
-    A parametrized test counts as one entry: when any case also passes on the base, the entry is green and names that
-    case. Before, the red cases hid the green one and the entry was listed as red."""
+def test_a_parametrized_test_with_a_case_green_on_the_base_is_mixed(make_repo, tmp_path, capsys):
+    """混合結果仍失敗並指出通過的案例。 ／ Mixed outcomes still fail and name the passing cases."""
     repo = make_repo(tmp_path / "repo")
     (repo / "calc.py").write_text(FIXED, encoding="utf-8")
     (repo / "tests" / "test_calc.py").write_text(BASE_TESTS + PARAMETRIZED, encoding="utf-8")
     code = tool.main(["--against", "HEAD"], repo=str(repo))
     out, err = capsys.readouterr()
     assert code == 1, out + err
-    assert out.splitlines() == ["green  tests/test_calc.py::test_adding_gives_the_sum  green on the base: zeros"], out
+    assert "mixed  tests/test_calc.py::test_adding_gives_the_sum" in out and "zeros" in out and "assert -1 == 3" in out
 
 
 def test_a_parametrized_test_red_in_every_case_shows_its_first_failure(make_repo, tmp_path, capsys):
@@ -940,3 +937,32 @@ def test_waits_forever_on_the_base():
     assert "hang   tests/test_calc.py::test_waits_forever_on_the_base" in lines, captured.out
     named = [line for line in captured.err.splitlines() if line.strip().startswith("tests/test_a_sub.py: ")]
     assert len(named) == 1 and "ImportError: cannot import name 'sub'" in named[0], captured.err
+
+
+def test_only_the_explicit_passing_case_can_guard_a_mixed_function(make_repo, tmp_path, capsys):
+    repo = make_repo(tmp_path / "repo")
+    (repo / "calc.py").write_text(FIXED, encoding="utf-8")
+    (repo / "tests" / "test_calc.py").write_text(BASE_TESTS + PARAMETRIZED, encoding="utf-8")
+    node = "tests/test_calc.py::test_adding_gives_the_sum"
+    args = ["--against", "HEAD", "--guard"]
+    assert tool.main([*args, node + "[zeros]"], repo=str(repo)) == 0
+    out = capsys.readouterr().out
+    assert "guard  " + node + "[zeros]" in out and "red    " + node in out
+    assert tool.main([*args, node], repo=str(repo)) != 0
+    assert tool.main([*args, node + "[unknown]"], repo=str(repo)) != 0
+
+
+def test_an_explicit_guard_must_pass_and_cannot_hide_another_green_test(make_repo, tmp_path, capsys):
+    repo = make_repo(tmp_path / "repo")
+    path = repo / "tests" / "test_calc.py"
+    args = ["--against", "HEAD", "--guard", "tests/test_calc.py::test_contract"]
+    path.write_text(BASE_TESTS + "\ndef test_contract(): assert add(2, 0) == 2\n", encoding="utf-8")
+    assert tool.main(args, repo=str(repo)) == 0
+    assert "guard  tests/test_calc.py::test_contract" in capsys.readouterr().out
+    path.write_text(path.read_text(encoding="utf-8") + "\ndef test_other(): assert True\n", encoding="utf-8")
+    assert tool.main(args, repo=str(repo)) == 1
+    for body in ("assert False", "import pytest; pytest.skip('absent')"):
+        path.write_text(BASE_TESTS + f"\ndef test_contract(): {body}\n", encoding="utf-8")
+        assert tool.main(args, repo=str(repo)) != 0
+    path.write_text(BASE_TESTS, encoding="utf-8")
+    assert tool.main(args, repo=str(repo)) != 0

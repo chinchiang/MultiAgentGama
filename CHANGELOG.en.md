@@ -12,6 +12,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Report mixed parameter outcomes separately in red-on-base. Both check commands accept repeatable `--guard NODEID` for explicit passing behavior guards (#527).
+
 - Check JSON and SARIF verdicts against each golden step’s exit code and reconcile summary counts with final model calls (#520).
 
 - Stop golden comparison when a JSON report or summary contains an unknown verdict. Keep the original files for diagnosis (#515).
