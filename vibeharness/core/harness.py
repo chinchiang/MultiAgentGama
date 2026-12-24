@@ -4,7 +4,7 @@ import logging
 import os
 import subprocess
 import tempfile
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Dict, Optional, List, Tuple
 from rich.console import Console
 from rich.markup import escape
@@ -78,6 +78,43 @@ def sorted_call_log(call_log: List[AgentCallRecord]) -> List[AgentCallRecord]:
     return sorted(call_log, key=lambda r: (
         r.agent_id, r.prompt_sha256 or "", r.attempt, r.model_alias, r.model_name, r.mode, r.reason or "", r.cached
     ))
+
+
+@dataclass(frozen=True)
+class _ReportInputs:
+    """傳遞給 `_phase6_report` 的階段產出集合，取代過長的位置／關鍵字參數清單。
+    Collected phase artifacts passed to `_phase6_report`, replacing the long keyword-argument list."""
+    target_dir: str
+    work_dir: str
+    output_report_path: str
+    output_format: str
+    output_sarif_path: Optional[str]
+    symbols: List[Any]
+    scope: Any
+    detected_langs: List[str]
+    lang_str: str
+    scan: Any
+    static_findings: List[Any]
+    ai_components: List[str]
+    reviewer_models: List[str]
+    raw_findings: List[Any]
+    findings: List[Any]
+    debate_result: MultiModelDebateResult
+    confirmed_majority: Optional[int]
+    wb_generated: Any
+    wb_tests: List[Any]
+    wb_suite: Any
+    wb_results: List[Any]
+    cov_pct: Optional[float]
+    js_cov_pct: Optional[float]
+    wb_passed: int
+    mutation_report: Optional[MutationReport]
+    threat_report: ThreatModelReport
+    bb_tests: List[Any]
+    bb_suite: Any
+    bb_results: List[Any]
+    bb_passed: int
+    declarations: Declarations
 
 
 class VibeHarnessCommander:
@@ -371,7 +408,7 @@ class VibeHarnessCommander:
             bb_tests, bb_suite, bb_results, bb_passed = self._phase5_blackbox(
                 threat_report, base_url, symbols, work_dir, declarations, progress
             )
-            return self._phase6_report(
+            return self._phase6_report(_ReportInputs(
                 target_dir=target_dir,
                 work_dir=work_dir,
                 output_report_path=output_report_path,
@@ -403,7 +440,7 @@ class VibeHarnessCommander:
                 bb_results=bb_results,
                 bb_passed=bb_passed,
                 declarations=declarations,
-            )
+            ))
         except (Exception, KeyboardInterrupt) as exc:
             try:
                 self._write_partial_report(output_report_path, target_dir, progress, exc)
@@ -670,43 +707,40 @@ class VibeHarnessCommander:
         )
         return bb_tests, bb_suite, bb_results, bb_passed
 
-    def _phase6_report(
-        self,
-        *,
-        target_dir: str,
-        work_dir: str,
-        output_report_path: str,
-        output_format: str,
-        output_sarif_path: Optional[str],
-        symbols: List[Any],
-        scope: Any,
-        detected_langs: List[str],
-        lang_str: str,
-        scan: Any,
-        static_findings: List[Any],
-        ai_components: List[str],
-        reviewer_models: List[str],
-        raw_findings: List[Any],
-        findings: List[Any],
-        debate_result: MultiModelDebateResult,
-        confirmed_majority: Optional[int],
-        wb_generated: Any,
-        wb_tests: List[Any],
-        wb_suite: Any,
-        wb_results: List[Any],
-        cov_pct: Optional[float],
-        js_cov_pct: Optional[float],
-        wb_passed: int,
-        mutation_report: Optional[MutationReport],
-        threat_report: ThreatModelReport,
-        bb_tests: List[Any],
-        bb_suite: Any,
-        bb_results: List[Any],
-        bb_passed: int,
-        declarations: Declarations,
-    ) -> VibeHarnessSummary:
+    def _phase6_report(self, data: _ReportInputs) -> VibeHarnessSummary:
         """第 6 階段：品質閘門綜合判定、摘要組裝與報告／SARIF 輸出。
         Phase 6: Quality Gate synthesis, summary assembly, and report / SARIF output."""
+        target_dir = data.target_dir
+        work_dir = data.work_dir
+        output_report_path = data.output_report_path
+        output_format = data.output_format
+        output_sarif_path = data.output_sarif_path
+        symbols = data.symbols
+        scope = data.scope
+        detected_langs = data.detected_langs
+        lang_str = data.lang_str
+        scan = data.scan
+        static_findings = data.static_findings
+        ai_components = data.ai_components
+        reviewer_models = data.reviewer_models
+        raw_findings = data.raw_findings
+        findings = data.findings
+        debate_result = data.debate_result
+        confirmed_majority = data.confirmed_majority
+        wb_generated = data.wb_generated
+        wb_tests = data.wb_tests
+        wb_suite = data.wb_suite
+        wb_results = data.wb_results
+        cov_pct = data.cov_pct
+        js_cov_pct = data.js_cov_pct
+        wb_passed = data.wb_passed
+        mutation_report = data.mutation_report
+        threat_report = data.threat_report
+        bb_tests = data.bb_tests
+        bb_suite = data.bb_suite
+        bb_results = data.bb_results
+        bb_passed = data.bb_passed
+        declarations = data.declarations
         self.console.print(f"\n[bold blue]=== {bi('第 6 階段：Commander 品質閘門綜合判定', 'Phase 6: Commander Quality Gate Synthesis')} ===[/bold blue]")
         critical_threats = sum(1 for t in threat_report.threats if t.severity == FindingSeverity.CRITICAL)
 
