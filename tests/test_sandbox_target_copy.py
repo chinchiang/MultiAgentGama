@@ -357,6 +357,60 @@ def test_map_copy_paths_back_handles_adversarial_backslashes_and_slashes_in_line
     )
 
 
+def test_map_copy_paths_back_preserves_windows_root_file_url_and_linear_separator_scan():
+    """Windows 上 `file:///vibe_target_.../app/a.mjs`（副本目錄緊接在 `file:///` 後面）必須還原成
+    `file:///C:/work/app/a.mjs`，不可把 `file://` 的兩個斜線吃掉而變成 `file:C:\\work\\app\\a.mjs`；
+    同時對長串連續分隔符加未命中尾端也必須維持線性掃描時間。
+    On Windows, `file:///vibe_target_.../app/a.mjs` (copy token directly after `file:///`) must map back to
+    `file:///C:/work/app/a.mjs` instead of consuming the `//` of `file://` into `file:C:\\work\\app\\a.mjs`,
+    and long runs of separators followed by a mismatch must still scan in linear time."""
+    import time
+    from vibeharness.core.sandbox import map_copy_paths_back
+
+    # 副本目錄緊接在 file:/// 後面（Windows 與 POSIX 皆保留 file:// URL 格式與正斜線）
+    # Copy token immediately after file:/// (both Windows and POSIX preserve file:// URL format and forward slashes)
+    assert map_copy_paths_back(
+        "at file:///vibe_target_q1/app/a.mjs:10:2",
+        "C:\\T\\vibe_target_q1",
+        "app",
+        "C:\\work\\app",
+        windows=True,
+    ) == "at file:///C:/work/app/a.mjs:10:2"
+    assert map_copy_paths_back(
+        "at FILE:////vibe_target_q1/app/sub/a.mjs",
+        "C:\\T\\vibe_target_q1",
+        "app",
+        "C:\\work\\app",
+        windows=True,
+    ) == "at file:///C:/work/app/sub/a.mjs"
+    assert map_copy_paths_back(
+        "at file:///vibe_target_q1/app/a.mjs",
+        "/tmp/vibe_target_q1",
+        "app",
+        "/real/app",
+        windows=False,
+    ) == "at file:///real/app/a.mjs"
+    # file:// 只有兩個斜線時，token 位於主機名稱位置，不可破壞 file:// 前綴
+    # With only two slashes after file:, the token is in the URL host position and must not corrupt file://
+    assert map_copy_paths_back(
+        "file://vibe_target_q1/app/a.mjs",
+        "C:\\T\\vibe_target_q1",
+        "app",
+        "C:\\work\\app",
+        windows=True,
+    ) == "file://vibe_target_q1/app/a.mjs"
+
+    # 長串分隔符未命中但後面同時出現 token 與 name：單向線性掃描不可退化成 O(N^2)
+    # Long separator run followed by a mismatch while token and name appear later: single-pass scan must stay O(N)
+    adversarial_slash = "/" * 20000 + "x vibe_target_q1 app"
+    adversarial_bslash = "\\" * 20000 + "x vibe_target_q1 app"
+    t0 = time.perf_counter()
+    assert map_copy_paths_back(adversarial_slash, "/tmp/vibe_target_q1", "app", "/real/app", windows=False) == adversarial_slash
+    assert map_copy_paths_back(adversarial_bslash, "C:\\T\\vibe_target_q1", "app", "C:\\work\\app", windows=True) == adversarial_bslash
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.2, f"map_copy_paths_back took {elapsed:.3f}s on long separator runs"
+
+
 def test_link_node_modules_refuses_symlinks(tmp_path):
     """本機 Node 沙盒的 link_node_modules 與 Docker 沙盒一致，拒絕指向外部目錄的 node_modules 符號連結。
     The local Node sandbox's link_node_modules matches the Docker sandbox by refusing symlinked node_modules."""
