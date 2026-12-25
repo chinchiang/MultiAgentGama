@@ -248,15 +248,13 @@ runs:
         python -I -m venv "$venv"
         if [ -x "$venv/Scripts/python.exe" ]; then
           venv_bin="$venv/Scripts"
-          venv_python="$venv/Scripts/python.exe"
         else
           venv_bin="$venv/bin"
-          venv_python="$venv/bin/python"
         fi
-        "$venv_python" -I -m pip install --quiet --require-hashes -r "$GITHUB_ACTION_PATH/requirements.lock" \
+        PATH="$venv_bin:$PATH" python -I -m pip install --quiet --require-hashes -r "$GITHUB_ACTION_PATH/requirements.lock" \
           -r "$GITHUB_ACTION_PATH/requirements-build.txt"
-        "$venv_python" -I -m pip install --quiet --no-deps --no-build-isolation "$src"
-        "$venv_python" -I -m pip check
+        PATH="$venv_bin:$PATH" python -I -m pip install --quiet --no-deps --no-build-isolation "$src"
+        PATH="$venv_bin:$PATH" python -I -m pip check
         printf 'venv-bin=%s\n' "$venv_bin" >> "$GITHUB_OUTPUT"
 
     - name: Build the Docker sandbox images ／ 建置 Docker 沙盒映像
