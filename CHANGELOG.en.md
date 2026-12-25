@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Harden `action.yml`: fail loudly with exit 5 when `VH_VENV_BIN` is missing or not a directory instead of falling back to runner Python, invoke the isolated venv Python directly during install without mutating `PATH`, and sanitize CR/LF before emitting `::error::` annotations in `prep`, `Install`, `audit`, and the embedded Docker config script (#550).
+
 - A response cache entry that exceeds the JSON decoder’s nesting limit counts as a miss. With `--cache-only`, the gateway makes no provider request.
 
 - Preserve the original audit error or Ctrl+C when partial report generation, writing or notification fails. Clean up temporary files after serialization failures. The warning changed from `Could not write the partial report to {}` to `Partial report handling failed, check the output file` followed by the exception type.

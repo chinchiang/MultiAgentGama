@@ -750,3 +750,99 @@ def test_tests_workflow_limits_buildx_cache_to_master_pushes():
             f"&& matrix.python-version == '3.12' && 'type=gha,mode=max,scope={scope},ignore-error=true' || '' }}"
         )
         assert expected in text, f"missing master-only cache-to guard for {scope}"
+
+
+@needs_bash
+@pytest.mark.parametrize("venv_bin", ["", "nonexistent-venv-dir"])
+def test_action_audit_step_fails_loudly_when_vh_venv_bin_is_missing(tmp_path, venv_bin):
+    """audit step 缺少或無效的 VH_VENV_BIN 時必須以 exit 5 與 ::error:: 明確失敗，不得靜默沿用 runner 預設環境（#550）。
+    The audit step must fail loudly with exit 5 and ::error:: when VH_VENV_BIN is empty or missing instead of
+    silently falling back to the runner's default Python environment (#550)."""
+    lines = _step("audit")["run"].splitlines()
+    end = next(i for i, line in enumerate(lines) if "extra-args-split-begin" in line)
+    prefix = "\n".join(lines[:end]) + "\necho FELL_THROUGH\n"
+    out_file = tmp_path / "gh_out"
+    summary_file = tmp_path / "gh_summary"
+    val = str(tmp_path / venv_bin) if venv_bin else ""
+    res = subprocess.run(
+        [_BASH, "-c", prefix],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_env(
+            tmp_path,
+            VH_VENV_BIN=val,
+            GITHUB_OUTPUT=str(out_file),
+            GITHUB_STEP_SUMMARY=str(summary_file),
+        ),
+    )
+    assert res.returncode == 5, res.stdout + res.stderr
+    assert "::error::" in res.stdout and "VH_VENV_BIN" in res.stdout
+    assert "FELL_THROUGH" not in res.stdout
+    assert "verdict=ERROR" in out_file.read_text(encoding="utf-8")
+
+
+@needs_bash
+def test_action_shell_errors_sanitize_newlines_against_command_injection(tmp_path):
+    """action.yml 的 prep 與 audit shell 錯誤註解在印出 ::error:: 前必須消毒換行字元，避免 workflow command injection（#550）。
+    action.yml's prep and audit shell error annotations must strip newlines before printing ::error:: to prevent
+    workflow command injection (#550)."""
+    prep = subprocess.run(
+        [_BASH, "-c", _step("prep")["run"]],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_env(
+            tmp_path,
+            VH_FAIL_ON="bad\n::add-mask::injected",
+            VH_MUTATION="",
+            VH_SANDBOX="local_subprocess",
+            VH_MODE="mock",
+            VH_FORMAT="md",
+            VH_MAX_CALLS="",
+            VH_MAX_FILES="",
+            VH_OUTPUT="",
+            VH_SARIF="",
+        ),
+    )
+    assert prep.returncode == 5, prep.stdout + prep.stderr
+    prep_lines = [line for line in prep.stdout.splitlines() if line.strip()]
+    assert len(prep_lines) == 1 and prep_lines[0].startswith("::error::")
+    assert not any(line.startswith("::add-mask::") for line in prep_lines)
+
+    audit = subprocess.run(
+        [_BASH, "-c", _audit_config_block(tmp_path)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_env(tmp_path, VH_EXTRA="'unclosed\n::add-mask::injected"),
+    )
+    assert audit.returncode == 5, audit.stdout + audit.stderr
+    audit_lines = [line for line in audit.stdout.splitlines() if line.strip()]
+    assert len(audit_lines) == 1 and audit_lines[0].startswith("::error::")
+    assert not any(line.startswith("::add-mask::") for line in audit_lines)
+
+
+def test_action_docker_config_snippet_sanitizes_error_newlines(tmp_path):
+    """action.yml 內嵌的 Docker 設定複製腳本印出 ::error:: 前必須消毒路徑與錯誤訊息中的換行（#550）。
+    action.yml's embedded Docker config-copy Python snippet must sanitize newlines in paths and errors before
+    printing ::error:: (#550)."""
+    script = tmp_path / "docker_cfg.py"
+    script.write_text(_sandbox_config_snippet(), encoding="utf-8")
+    args_file = tmp_path / "args"
+    args_file.write_text("--config\0missing\n::add-mask::injected.yaml\0", encoding="utf-8")
+    res = subprocess.run(
+        [sys.executable, str(script), str(args_file), str(tmp_path / "out.yaml")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_env(tmp_path, VH_FAIL_ON="needs-fixes"),
+    )
+    assert res.returncode == 5, res.stdout + res.stderr
+    lines = [line for line in res.stdout.splitlines() if line.strip()]
+    assert len(lines) == 1 and lines[0].startswith("::error::")
+    assert not any(line.startswith("::add-mask::") for line in lines)

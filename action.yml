@@ -157,7 +157,9 @@ runs:
         # 在安裝與建置 Docker 映像之前就驗證（純 bash），打錯字不會等到建置或整個稽核之後才失敗
         # Validated before the install and the Docker image build (plain bash), so a typo never fails only after a build or a whole audit
         vh_fail5() {
-          echo "::error::$1"
+          local msg=${1//$'\r'/ }
+          msg=${msg//$'\n'/ }
+          printf '::error::%s\n' "$msg"
           [ -n "${GITHUB_OUTPUT:-}" ] && printf 'verdict=ERROR\nexit-code=5\nreport=\nsarif=\n' >> "$GITHUB_OUTPUT"
           [ -n "${GITHUB_STEP_SUMMARY:-}" ] && printf '## VibeHarness-MAS: ERROR (exit 5)\n沒有寫出報告 ／ No report was written\n' >> "$GITHUB_STEP_SUMMARY"
           exit 5
@@ -226,7 +228,10 @@ runs:
         # Python environment and workspace stay untouched.
         if [ -z "$GITHUB_ACTION_PATH" ] || [ ! -f "$GITHUB_ACTION_PATH/pyproject.toml" ] \
           || [ ! -f "$GITHUB_ACTION_PATH/requirements.lock" ] || [ ! -f "$GITHUB_ACTION_PATH/requirements-build.txt" ]; then
-          echo "::error::VibeHarness-MAS action sources not found at GITHUB_ACTION_PATH='$GITHUB_ACTION_PATH' (ref '${VH_ACTION_REF:-<none>}')"
+          msg="VibeHarness-MAS action sources not found at GITHUB_ACTION_PATH='$GITHUB_ACTION_PATH' (ref '${VH_ACTION_REF:-<none>}')"
+          msg=${msg//$'\r'/ }
+          msg=${msg//$'\n'/ }
+          printf '::error::%s\n' "$msg"
           [ -n "${GITHUB_OUTPUT:-}" ] && printf 'verdict=ERROR\nexit-code=5\nreport=\nsarif=\n' >> "$GITHUB_OUTPUT"
           [ -n "${GITHUB_STEP_SUMMARY:-}" ] && printf '## VibeHarness-MAS: ERROR (exit 5)\n沒有寫出報告 ／ No report was written\n' >> "$GITHUB_STEP_SUMMARY"
           exit 5
@@ -243,14 +248,15 @@ runs:
         python -I -m venv "$venv"
         if [ -x "$venv/Scripts/python.exe" ]; then
           venv_bin="$venv/Scripts"
+          venv_python="$venv/Scripts/python.exe"
         else
           venv_bin="$venv/bin"
+          venv_python="$venv/bin/python"
         fi
-        export PATH="$venv_bin:$PATH"
-        python -I -m pip install --quiet --require-hashes -r "$GITHUB_ACTION_PATH/requirements.lock" \
+        "$venv_python" -I -m pip install --quiet --require-hashes -r "$GITHUB_ACTION_PATH/requirements.lock" \
           -r "$GITHUB_ACTION_PATH/requirements-build.txt"
-        python -I -m pip install --quiet --no-deps --no-build-isolation "$src"
-        python -I -m pip check
+        "$venv_python" -I -m pip install --quiet --no-deps --no-build-isolation "$src"
+        "$venv_python" -I -m pip check
         printf 'venv-bin=%s\n' "$venv_bin" >> "$GITHUB_OUTPUT"
 
     - name: Build the Docker sandbox images ／ 建置 Docker 沙盒映像
@@ -288,9 +294,17 @@ runs:
         VH_SANDBOX: ${{ inputs.sandbox }}
         VH_VENV_BIN: ${{ steps.Install.outputs.venv-bin }}
       run: |
-        # 只在這個 audit step 內把獨立 venv 放進 PATH 前段，不污染呼叫端後續 step 的全域 Python 環境
-        # Prepend the isolated venv to PATH only for this audit step so subsequent caller steps stay untouched
-        [ -n "${VH_VENV_BIN:-}" ] && export PATH="$VH_VENV_BIN:$PATH"
+        # 只在這個 audit step 內把獨立 venv 放進 PATH 前段，不污染呼叫端後續 step 的全域 Python 環境；
+        # 若 VH_VENV_BIN 缺失或不是有效目錄，直接以 exit 5 失敗，絕不靜默沿用 runner 預設 Python
+        # Prepend the isolated venv to PATH only for this audit step so subsequent caller steps stay untouched;
+        # fail loudly with exit 5 if VH_VENV_BIN is empty or not a directory instead of falling back to runner Python
+        if [ -z "${VH_VENV_BIN:-}" ] || [ ! -d "$VH_VENV_BIN" ]; then
+          printf '::error::isolated venv path VH_VENV_BIN is missing or not a directory\n'
+          [ -n "${GITHUB_OUTPUT:-}" ] && printf 'verdict=ERROR\nexit-code=5\nreport=\nsarif=\n' >> "$GITHUB_OUTPUT"
+          [ -n "${GITHUB_STEP_SUMMARY:-}" ] && printf '## VibeHarness-MAS: ERROR (exit 5)\n沒有寫出報告 ／ No report was written\n' >> "$GITHUB_STEP_SUMMARY"
+          exit 5
+        fi
+        export PATH="$VH_VENV_BIN:$PATH"
         # fail-on、mutation、sandbox、mode、format 與數值 input 已在 prep step（安裝與建置之前）驗證過
         # fail-on, mutation, sandbox, mode, format and the numeric inputs were validated by the prep step (before the install and build)
         # 以下的每個 python 呼叫都帶 -I（忽略工作目錄、PYTHONPATH 與 PYTHONUSERBASE）：受稽核的 checkout 放的
@@ -305,7 +319,12 @@ runs:
           [ -n "${GITHUB_STEP_SUMMARY:-}" ] && printf '## VibeHarness-MAS: ERROR (exit 5)\n沒有寫出報告 ／ No report was written\n' >> "$GITHUB_STEP_SUMMARY"
           exit 5
         }
-        vh_fail5() { echo "::error::$1"; vh_error_outputs; }
+        vh_fail5() {
+          local msg=${1//$'\r'/ }
+          msg=${msg//$'\n'/ }
+          printf '::error::%s\n' "$msg"
+          vh_error_outputs
+        }
         vh_tmp=$(mktemp -d "$RUNNER_TEMP/vibeharness-audit-XXXXXX") || vh_fail5 "could not create temporary audit directory"
         python -I -c 'import shlex, sys; sys.stdout.write("".join(a + "\0" for a in shlex.split(sys.argv[1])))' "$VH_EXTRA" > "$vh_tmp/vh_extra_args" \
           || vh_fail5 "extra-args could not be parsed: $VH_EXTRA"
@@ -346,6 +365,7 @@ runs:
         import os, sys, yaml
         from vibeharness.action_runner import config_from_extra_args
         from vibeharness.core.llm_gateway import DEFAULT_CONFIG_PATH
+        from vibeharness.core.sanitize import log_safe
         with open(sys.argv[1], encoding="utf-8") as f:
             raw = f.read()
         args = raw.split("\0")[:-1] if raw.endswith("\0") else (raw.split("\0") if raw else [])
@@ -355,12 +375,12 @@ runs:
             with open(base, encoding="utf-8") as f:
                 config = yaml.safe_load(f)
         except (OSError, yaml.YAMLError) as e:
-            print(f"::error::could not read config '{base}': {e}", flush=True)
+            print(f"::error::could not read config '{log_safe(base)}': {log_safe(str(e))}", flush=True)
             sys.exit(5)
         if config is None:
             config = {}
         if not isinstance(config, dict) or not isinstance(config.get("global") or {}, dict):
-            print(f"::error::config '{base}' must be a YAML mapping with a mapping 'global' section", flush=True)
+            print(f"::error::config '{log_safe(base)}' must be a YAML mapping with a mapping 'global' section", flush=True)
             sys.exit(5)
         # JS／TS 測試也進 docker：底稿的 sandbox_node_provider: local_subprocess 不能把它們留在 runner 上
         # JS / TS tests go to docker too: a base's sandbox_node_provider: local_subprocess must not keep them on the runner
