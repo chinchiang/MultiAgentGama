@@ -852,3 +852,24 @@ def test_sarif_uses_only_executed_blackbox_failures(tmp_path):
                _hardening_recommendation("BB-2", "THREAT-REAL").model_copy(update={"status": TestStatus.SKIPPED})]
     sarif = ReportGenerator().generate_sarif_report(summary, debate, threats, [], results, str(tmp_path))
     assert json.loads(sarif)["runs"][0]["results"] == []
+
+
+def test_one_audit_projects_consistent_json_summary_and_sarif(tmp_path, monkeypatch):
+    """用同次離線稽核核對三種輸出。 ／ Compare three projections of a single offline audit."""
+    target = tmp_path / "app.py"
+    target.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    full, short, sarif = (tmp_path / name for name in ("full.json", "short.json", "results.sarif"))
+    rc = _run_cli(monkeypatch, "-m", "mock", "-t", str(target), "--config", DEFAULT_CONFIG_PATH,
+                  "--format", "json", "-o", str(full), "--summary-json", str(short), "--sarif", str(sarif))
+    audit = json.loads(full.read_text(encoding="utf-8"))["summary"]
+    summary = json.loads(short.read_text(encoding="utf-8"))
+    run = json.loads(sarif.read_text(encoding="utf-8"))["runs"][0]
+    assert summary["exit_code"] == rc
+    assert summary["verdict"] == audit["overall_status"] == run["properties"]["overall_status"]
+    assert summary["execution_mode"] == audit["run"]["execution_mode"] == "mock"
+    assert summary["version"] == audit["run"]["harness_version"]
+    assert summary["inconclusive_reasons"] == audit["inconclusive_reasons"]
+    assert summary["missing_target_packages"] == audit["missing_target_packages"]
+    assert summary["hardening_recommendations"] == audit["blackbox_hardening_recommendations"]
+    assert summary["new_hardening_recommendations"] == audit["new_blackbox_hardening_recommendations"]
+    assert summary["model_calls"]["simulated"] == len(audit["agent_calls"]) > 0
