@@ -16,6 +16,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - Harden `action.yml` with private `mktemp -d` directories, an isolated `venv` scoped to the audit step, and `docker_network: none` whenever `--base-url` is not set; sanitize `::error::` annotations in `action_runner` with `log_safe`; restrict CI Buildx `cache-to` writes to `master` pushes (#532).
 
+- Join `mutation.eligible_tests` by `test_id` instead of positional zip; merge `Class.method` with unqualified `method` in the same file during deduplication while keeping distinct classes apart; precompute BM25 IDF in `declarations._Index`; group `harness._phase6_report` arguments into `_ReportInputs` (#533).
+
 - Require failed black-box results for breach and hardening counts. Ignore ambiguous or unexecuted baseline classifications and keep report outcomes aligned with the quality gate (#521–#523).
 
 ### Engineering

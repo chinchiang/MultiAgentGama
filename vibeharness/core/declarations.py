@@ -296,21 +296,35 @@ class _Index:
         self.plain = [Counter(_terms(f"{p.heading}\n{p.text}", cjk=False)) for p in passages]
         self.bigrams = [Counter(_terms(_cjk_only(f"{p.heading}\n{p.text}"), cjk=True)) for p in passages]
         self.clause_ids = [clause_id(p) for p in passages]
+        self._cjk_counts = [p + b for p, b in zip(self.plain, self.bigrams, strict=True)]
+        self._plain_stats = self._precompute(self.plain)
+        self._cjk_stats = self._precompute(self._cjk_counts)
+
+    @staticmethod
+    def _precompute(counts: List[Counter[str]]) -> Tuple[List[int], float, Dict[str, float]]:
+        """預先計算各段落長度、平均長度與每個詞的 IDF，避免每次查詢重算。
+        Precompute passage lengths, average length and per-term IDF once so queries do not recompute them."""
+        lengths = [sum(c.values()) for c in counts]
+        n = len(counts)
+        average = (sum(lengths) / n) if n and sum(lengths) else 1.0
+        df_map: Counter[str] = Counter()
+        for c in counts:
+            df_map.update(c.keys())
+        idf = {term: math.log(1 + (n - df + 0.5) / (df + 0.5)) for term, df in df_map.items()}
+        return lengths, average, idf
 
     def ranked(self, query: str) -> List[int]:
         """分數大於 0 的段落編號，依分數高到低，同分時文件裡較前面的優先。
         The indices of the passages scoring above 0, by descending score, ties going to the earlier passage."""
         cjk = bool(_CJK.search(query))
-        counts = [p + b for p, b in zip(self.plain, self.bigrams, strict=True)] if cjk else self.plain
-        lengths = [sum(c.values()) for c in counts]
+        counts = self._cjk_counts if cjk else self.plain
+        lengths, average, idf_map = self._cjk_stats if cjk else self._plain_stats
         n = len(counts)
-        average = (sum(lengths) / n) if n and sum(lengths) else 1.0
         scores = [0.0] * n
         for term in set(_terms(query, cjk)):
-            df = sum(1 for c in counts if term in c)
-            if not df:
+            idf = idf_map.get(term)
+            if idf is None:
                 continue
-            idf = math.log(1 + (n - df + 0.5) / (df + 0.5))
             for i, c in enumerate(counts):
                 tf = c.get(term, 0)
                 if tf:

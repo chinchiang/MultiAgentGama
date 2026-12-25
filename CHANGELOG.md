@@ -16,6 +16,8 @@
 
 - 強化 `action.yml` 改用 `mktemp -d` 私有暫存目錄與獨立 `venv` 安裝鎖檔相依套件、在未指定 `--base-url` 時一律關閉 Docker 容器網路，`action_runner` 印出 `::error::` 前以 `log_safe` 消毒換行，並將 CI 的 Buildx `cache-to` 限縮於 `master` 推送（#532）。
 
+- `mutation.eligible_tests` 改以 `test_id` 對應結果而非位置 zip；去重比對將同檔案的 `Class.method` 與 `method` 視為同符號（不同類別仍維持分開）；`declarations._Index` 預先快取 BM25 IDF；重構 `harness._phase6_report` 以 `_ReportInputs` 取代長關鍵字參數清單（#533）。
+
 - 黑箱測試須確實失敗才計入資安突破或強化建議。基準線略過分類不明或未執行的紀錄，報告與品質閘門採用相同的判定（#521–#523）。
 
 ### 工程

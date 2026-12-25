@@ -187,10 +187,14 @@ def select_sites(groups: Dict[Tuple[str, str], List[MutationSite]], limit: int) 
 
 
 def eligible_tests(tests: Sequence[GeneratedTest], results: Sequence[TestExecutionResult]) -> List[GeneratedTest]:
-    """已通過的 Python 白箱測試（單元／性質）：變異體只用它們。
-    The PASSED Python white-box tests (unit / property): the only ones mutants are run against."""
-    return [t for t, r in zip(tests, results, strict=False)
-            if r.status == TestStatus.PASSED and t.language == "python" and t.test_type in ELIGIBLE_TEST_TYPES]
+    """已通過的 Python 白箱測試（單元／性質）：變異體只用它們。以 `test_id` 對應結果，不依賴串列順序。
+    The PASSED Python white-box tests (unit / property): the only ones mutants are run against. Joined by
+    `test_id` rather than positional zip so order differences cannot misalign tests and results."""
+    passed_ids = {r.test_id for r in results if r.status == TestStatus.PASSED}
+    return [
+        t for t in tests
+        if t.test_id in passed_ids and t.language == "python" and t.test_type in ELIGIBLE_TEST_TYPES
+    ]
 
 
 def _read(path: str) -> str:
