@@ -9,8 +9,9 @@ explanation instead of crashing before main() with Python's default 1 (= NEEDS_F
 import argparse
 import importlib
 import logging
-import sys
 import os
+import sys
+import tempfile
 import traceback
 from typing import TYPE_CHECKING, Any, List, NoReturn, Optional
 from vibeharness.core.settings import DEFAULT_CONFIG_PATH, DISCOVERED_CONFIG_NAMES, check_output_paths, resolve_config
@@ -161,14 +162,40 @@ def verdict_exit_code(overall_status: str) -> int:
 
 
 def _writable_location(path: str) -> bool:
-    """當 `path` 可被建立或覆寫時為 True：其目錄存在且可寫入。
-    True when `path` can be created or overwritten: its directory exists and is writable."""
+    """當 `path` 可被建立或覆寫時為 True：其目錄存在且可寫入，且目標本身不是符號連結或目錄。
+    True when `path` can be created or overwritten: its directory exists and is writable, and the target itself
+    is neither a symlink nor a directory."""
     target = os.path.abspath(path)
-    if os.path.isdir(target):
+    if os.path.islink(target) or os.path.isdir(target):
         return False
     if os.path.exists(target):
         return os.access(target, os.W_OK)
     return os.access(os.path.dirname(target) or os.curdir, os.W_OK)
+
+
+def _write_output_file(path: str, content: str) -> None:
+    """以原子方式寫出文字檔，拒絕符號連結、目錄與非一般檔案，避免不可信目錄中的符號連結覆寫任意檔案。
+    Atomically writes a text file, refusing symlinks, directories and non-regular files so a symlink planted in an
+    untrusted directory cannot overwrite an arbitrary file."""
+    target = os.path.abspath(path)
+    if os.path.islink(target):
+        raise OSError(f"refusing to write through symlink: {path}")
+    if os.path.isdir(target):
+        raise IsADirectoryError(f"cannot write output to directory: {path}")
+    if os.path.lexists(target) and not os.path.isfile(target):
+        raise OSError(f"refusing to write to non-regular file: {path}")
+    parent = os.path.dirname(target) or os.curdir
+    fd, tmp_path = tempfile.mkstemp(prefix=".vh_out_", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _crash_exit(stage_zh: str, stage_en: str, exc: BaseException) -> NoReturn:
@@ -734,8 +761,7 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         try:
             estimate = estimate_run(commander, target_path)
             if args.format == "json":
-                with open(output_path, "w", encoding="utf-8") as f:
-                    f.write(estimate.model_dump_json(indent=2))
+                _write_output_file(output_path, estimate.model_dump_json(indent=2))
                 print(bi(f"估算已寫入 {output_path}", f"Estimate written to {output_path}"))
             else:
                 print("\n".join(estimate_lines(estimate)))
@@ -778,11 +804,13 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
 
     if args.summary_json:
         try:
-            with open(args.summary_json, "w", encoding="utf-8") as f:
-                f.write(_summary_json(
+            _write_output_file(
+                args.summary_json,
+                _summary_json(
                     summary, commander.gateway.execution_mode, commander.sandbox_provider,
                     commander.sandbox_node_provider, _sandbox_policy(settings, args.sandbox),
-                ))
+                ),
+            )
         except OSError as e:
             # 報告已經寫好：摘要寫不出來只是警告，不改變判定的 exit code
             # The report is already written: a summary that cannot be written is only a warning and keeps the verdict's exit code

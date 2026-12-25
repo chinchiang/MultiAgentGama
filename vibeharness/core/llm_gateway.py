@@ -1,8 +1,9 @@
 import datetime as _dt
 import hashlib
 import json
-import os
 import logging
+import os
+import re
 import tempfile
 import threading
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from typing import Callable, Dict, Any, Mapping, Optional, List
 import yaml  # noqa: F401
 
 from vibeharness.core.models import AgentCallRecord, CallKind
+from vibeharness.core.untrusted_io import MAX_REPORT_BYTES, read_untrusted_bytes
 # 模型呼叫走 core/transport.py 的接縫；只有那裡知道 litellm ／ model calls go through the seam in core/transport.py; only it knows litellm
 from vibeharness.core.transport import LiteLLMTransport, ModelRequest, ModelTransport
 # 回答的解析與形狀檢查在 core/model_output.py；REASON_NOT_VALID_JSON 以舊名稱重新匯出
@@ -89,16 +91,19 @@ class ResponseCache:
         return hashlib.sha256(parts.encode("utf-8")).hexdigest()
 
     def lookup(self, cache_key: str) -> Optional[Dict[str, Any]]:
-        """快取目錄裡這把鍵的項目；沒有快取目錄、沒有檔案、檔案毀損或形狀不對（不是物件、`raw_text` 不是字串）時為 None。
-        The entry stored under the key in the cache directory; None without a cache directory, without a file, or for a
-        corrupt or wrongly shaped file (not an object, `raw_text` not a string)."""
-        if not self.cache_dir:
+        """快取目錄裡這把鍵的項目；沒有快取目錄、鍵格式不合法、沒有檔案、是符號連結／非一般檔案、超過大小上限，
+        或檔案毀損／形狀不對（不是物件、`raw_text` 不是字串）時為 None。
+        The entry stored under the key in the cache directory; None without a cache directory, for an invalid key,
+        without a file, for a symlink / non-regular / oversized file, or for a corrupt or wrongly shaped file."""
+        if not self.cache_dir or not isinstance(cache_key, str) or not re.fullmatch(r"[0-9a-f]{64}", cache_key):
             return None
         path = os.path.join(self.cache_dir, f"{cache_key}.json")
+        data, reason, _ = read_untrusted_bytes(path, max_bytes=MAX_REPORT_BYTES)
+        if data is None or reason is not None:
+            return None
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                entry = json.load(f)
-        except (OSError, ValueError):
+            entry = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
             return None
         return entry if isinstance(entry, dict) and isinstance(entry.get("raw_text"), str) else None
 
