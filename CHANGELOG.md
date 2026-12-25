@@ -8,6 +8,8 @@
 
 ### 修正
 
+- 產生、寫入部分報告或顯示通知失敗時，保留原始稽核錯誤或 Ctrl+C 中斷。序列化失敗後也會清理暫存檔。 警告由 `Could not write the partial report to {}` 改為 `Partial report handling failed, check the output file`，後附例外類型。
+
 - 修正 `map_copy_paths_back` 在不可信測試輸出含有大量連續反斜線或斜線時的正規表達式回溯爆炸（ReDoS），改以無重疊錨點與線性往左掃描確保 $O(N)$ 時間複雜度（#530）。
 
 - 強化 CLI 輸出寫入（`--estimate --format json`、`--summary-json`）改採原子寫入並拒絕符號連結；`api_base` 與 `--base-url` 拒絕雲端中繼資料與 link-local 位址、`extra_params` 封鎖 `extra_query`、`ResponseCache.lookup` 驗證快取鍵格式並以 `read_untrusted_bytes` 拒絕符號連結；本機 Node 沙盒的 `link_node_modules` 拒絕符號連結；收緊 `codecheck` 對 Python 自省函式／屬性、`while False` 與 JS `data:`／跳脫字元／別名動態執行的前檢（#531）。
