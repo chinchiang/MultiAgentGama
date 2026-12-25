@@ -6,6 +6,8 @@ Before changing code, read `CODING_STANDARDS.en.md` (the rules review applies; `
 
 Pushing a `v*` tag publishes to PyPI, and PyPI versions are immutable: tag only when the user explicitly asks for that release.
 
+Write local handoffs, architecture reviews, and scratch outputs under `scratch/` at the primary checkout's repo root, and keep them untracked.
+
 Hooks in `.claude/hooks/` guard Bash commands: `.claude/hooks/guard_pr_placeholder.py` checks any command whose text holds `gh` then `pr` (write such text into files with the Write/Edit tools; its docstring lists the allowed forms and `# placeholder-ok`), and `.claude/hooks/guard_discard.py` denies git commands that would drop uncommitted work.
 
 ## Agent skills
