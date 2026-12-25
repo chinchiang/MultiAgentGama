@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Preserve the original audit error or Ctrl+C when partial report generation, writing or notification fails. Clean up temporary files after serialization failures. The warning changed from `Could not write the partial report to {}` to `Partial report handling failed, check the output file` followed by the exception type.
+
 - Require failed black-box results for breach and hardening counts. Ignore ambiguous or unexecuted baseline classifications and keep report outcomes aligned with the quality gate (#521–#523).
 
 ### Engineering

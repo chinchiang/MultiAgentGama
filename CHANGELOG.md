@@ -8,6 +8,8 @@
 
 ### 修正
 
+- 產生、寫入部分報告或顯示通知失敗時，保留原始稽核錯誤或 Ctrl+C 中斷。序列化失敗後也會清理暫存檔。 警告由 `Could not write the partial report to {}` 改為 `Partial report handling failed, check the output file`，後附例外類型。
+
 - 黑箱測試須確實失敗才計入資安突破或強化建議。基準線略過分類不明或未執行的紀錄，報告與品質閘門採用相同的判定（#521–#523）。
 
 ### 工程

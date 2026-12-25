@@ -347,10 +347,8 @@ class VibeHarnessCommander:
             border_style="cyan"
         ))
 
-        # 凡是當機時原本會被丟掉的內容（已付費的模型回答、已執行的測試），都會在錯誤往外傳遞之前
-        # 寫成部分 JSON 報告，放在要求的輸出檔旁邊
-        # Everything a crash would otherwise throw away (paid-for model answers, executed tests) is
-        # written as a partial JSON report next to the requested output before the error propagates
+        # 發生錯誤時，盡可能把已取得的模型回答與測試結果存成部分 JSON 報告。
+        # On failure, try to save model answers and test results in a partial JSON report.
         progress: Dict[str, Any] = {"phase": 0}
         try:
             work_dir, symbols, scope, routes, detected_langs, lang_str, scan, static_findings, ai_components = (
@@ -407,7 +405,15 @@ class VibeHarnessCommander:
                 declarations=declarations,
             )
         except (Exception, KeyboardInterrupt) as exc:
-            self._write_partial_report(output_report_path, target_dir, progress, exc)
+            try:
+                self._write_partial_report(output_report_path, target_dir, progress, exc)
+            except Exception as secondary:
+                # 保存證據或顯示通知失敗時，保留原始例外，避免記錄敏感的錯誤內容。
+                # Preserve the original exception and keep sensitive secondary details out of logs.
+                logger.warning(
+                    bi("部分報告處理失敗，請確認輸出檔", "Partial report handling failed, check the output file")
+                    + " (%s)", type(secondary).__name__,
+                )
             raise
 
     def _phase1_extract(
@@ -911,14 +917,12 @@ class VibeHarnessCommander:
                 json.dump(payload, f, indent=2, ensure_ascii=False, default=str)
             os.replace(tmp_path, path)
             tmp_path = None
-        except OSError as e:
+        finally:
             if tmp_path:
                 try:
                     os.remove(tmp_path)
                 except OSError:
                     pass
-            logger.warning(bi(f"無法把部分報告寫入 {path}", f"Could not write the partial report to {path}") + f": {e}")
-            return
         self.console.print(
             "[yellow][!] "
             + bi(f"執行在第 {payload['phase_reached']} 階段停止（{type(exc).__name__}）；部分結果已寫入 {escape(path)}",
