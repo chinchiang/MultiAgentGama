@@ -204,7 +204,7 @@ jobs:
           tags: vibeharness-sandbox:latest
           load: true
           cache-from: type=gha,scope=sandbox-python
-          cache-to: ${{ matrix.python-version == '3.12' && 'type=gha,mode=max,scope=sandbox-python,ignore-error=true' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.python-version == '3.12' && 'type=gha,mode=max,scope=sandbox-python,ignore-error=true' || '' }}
       - if: runner.os == 'Linux'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -213,7 +213,7 @@ jobs:
           tags: vibeharness-sandbox-node:latest
           load: true
           cache-from: type=gha,scope=sandbox-node
-          cache-to: ${{ matrix.python-version == '3.12' && 'type=gha,mode=max,scope=sandbox-node,ignore-error=true' || '' }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && matrix.python-version == '3.12' && 'type=gha,mode=max,scope=sandbox-node,ignore-error=true' || '' }}
       - if: runner.os == 'Linux'
         run: |
           echo "VIBEHARNESS_REQUIRE_DOCKER=1" >> "$GITHUB_ENV"

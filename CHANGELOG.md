@@ -14,6 +14,8 @@
 
 - 強化 CLI 輸出寫入（`--estimate --format json`、`--summary-json`）改採原子寫入並拒絕符號連結；`api_base` 與 `--base-url` 拒絕雲端中繼資料與 link-local 位址、`extra_params` 封鎖 `extra_query`、`ResponseCache.lookup` 驗證快取鍵格式並以 `read_untrusted_bytes` 拒絕符號連結；本機 Node 沙盒的 `link_node_modules` 拒絕符號連結；收緊 `codecheck` 對 Python 自省函式／屬性、`while False` 與 JS `data:`／跳脫字元／別名動態執行的前檢（#531）。
 
+- 強化 `action.yml` 改用 `mktemp -d` 私有暫存目錄與獨立 `venv` 安裝鎖檔相依套件、在未指定 `--base-url` 時一律關閉 Docker 容器網路，`action_runner` 印出 `::error::` 前以 `log_safe` 消毒換行，並將 CI 的 Buildx `cache-to` 限縮於 `master` 推送（#532）。
+
 - 黑箱測試須確實失敗才計入資安突破或強化建議。基準線略過分類不明或未執行的紀錄，報告與品質閘門採用相同的判定（#521–#523）。
 
 ### 工程
