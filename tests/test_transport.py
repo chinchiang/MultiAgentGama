@@ -319,3 +319,69 @@ def test_legacy_cache_masks_credentials_without_contacting_a_provider(keys, tmp_
     reply = gateway.generate(*args)
     assert reply.cached and len(transport.requests) == 1
     assert "keep" in reply.data["ok"] and secret not in reply.data["ok"]
+
+
+def test_unreadable_cache_respects_offline_policy_then_repairs(tmp_path, keys, monkeypatch):
+    """解析不了的快取必須視為未命中，允許呼叫後才以新回應修復。
+    An unreadable entry is a miss and is repaired only when requests are allowed."""
+    import json
+
+    transport = _Recording(text="first")
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    gateway.set_cache_dir(str(tmp_path))
+    args = ("whitebox_test_generator", "system", "user")
+    assert gateway.generate(*args, json_output=False).text == "first"
+    entry, = tmp_path.glob("*.json")
+    damaged = '{"raw_text":"stale","extra":[[]]}'
+    entry.write_text(damaged, encoding="utf-8")
+    loads = json.loads
+    faults = []
+
+    # 各平台 JSON 解碼深度上限不同，僅對損毀的項目模擬超過上限。
+    # Decoder nesting limits vary by platform. Inject the limit only for the damaged entry.
+    def decode(text, *args, **kwargs):
+        if text == damaged:
+            faults.append(text)
+            raise RecursionError("JSON nesting limit")
+        return loads(text, *args, **kwargs)
+
+    monkeypatch.setattr(json, "loads", decode)
+    gateway.cache_only = True
+    with pytest.raises(LLMGatewayError):
+        gateway.generate(*args, json_output=False)
+    assert len(transport.requests) == 1 and entry.read_text(encoding="utf-8") == damaged
+
+    gateway.cache_only = False
+    transport.text = "recovered"
+    fresh = gateway.generate(*args, json_output=False)
+    assert fresh.text == "recovered" and not fresh.cached
+    gateway.cache_only = True
+    replay = gateway.generate(*args, json_output=False)
+    assert replay.cached and replay.text == "recovered"
+    assert len(transport.requests) == 2
+    assert faults == [damaged, damaged]
+
+
+def test_timeout_then_recovery_never_caches_simulated_evidence(scripted, tmp_path):
+    """模型與備援均逾時後，下次呼叫仍能取得真實傳輸結果，只有成功的回應可重播。
+    After both candidates time out, retry the transport on the next call and replay only its success."""
+    agent = "whitebox_reviewer_claude"
+    replies = iter([TimeoutError("primary timeout"), TimeoutError("fallback timeout"), {"ok": 2}])
+    transport = scripted({agent: lambda request: next(replies)})
+    gateway = LLMGateway(CONFIG, execution_mode="hybrid", transport=transport)
+    gateway.set_cache_dir(str(tmp_path))
+    schema = OutputSchema(required={"ok": ANY})
+
+    def ask():
+        return gateway.generate(agent, "system", "user", schema=schema)
+
+    assert ask().simulated
+    assert len(transport.requests) == 2 and "fallback timeout" in gateway.call_log[0].reason
+    assert not list(tmp_path.glob("*.json"))
+    assert ask().data == {"ok": 2}
+    gateway.cache_only = True
+    assert ask().data == {"ok": 2}
+    assert len(transport.requests) == 3
+    assert [(call.mode, call.cached) for call in gateway.call_log] == [
+        ("simulated", False), ("live", False), ("live", True),
+    ]
