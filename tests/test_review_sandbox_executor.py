@@ -593,3 +593,45 @@ def test_codecheck_rejects_js_data_url_escape_and_dynamic_bypasses(snippet):
     ok, reason = check_js_test_code(snippet)
     assert not ok, f"expected rejection for:\n{snippet}"
     assert reason
+
+
+def test_codecheck_allows_plain_data_uri_literal_in_js_assertion():
+    """一般斷言裡的 `data:` 字串字面值不是模組匯入，check_js_test_code 必須允許通過（#548）。
+    A plain `data:` string literal inside a JS assertion is not a module import and must pass check_js_test_code (#548)."""
+    from vibeharness.core.codecheck import check_js_test_code
+
+    snippet = (
+        'import { test } from "node:test";\n'
+        'import assert from "node:assert/strict";\n'
+        'test("plain data uri string", () => {\n'
+        '  const uri = "data:text/plain,abc";\n'
+        '  assert.equal(uri.startsWith("data:"), true);\n'
+        '});\n'
+    )
+    ok, reason = check_js_test_code(snippet)
+    assert ok, f"unexpected rejection for plain data: string literal: {reason}"
+
+
+@pytest.mark.parametrize("snippet", [
+    'import /* comment */ "DATA:text/javascript,export default 1";\n'
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("commented bare data import", () => { assert.equal(1, 1); });\n',
+    'import x from "DATA:text/javascript,export default 1";\n'
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("from uppercase data import", () => { assert.equal(x, 1); });\n',
+    'import "vm";\n'
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("bare vm import", () => { assert.equal(1, 1); });\n',
+    'import "\\x76m";\n'
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("bare escaped import", () => { assert.equal(1, 1); });\n',
+])
+def test_codecheck_rejects_bare_static_and_data_url_js_imports(snippet):
+    """無繫結靜態匯入（`import "vm"`、`import "\\x76m"`）與帶註解或大寫 scheme 的 `data:` 匯入一律拒絕（#548）。
+    Bare side-effect static imports (`import "vm"`, `import "\\x76m"`) and commented or uppercase `data:` URLs
+    in import specifier positions are always refused (#548)."""
+    from vibeharness.core.codecheck import check_js_test_code
+
+    ok, reason = check_js_test_code(snippet)
+    assert not ok, f"expected rejection for:\n{snippet}"
+    assert reason

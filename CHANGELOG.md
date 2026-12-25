@@ -8,6 +8,8 @@
 
 ### 修正
 
+- 修正 JS/TS 靜態前檢 `check_js_test_code` 誤拒一般斷言字串中的 `data:` 常值，改以遮罩後的語法匯入位置（`require(`、`import(`、`from`、無繫結靜態 `import`）檢查 `data:` URL、危險內建模組與跳脫字元（#548）。
+
 - 修正 `map_copy_paths_back` 在 Windows 上遇到緊接於 `file:///` 後的副本路徑（如 `file:///vibe_target_.../app/a.mjs`）時吃掉 `file://` 斜線的問題，並以單向線性掃描取代錨點正規表達式以消除長串連續分隔符的平方回溯（#546）。
 
 - 回應快取項目的 JSON 巢狀深度超過解碼器上限時，視為快取未命中。使用 `--cache-only` 時，閘道不會向供應商發出請求。

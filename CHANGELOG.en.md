@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Fix JS/TS static pre-run check `check_js_test_code` falsely rejecting plain `data:` string literals in assertions by checking `data:` URLs, refused builtin modules, and escaped specifiers at syntactic import positions (`require(`, `import(`, `from`, and bare static `import`) on the masked source (#548).
+
 - Fix `map_copy_paths_back` on Windows corrupting `file:///` URLs whose copy directory immediately follows `file:///` (such as `file:///vibe_target_.../app/a.mjs`), and replace the anchor regex with a single-pass linear scan to eliminate quadratic backtracking on long separator runs (#546).
 
 - A response cache entry that exceeds the JSON decoder’s nesting limit counts as a miss. With `--cache-only`, the gateway makes no provider request.
