@@ -644,3 +644,24 @@ def test_runner_temp_failure_is_a_usage_error_before_the_audit(tmp_path, monkeyp
     assert "ERROR (exit 5)" in (tmp_path / "step.md").read_text(encoding="utf-8")
     text = capsys.readouterr().out
     assert "::error::" in text and "RUNNER_TEMP" in text and "private-missing-root" not in text
+
+
+def test_cli_output_writes_refuse_symlinks(tmp_path):
+    """CLI 的 _writable_location 與 _write_output_file 必須拒絕符號連結，避免 --estimate --format json 與
+    --summary-json 在不可信目錄中被預置的 symlink 誘導覆寫任意檔案。
+    The CLI's _writable_location and _write_output_file must refuse symlinks so --estimate --format json and
+    --summary-json cannot be tricked into overwriting an arbitrary file through a planted symlink."""
+    from vibeharness import cli
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    link = tmp_path / "vibe_harness_report.json"
+    try:
+        link.symlink_to(victim)
+    except OSError:
+        pytest.skip("symlinks are not permitted in this environment")
+
+    assert cli._writable_location(str(link)) is False
+    with pytest.raises(OSError, match="symlink"):
+        cli._write_output_file(str(link), '{"ok": true}')
+    assert victim.read_text(encoding="utf-8") == "keep"

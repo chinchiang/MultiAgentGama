@@ -355,3 +355,24 @@ def test_map_copy_paths_back_handles_adversarial_backslashes_and_slashes_in_line
         "file:///C:/work/app/d.mjs "
         "file://aC:\\work\\app\\e.mjs"
     )
+
+
+def test_link_node_modules_refuses_symlinks(tmp_path):
+    """本機 Node 沙盒的 link_node_modules 與 Docker 沙盒一致，拒絕指向外部目錄的 node_modules 符號連結。
+    The local Node sandbox's link_node_modules matches the Docker sandbox by refusing symlinked node_modules."""
+    import pytest
+    from vibeharness.core._sandbox_node import link_node_modules
+
+    outside = tmp_path / "outside_nm"
+    outside.mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    try:
+        (target / "node_modules").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not permitted in this environment")
+
+    assert link_node_modules(str(run_dir), str(target)) is None
+    assert not (run_dir / "node_modules").exists()

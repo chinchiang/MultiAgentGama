@@ -601,3 +601,55 @@ def test_a_discovered_config_may_not_name_other_trust_boundary_docs(tmp_path):
     assert load_settings(path, origin="explicit").scope.trust_boundary_docs == ("docs/spec.md",)
     kept = _write(tmp_path, _config(global_={"trust_boundary_docs": ["SECURITY.md"]}), "kept.yaml")
     assert load_settings(kept, origin="discovered").scope.trust_boundary_docs == ("SECURITY.md",)
+
+
+def test_extra_params_rejects_extra_query(tmp_path):
+    """extra_params 拒絕 extra_query，避免在查詢字串中附加任意參數。
+    extra_params refuses extra_query so arbitrary query parameters cannot be appended."""
+    cfg = _config()
+    cfg["models"]["claude"]["extra_params"] = {"extra_query": {"api_key": "leaked"}}
+    path = _write(tmp_path, cfg, "bad_extra_query.yaml")
+    with pytest.raises(ConfigError, match="extra_query"):
+        load_settings(path, origin="explicit")
+
+
+@pytest.mark.parametrize("url", [
+    "https://169.254.169.254/latest/meta-data/",
+    "https://metadata.google.internal/computeMetadata/v1/",
+    "https://[::ffff:169.254.169.254]/v1",
+    "https://[fd00:ec2::254]/latest/meta-data/",
+    "https://[fe80::1]/v1",
+])
+def test_endpoints_and_base_url_reject_cloud_metadata_and_link_local(tmp_path, url):
+    """api_base 與 --base-url 均拒絕雲端中繼資料服務與 link-local 位址（含 IPv4-mapped IPv6）。
+    Both api_base and --base-url refuse cloud metadata services and link-local addresses (including IPv4-mapped IPv6)."""
+    from vibeharness.agents.blackbox.scenario_builder import validate_base_url
+
+    cfg = _config()
+    cfg["models"]["claude"]["api_base"] = url
+    path = _write(tmp_path, cfg, "meta.yaml")
+    with pytest.raises(ConfigError, match="metadata|link-local"):
+        load_settings(path, origin="explicit")
+    with pytest.raises(ValueError, match="metadata|link-local"):
+        validate_base_url(url)
+
+
+def test_response_cache_lookup_refuses_symlinks_and_invalid_keys(tmp_path):
+    """ResponseCache.lookup 必須拒絕非 64 碼 hex 的快取鍵與符號連結檔案，防止路徑穿越或讀取非預期目標。
+    ResponseCache.lookup must refuse non-hex64 keys and symlinked cache entries to prevent traversal or symlink reads."""
+    from vibeharness.core.llm_gateway import ResponseCache
+
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    outside = tmp_path / "secret.json"
+    outside.write_text('{"raw_text": "leaked"}', encoding="utf-8")
+    valid_key = "a" * 64
+    link = cache_dir / f"{valid_key}.json"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not permitted in this environment")
+
+    cache = ResponseCache(str(cache_dir))
+    assert cache.lookup("../secret") is None
+    assert cache.lookup(valid_key) is None

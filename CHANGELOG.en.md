@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file. The format foll
 
 - Fix exponential regex backtracking (ReDoS) in `map_copy_paths_back` on untrusted test output containing long runs of backslashes or slashes by using a non-overlapping anchor and linear left-scan (#530).
 
+- Harden CLI output writes (`--estimate --format json`, `--summary-json`) with atomic writes that refuse symlinks; reject cloud metadata and link-local addresses in `api_base` and `--base-url`, block `extra_query` in `extra_params`, and validate cache keys with `read_untrusted_bytes` in `ResponseCache.lookup`; refuse symlinked `node_modules` in the local Node sandbox's `link_node_modules`; tighten `codecheck` against Python introspection calls/attributes, dead `while False:` branches, and JS `data:` / escaped specifiers and aliased dynamic execution (#531).
+
 - Require failed black-box results for breach and hardening counts. Ignore ambiguous or unexecuted baseline classifications and keep report outcomes aligned with the quality gate (#521–#523).
 
 ### Engineering

@@ -359,6 +359,9 @@ def _evidence_children(node: ast.AST, refs: _PytestRefs) -> Iterator[ast.AST]:
         if isinstance(node, ast.If) and isinstance(node.test, ast.Constant):
             if field == ("orelse" if node.test.value else "body"):
                 continue
+        if isinstance(node, ast.While) and isinstance(node.test, ast.Constant) and not node.test.value:
+            if field == "body":
+                continue
         for child in value:
             if not isinstance(child, ast.AST):
                 continue
@@ -513,6 +516,7 @@ def _call_name(node: ast.Call) -> Optional[str]:
 _REFUSED_MODULES = frozenset({
     "subprocess", "pty", "multiprocessing", "concurrent", "runpy", "ctypes", "cffi", "builtins", "code", "codeop",
     "pip", "ensurepip", "_posixsubprocess", "posix", "nt", "signal", "pdb", "imp", "zipimport", "pkgutil",
+    "timeit", "cProfile", "bdb", "doctest", "webbrowser",
 })
 # 屬於「能力模組」的名稱：它們的模組物件不能當值傳遞，也不能從其他物件的屬性取得（`app.os.system`）
 # "Capability modules": their module objects may not be passed around as values, nor reached as an attribute of
@@ -529,6 +533,8 @@ _PROCESS_ATTRS = frozenset({
     "system", "popen", "fork", "forkpty", "startfile", "posix_spawn", "posix_spawnp", "execl", "execle", "execlp",
     "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv",
     "spawnve", "spawnvp", "spawnvpe", "create_subprocess_exec", "create_subprocess_shell", "modules",
+    "__globals__", "f_builtins", "f_globals", "__subclasses__", "_getframe",
+    "currentframe", "getouterframes", "getinnerframes",
 })
 # 出現就拒絕的內建名稱（呼叫或當值都算） ／ Builtins refused on any reference (a call or a value)
 _DYNAMIC_BUILTINS = frozenset({"eval", "exec", "compile", "__import__", "globals", "locals", "vars", "breakpoint",
@@ -584,6 +590,7 @@ def _unreadable_call(tree: ast.Module) -> Optional[str]:
     call whose callee is a lookup (`handlers[k]()`). This is a quality gate (it stops packages a model hallucinated),
     not isolation: isolation is the sandbox's job."""
     modules: Dict[str, str] = {}
+    inspect_names: set[str] = set()
     importlib_calls: Dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -591,6 +598,8 @@ def _unreadable_call(tree: ast.Module) -> Optional[str]:
                 root = a.name.split(".")[0]
                 if root in _REFUSED_MODULES:
                     return f"import of {root}"
+                if root == "inspect":
+                    inspect_names.add(a.asname or root)
                 if root in _CAPABILITY_MODULES:
                     modules[a.asname or root] = root
         elif isinstance(node, ast.ImportFrom):
@@ -599,6 +608,10 @@ def _unreadable_call(tree: ast.Module) -> Optional[str]:
                 return f"from {node.module} import *"
             if root in _REFUSED_MODULES:
                 return f"import from {root}"
+            if root == "inspect":
+                for a in node.names:
+                    if a.name in _PROCESS_ATTRS or a.name in ("stack", "trace"):
+                        return f"from inspect import {a.name}"
             if root in _CAPABILITY_MODULES:
                 for a in node.names:
                     if a.name in _PROCESS_ATTRS or a.name in _CAPABILITY_MODULES or (
@@ -626,6 +639,8 @@ def _unreadable_call(tree: ast.Module) -> Optional[str]:
             base_module = modules.get(base or "")
             if node.attr in _PROCESS_ATTRS and base_module in ("os", "sys", "asyncio", None):
                 return f".{node.attr} (starts a process or reaches loaded modules)"
+            if base in inspect_names and node.attr in ("stack", "trace"):
+                return f"inspect.{node.attr} (reaches execution frames)"
             if node.attr in _REACHABLE_MODULE_ATTRS and base_module is None:
                 return f".{node.attr} (a module reached as an attribute)"
             if base_module == "importlib" and node.attr not in _IMPORTLIB_ALLOWED_ATTRS:
@@ -745,10 +760,12 @@ _JS_OPEN, _JS_CLOSE = "([{", ")]}"
 _JS_REFUSED_SPECIFIER_RE = re.compile(
     r"""["'`](?:node:)?(?:child_process|worker_threads)["'`]"""
     r"""|["'`]node:(?:vm|cluster|module|inspector|repl|wasi)["'`]"""
-    r"""|(?:\brequire\s*\(\s*|\bfrom\s+|\bimport\s*\(\s*)["'`](?:vm|cluster|module|inspector|repl|wasi)["'`]""")
+    r"""|["'`]data:"""
+    r"""|(?:\brequire\s*\(\s*|\bfrom\s+|\bimport\s*\(\s*)["'`](?:vm|cluster|module|inspector|repl|wasi)["'`]"""
+    r"""|(?:\brequire\s*\(\s*|\bfrom\s+|\bimport\s*\(\s*)["'`][^"'`]*\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F{])""")
 _JS_DYNAMIC_EXEC_RE = re.compile(
-    r"(?<![\w$.])(?:eval|Function)\s*\(|\bnew\s+Function\b|\.getBuiltinModule\b|\bprocess\s*\.\s*(?:binding|dlopen|"
-    r"mainModule|_linkedBinding)\b|\bcreateRequire\b|\bmodule\s*\.\s*require\b|\bsetTimeout\s*\(\s*[\"'`]")
+    r"(?<![\w$.])(?:eval|Function)\b|\bnew\s+Function\b|\.constructor\s*\(|\.getBuiltinModule\b|\bprocess\s*\.\s*(?:binding|dlopen|"
+    r"mainModule|_linkedBinding)\b|\b(?:process|globalThis)\s*\[|\bcreateRequire\b|\bmodule\s*\.\s*require\b|\bsetTimeout\s*\(\s*[\"'`]")
 # 動態載入模組：第一個參數必須是單一的字串字面值，否則檢查讀不懂 ／ Dynamic module loads: the first argument must be a
 # single string literal, or the check cannot read it
 _JS_DYNAMIC_LOAD_RE = re.compile(r"(?<![\w$.])(?:require|import)\s*\(")
