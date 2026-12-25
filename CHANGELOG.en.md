@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Fix JS/TS static pre-run check `check_js_test_code` falsely rejecting plain `data:` string literals in assertions by checking `data:` URLs, refused builtin modules, and escaped specifiers at syntactic import positions (`require(`, `import(`, `from`, and bare static `import`) on the masked source (#548).
+
 - A response cache entry that exceeds the JSON decoder’s nesting limit counts as a miss. With `--cache-only`, the gateway makes no provider request.
 
 - Preserve the original audit error or Ctrl+C when partial report generation, writing or notification fails. Clean up temporary files after serialization failures. The warning changed from `Could not write the partial report to {}` to `Partial report handling failed, check the output file` followed by the exception type.

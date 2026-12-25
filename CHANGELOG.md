@@ -8,6 +8,8 @@
 
 ### 修正
 
+- 修正 JS/TS 靜態前檢 `check_js_test_code` 誤拒一般斷言字串中的 `data:` 常值，改以遮罩後的語法匯入位置（`require(`、`import(`、`from`、無繫結靜態 `import`）檢查 `data:` URL、危險內建模組與跳脫字元（#548）。
+
 - 回應快取項目的 JSON 巢狀深度超過解碼器上限時，視為快取未命中。使用 `--cache-only` 時，閘道不會向供應商發出請求。
 
 - 產生、寫入部分報告或顯示通知失敗時，保留原始稽核錯誤或 Ctrl+C 中斷。序列化失敗後也會清理暫存檔。 警告由 `Could not write the partial report to {}` 改為 `Partial report handling failed, check the output file`，後附例外類型。

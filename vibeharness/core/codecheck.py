@@ -750,25 +750,70 @@ _JS_ASSERT_RE = re.compile(r"\bassert\b\s*[.(]|\bexpect\s*\(|\bthrow\b|\.(?:thro
 _JS_INSTALL_RE = re.compile(r"\b(?:npm|pnpm|yarn|bun)\s+(?:install|add|i|exec|dlx|x)\b|\bnpx\b|\bpip3?\s+install\b", re.I)
 _JS_SHELL_RE = re.compile(r"child_process|\bexecSync\s*\(|\bspawnSync\s*\(|\bexecFileSync\s*\(")
 _JS_OPEN, _JS_CLOSE = "([{", ")]}"
-# 粗規則（見 _unreadable_call）：啟動行程、動態執行與動態取得模組物件一律拒絕。模組名稱是遮罩後的字串，所以在原文上比對
+# 粗規則（見 _unreadable_call）：啟動行程、動態執行與動態取得模組物件一律拒絕。
+# child_process、worker_threads 與帶 `node:` 的危險內建模組在原文任何字串皆拒絕；
+# `data:` URL、未帶 `node:` 的短模組名（vm、module 等）與含 `\x`/`\u` 跳脫的模組名稱，則只在遮罩後的
+# 語法匯入位置（require(、import(、from、無繫結靜態 import）檢查，避免一般斷言字串如 `"data:text/plain,abc"` 誤判
 # The coarse rule (see _unreadable_call): starting a process, dynamic execution and fetching module objects
-# dynamically are all refused. Module specifiers are masked strings, so they are matched on the original text
-# child_process 與 worker_threads 不論寫法；vm、module 一類的短名稱只在帶 `node:` 或出現在 require(／from 之後時才算，
-# 斷言裡的普通字串（`'module'`）不受影響
-# child_process and worker_threads in any spelling; short names such as vm and module only with `node:` or after
-# require( / from, so a plain string in an assertion (`'module'`) is unaffected
+# dynamically are all refused. child_process, worker_threads and `node:`-prefixed dangerous builtins are refused
+# anywhere; `data:` URLs, unprefixed short names (vm, module, ...) and `\x`/`\u`-escaped specifiers are checked at
+# syntactic import positions on the masked source (require(, import(, from, bare static import) so plain assertion
+# strings such as `"data:text/plain,abc"` are unaffected
 _JS_REFUSED_SPECIFIER_RE = re.compile(
     r"""["'`](?:node:)?(?:child_process|worker_threads)["'`]"""
-    r"""|["'`]node:(?:vm|cluster|module|inspector|repl|wasi)["'`]"""
-    r"""|["'`]data:"""
-    r"""|(?:\brequire\s*\(\s*|\bfrom\s+|\bimport\s*\(\s*)["'`](?:vm|cluster|module|inspector|repl|wasi)["'`]"""
-    r"""|(?:\brequire\s*\(\s*|\bfrom\s+|\bimport\s*\(\s*)["'`][^"'`]*\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F{])""")
+    r"""|["'`]node:(?:vm|cluster|module|inspector|repl|wasi)["'`]""")
+_JS_IMPORT_SPEC_POS_RE = re.compile(
+    r"""(?<![\w$.])(?:require\s*\(\s*|import\s*\(\s*|import\s*|from\s*)["'`]""")
+_JS_REFUSED_BARE_MODULES = frozenset({
+    "child_process", "worker_threads", "vm", "cluster", "module", "inspector", "repl", "wasi",
+})
+_JS_SPEC_ESCAPE_RE = re.compile(r"\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F{])")
 _JS_DYNAMIC_EXEC_RE = re.compile(
     r"(?<![\w$.])(?:eval|Function)\b|\bnew\s+Function\b|\.constructor\s*\(|\.getBuiltinModule\b|\bprocess\s*\.\s*(?:binding|dlopen|"
     r"mainModule|_linkedBinding)\b|\b(?:process|globalThis)\s*\[|\bcreateRequire\b|\bmodule\s*\.\s*require\b|\bsetTimeout\s*\(\s*[\"'`]")
 # 動態載入模組：第一個參數必須是單一的字串字面值，否則檢查讀不懂 ／ Dynamic module loads: the first argument must be a
 # single string literal, or the check cannot read it
 _JS_DYNAMIC_LOAD_RE = re.compile(r"(?<![\w$.])(?:require|import)\s*\(")
+
+
+def _js_string_literal_end(code: str, quote_pos: int) -> Optional[int]:
+    """從 `quote_pos` 的開頭引號找出 JS 字串字面值的結尾引號位置（含），找不到時回傳 None。
+    Return the index of the closing quote for the JS string literal starting at `quote_pos`, or None."""
+    quote = code[quote_pos]
+    i = quote_pos + 1
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i
+        i += 1
+    return None
+
+
+def _js_refused_import_specifier(code: str, masked: str) -> Optional[str]:
+    """檢查遮罩後原始碼中所有語法匯入位置（`require(`、`import(`、`from`、無繫結 `import`）的模組字串字面值，
+    拒絕 `data:` URL、危險內建模組、含 `\\x`/`\\u` 跳脫或無法判讀的字面值；合法則回傳 None。
+    Check every syntactic import specifier position (`require(`, `import(`, `from`, bare `import`) on the masked
+    source, refusing `data:` URLs, dangerous builtins, `\\x`/`\\u`-escaped specifiers or unreadable literals; else None."""
+    for m in _JS_IMPORT_SPEC_POS_RE.finditer(masked):
+        quote_pos = m.end() - 1
+        end = _js_string_literal_end(code, quote_pos)
+        if end is None:
+            return "an unterminated import specifier"
+        literal = code[quote_pos : end + 1]
+        spec = code[quote_pos + 1 : end]
+        if _JS_SPEC_ESCAPE_RE.search(spec):
+            return f"the module {literal} (starts processes or executes code)"
+        normalized = spec.lstrip().lower()
+        if normalized.startswith("data:"):
+            return f"the module {literal} (starts processes or executes code)"
+        bare = spec[5:] if spec.startswith("node:") else spec
+        if bare in _JS_REFUSED_BARE_MODULES:
+            return f"the module {literal} (starts processes or executes code)"
+    return None
 
 
 def _js_literal_argument(code: str, masked: str, open_paren: int) -> bool:
@@ -801,6 +846,9 @@ def _js_unreadable_call(code: str, masked: str) -> Optional[str]:
     specifier = _JS_REFUSED_SPECIFIER_RE.search(code)
     if specifier:
         return f"the module {specifier.group(0)} (starts processes or executes code)"
+    import_spec = _js_refused_import_specifier(code, masked)
+    if import_spec:
+        return import_spec
     dynamic = _JS_DYNAMIC_EXEC_RE.search(masked)
     if dynamic:
         return f"{dynamic.group(0).strip(' (')} (dynamic execution)"
