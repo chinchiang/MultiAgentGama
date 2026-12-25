@@ -8,6 +8,7 @@ import re
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from vibeharness import __version__
 from vibeharness.core.declarations import DECLARATION_TOKENS
 from vibeharness.core.models import (
     AgentCallRecord,
@@ -22,7 +23,7 @@ from vibeharness.core.models import (
     VibeHarnessSummary,
     TestStatus,
     FindingSeverity,
-    StaticFinding, count_model_calls, unique_test_ids
+    StaticFinding, count_model_calls, has_unpriced_usage, unique_test_ids
 )
 from vibeharness.core.baseline import annotate_report_payload
 from vibeharness.core.identity import (
@@ -209,6 +210,50 @@ OUTCOME_NOT_RUN = bi("未執行", "not run")
 LABEL_FROM = bi("來自", "from")
 
 
+@dataclass(frozen=True)
+class ReportInputs:
+    """同一次完整稽核的共用報告資料。 ／ Shared inputs for all formats of a completed audit."""
+    summary: VibeHarnessSummary
+    debate_result: MultiModelDebateResult
+    threat_model: ThreatModelReport
+    whitebox_results: List[TestExecutionResult]
+    blackbox_results: List[TestExecutionResult]
+    target_path: str
+    whitebox_tests: List[GeneratedTest]
+    blackbox_tests: List[GeneratedTest]
+    symbols: List[CodeSymbol]
+
+
+def summary_json(
+    summary: VibeHarnessSummary, *, exit_code: int, execution_mode: str,
+    sandbox_provider: Optional[str], sandbox_node_provider: Optional[str],
+    sandbox_policy: Optional[Dict[str, Any]],
+) -> str:
+    """從完整報告的摘要投影 CLI 欄位。 ／ Project the CLI fields from the complete audit summary."""
+    counts = count_model_calls(summary.agent_calls)
+    payload = {
+        "tool": "vibeharness",
+        "version": __version__,
+        "verdict": summary.overall_status,
+        "exit_code": exit_code,
+        "execution_mode": execution_mode,
+        "sandbox_provider": sandbox_provider,
+        "sandbox_node_provider": sandbox_node_provider,
+        "sandbox_policy": sandbox_policy,
+        "model_calls": counts._asdict(),
+        "all_simulated": counts.all_simulated,
+        "inconclusive_reasons": list(summary.inconclusive_reasons),
+        # 沒有前綴的算全部，new_ 只算決定判定的新項目（#233） ／ Unprefixed is all, new_ only the new ones that decide
+        # the Verdict (#233)
+        "hardening_recommendations": summary.blackbox_hardening_recommendations,
+        "new_hardening_recommendations": summary.new_blackbox_hardening_recommendations,
+        # 每個缺的套件擋下幾個測試，多的在前；沒有時是 {}（#372） ／ How many tests each missing package stopped, most
+        # first; {} when none did (#372)
+        "missing_target_packages": dict(summary.missing_target_packages),
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False)
+
+
 class ReportGenerator:
     """
     產生結構化、稽核等級的 Markdown 報告，詳述完整的
@@ -216,6 +261,21 @@ class ReportGenerator:
     Generates a structured, audit-grade Markdown report detailing the complete
     multi-agent white-box and black-box verification lifecycle.
     """
+
+    def render(self, audit: ReportInputs, output_format: str) -> str:
+        """主要報告保留測試程式碼，SARIF 使用符號定位。
+        Primary reports retain generated tests. SARIF uses symbols for source locations."""
+        if output_format == "sarif":
+            return self.generate_sarif_report(
+                audit.summary, audit.debate_result, audit.threat_model, audit.whitebox_results,
+                audit.blackbox_results, audit.target_path, symbols=audit.symbols,
+            )
+        generate = self.generate_json_report if output_format == "json" else self.generate_markdown_report
+        return generate(
+            audit.summary, audit.debate_result, audit.threat_model, audit.whitebox_results,
+            audit.blackbox_results, audit.target_path,
+            whitebox_tests=audit.whitebox_tests, blackbox_tests=audit.blackbox_tests,
+        )
 
     def generate_markdown_report(
         self,
@@ -360,9 +420,7 @@ class ReportGenerator:
                 f", {bi('推理', 'reasoning')} {summary.actual_reasoning_tokens:,}"
                 if summary.actual_reasoning_tokens > 0 else ""
             )
-            priced_calls = [c for c in summary.agent_calls if not c.cached and c.mode in ("live", "retried", "invalid")]
-            unpriced = any(c.cost_usd is None and (c.prompt_tokens is not None or c.completion_tokens is not None)
-                           for c in priced_calls)
+            unpriced = has_unpriced_usage(summary.agent_calls)
             partial_note = f" ({bi('僅含已定價模型', 'priced models only')})" if unpriced else ""
             cost_note = f" · **${summary.actual_cost_usd:.4f} USD**{partial_note}" if summary.actual_cost_usd is not None else ""
             md.append(
