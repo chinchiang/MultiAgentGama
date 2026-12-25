@@ -10,6 +10,10 @@
 
 - 強化 `action.yml`：稽核步驟在 `VH_VENV_BIN` 缺失或無效時直接以結束碼 5 失敗（不再靜默沿用 runner 預設 Python），安裝步驟直接呼叫獨立 venv 的 Python 而不改動 `PATH`，並於 `prep`、`Install`、`audit` 與內嵌 Docker 設定腳本印出 `::error::` 前統一消毒換行字元（#550）。
 
+- 修正 JS/TS 靜態前檢 `check_js_test_code` 誤拒一般斷言字串中的 `data:` 常值，改以遮罩後的語法匯入位置（`require(`、`import(`、`from`、無繫結靜態 `import`）檢查 `data:` URL、危險內建模組與跳脫字元（#548）。
+
+- 修正 `map_copy_paths_back` 在 Windows 上遇到緊接於 `file:///` 後的副本路徑（如 `file:///vibe_target_.../app/a.mjs`）時吃掉 `file://` 斜線的問題，並以單向線性掃描取代錨點正規表達式以消除長串連續分隔符的平方回溯（#546）。
+
 - 回應快取項目的 JSON 巢狀深度超過解碼器上限時，視為快取未命中。使用 `--cache-only` 時，閘道不會向供應商發出請求。
 
 - 產生、寫入部分報告或顯示通知失敗時，保留原始稽核錯誤或 Ctrl+C 中斷。序列化失敗後也會清理暫存檔。 警告由 `Could not write the partial report to {}` 改為 `Partial report handling failed, check the output file`，後附例外類型。

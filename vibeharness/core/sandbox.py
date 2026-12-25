@@ -645,6 +645,18 @@ def _copy_path_start(text: str, sep_pos: int, limit: int) -> tuple[int, bool]:
     return path_start, False
 
 
+_COPY_PATH_TAIL_STOP = frozenset("'\"()<>|,;=\\/:")
+
+
+def _is_name_boundary(text: str, pos: int) -> bool:
+    """檢查 `pos` 是否不是路徑檔名的續接字元（`[A-Za-z0-9_.-]`）。
+    Return True when `pos` is at end of text or not followed by a path-name continuation character (`[A-Za-z0-9_.-]`)."""
+    if pos >= len(text):
+        return True
+    ch = text[pos]
+    return not (ch.isascii() and (ch.isalnum() or ch in "_.-"))
+
+
 def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str, windows: Optional[bool] = None) -> str:
     """把輸出裡副本的路徑（`<任何寫法>/<copy_root 的名稱>/<name>`）換回真正的目標 `base_dir`，路徑尾端保留原本的分隔符
     （#351）。只比對隨機的副本目錄名稱與目標名稱，前面接什麼都算：Windows 上同一個暫存目錄可能寫成 8.3 短檔名
@@ -663,35 +675,96 @@ def map_copy_paths_back(text: str, copy_root: str, name: str, base_dir: str, win
     # 快速線性篩選：不含副本目錄名或目標名就不必掃描
     # Fast linear check: skip scanning when the copy directory name or target name is absent
     lower_text = text.lower()
-    if raw_token.lower() not in lower_text or name.lower() not in lower_text:
+    lower_token = raw_token.lower()
+    lower_name = name.lower()
+    if lower_token not in lower_text or lower_name not in lower_text:
         return text
-    # 先以無重疊字元類別的錨點正規表達式定位 `/<token>/<name><tail>`，再由每個命中往左線性找路徑起點，
-    # 確保對任意不可信測試輸出（含大量連續反斜線或斜線）皆為 O(N) 線性時間
-    # Locate `/<token>/<name><tail>` with a non-overlapping anchor regex, then scan left linearly for each
-    # match's path start so arbitrary untrusted test output (including runs of backslashes or slashes) stays O(N)
-    anchor = re.compile(
-        r"[\\/]+" + re.escape(raw_token) + r"[\\/]+" + re.escape(name) + r"(?![A-Za-z0-9_.-])"
-        + r"(?P<tail>(?:[\\/]+[^\s'\"()<>|,;=\\/:]+)*)",
-        re.IGNORECASE,
-    )
+
     windows = sys.platform == "win32" if windows is None else windows
     url_path = base_dir.replace("\\", "/")
     if not url_path.startswith("/"):
         url_path = "/" + url_path
 
+    # 以單向線性掃描定位 `<sep>+<token><sep>+<name><tail>`，避免任何正規表達式在長串連續分隔符上回溯；
+    # 每個命中先辨識緊鄰的 `file://` URL 前綴，再由 `_copy_path_start` 往左線性找路徑起點（不越過 last_end）
+    # Locate `<sep>+<token><sep>+<name><tail>` with a single-pass linear scan so long separator runs never
+    # trigger regex backtracking; detect an adjacent `file://` URL prefix before scanning left with `_copy_path_start`
+    n = len(text)
+    token_len = len(lower_token)
+    name_len = len(lower_name)
     parts: List[str] = []
     last_end = 0
-    for match in anchor.finditer(text):
-        start, is_url = _copy_path_start(text, match.start(), last_end)
+    search_pos = 0
+    while True:
+        tok_pos = lower_text.find(lower_token, search_pos)
+        if tok_pos < 0:
+            break
+        if tok_pos <= last_end or text[tok_pos - 1] not in ("/", "\\"):
+            search_pos = tok_pos + 1
+            continue
+        after_tok = tok_pos + token_len
+        sep_after = after_tok
+        while sep_after < n and text[sep_after] in ("/", "\\"):
+            sep_after += 1
+        name_end = sep_after + name_len
+        if (
+            sep_after == after_tok
+            or not lower_text.startswith(lower_name, sep_after)
+            or not _is_name_boundary(text, name_end)
+        ):
+            search_pos = tok_pos + 1
+            continue
+
+        # 往左掃過緊鄰 token 的分隔符，先檢查是否直接接在 `file://` 後面（如 `file:///vibe_target_.../app/...`）
+        # Scan left across the separators before token, checking for an adjacent `file://` URL prefix first
+        sep_start = tok_pos
+        while sep_start > last_end and text[sep_start - 1] in ("/", "\\"):
+            sep_start -= 1
+        if (
+            sep_start - last_end >= 5
+            and lower_text[sep_start - 5 : sep_start] == "file:"
+            and text[sep_start : sep_start + 2] == "//"
+            and (
+                sep_start - 5 == last_end
+                or not (text[sep_start - 6].isascii() and text[sep_start - 6].isalnum())
+            )
+        ):
+            if tok_pos == sep_start + 2:
+                # 只有兩個斜線時 token 位於 URL 主機位置，不可破壞 `file://`
+                # With only two slashes the token is in the URL host position; leave `file://` intact
+                search_pos = tok_pos + 1
+                continue
+            start, is_url = sep_start - 5, True
+        else:
+            start, is_url = _copy_path_start(text, sep_start, last_end)
+
+        # 單向往右掃描路徑尾端，遇到結尾懸空分隔符則不納入尾端
+        # Scan the path tail strictly forward without consuming trailing dangling separators
+        end = name_end
+        while end < n:
+            seg_sep_start = end
+            while end < n and text[end] in ("/", "\\"):
+                end += 1
+            if end == seg_sep_start:
+                break
+            seg_body_start = end
+            while end < n and not text[end].isspace() and text[end] not in _COPY_PATH_TAIL_STOP:
+                end += 1
+            if end == seg_body_start:
+                end = seg_sep_start
+                break
+
         parts.append(text[last_end:start])
-        tail = match.group("tail")
+        tail = text[name_end:end]
         if is_url:
             parts.append("file://" + url_path + tail)
         else:
             if windows:
                 tail = re.sub(r"(?<!/)/(?!/)", lambda _m: "\\", tail)
             parts.append(base_dir + tail)
-        last_end = match.end()
+        last_end = end
+        search_pos = end
+
     if last_end == 0:
         return text
     parts.append(text[last_end:])
