@@ -308,3 +308,50 @@ def test_copy_paths_in_output_map_back_whatever_their_spelling():
     assert "AssertionError: C:\\work\\live_json\\app.py" in mapped, mapped
     assert "C:\\work\\live_json\\app.py and vibe_target_ixgzyji1x/live_json stay" in mapped, mapped
     assert "at file:///C:/work/live_json/svc.mjs:3:1" in mapped, mapped
+
+
+def test_map_copy_paths_back_handles_adversarial_backslashes_and_slashes_in_linear_time():
+    """測試輸出含有大量連續反斜線或斜線時（不論是否帶副本目錄名與目標名），map_copy_paths_back 必須在線性時間內完成，
+    不會因正規表達式回溯爆炸而卡死，同時保留既有的路徑前綴與 file:// 邊界語意。
+    Untrusted test output with long runs of backslashes or slashes (with or without the copy token and target name)
+    must finish in linear time in map_copy_paths_back instead of hanging on regex backtracking, while preserving
+    existing path prefix and file:// boundary semantics."""
+    import time
+    from vibeharness.core.sandbox import map_copy_paths_back
+
+    copy_root = "/tmp/vibe_target_q1"
+    base = "/real/app"
+    cases = [
+        # 不含副本目錄名的大串反斜線（32 個反斜線在修補前 > 1 秒，修補後 < 1 毫秒）
+        # Long run of backslashes without the copy token (32 backslashes takes > 1s before the fix, < 1ms after)
+        ("\\" * 32, "\\" * 32),
+        # 含副本目錄名與目標名，中間夾連續反斜線但不匹配完整路徑 ／ Contains both token and name with backslash runs
+        ("\\" * 12 + "/vibe_target_q1" + "\\" * 12 + "other app",
+         "\\" * 12 + "/vibe_target_q1" + "\\" * 12 + "other app"),
+        # 含副本目錄名與目標名且前後皆有連續反斜線的合法路徑 ／ Valid match surrounded by backslash runs
+        ("\\" * 12 + "/vibe_target_q1" + "\\" * 12 + "app/mod.py", "/real/app/mod.py"),
+        # 大量前綴路徑段後接合法副本路徑 ／ Many prefix path segments before a valid copy path
+        ("/a" * 5000 + "/vibe_target_q1/app/mod.py", "/real/app/mod.py"),
+    ]
+    t0 = time.perf_counter()
+    for text, expected in cases:
+        assert map_copy_paths_back(text, copy_root, "app", base, windows=False) == expected
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.5, f"map_copy_paths_back took {elapsed:.3f}s on adversarial inputs"
+
+    # 驗證線性往左掃描保留磁碟機代號前緊貼的識別字、一般前綴與不合規格的 file://
+    # Verify linear left-scanning preserves adjacent alnum prefixes, plain prefixes and malformed file:// URLs
+    boundary_text = (
+        "MODULE=C:\\vibe_target_q1\\app\\a.py "
+        "fooC:\\tmp\\vibe_target_q1\\app\\b.py "
+        "prefix/tmp/vibe_target_q1/app/c.py "
+        "file://C:/tmp/vibe_target_q1/app/d.mjs "
+        "file://a/b/vibe_target_q1/app/e.mjs"
+    )
+    assert map_copy_paths_back(boundary_text, "C:\\vibe_target_q1", "app", "C:\\work\\app", windows=True) == (
+        "MODULE=C:\\work\\app\\a.py "
+        "fooC:C:\\work\\app\\b.py "
+        "prefixC:\\work\\app\\c.py "
+        "file:///C:/work/app/d.mjs "
+        "file://aC:\\work\\app\\e.mjs"
+    )
