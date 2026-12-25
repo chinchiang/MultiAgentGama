@@ -175,6 +175,10 @@ python scripts/update_dependencies.py --check
 
 #### 映像例外審查 ／ Image review decisions
 
+2026-12-25 依[掃描清單](https://github.com/chinchiang/MultiAgentGama/actions/runs/51738288957)與 [Debian 公告](https://security-tracker.debian.org/tracker/)逐筆核對來源套件、發行版與安裝版本。Trixie 53 筆、Bookworm 12 筆均仍在清單內，未發現適用修補。限受限離線沙盒續審至 2027-01-07 UTC 零時。Node 基底摘要仍與上游一致；Python 新索引 `df5f432edede` 仍僅 riscv64 變動，保留現有釘選。
+
+On 2026-12-25 we matched each [scan finding](https://github.com/chinchiang/MultiAgentGama/actions/runs/51738288957) to its source package, suite and installed version against the [Debian tracker](https://security-tracker.debian.org/tracker/). All 53 Trixie and 12 Bookworm findings remain with no applicable fix reported. Reviews cover restricted offline sandboxes only and expire at 00:00 UTC on 2027-01-07. The pinned Node base digest still matches upstream, and Python index `df5f432edede` still differs only on riscv64, so both pins remain unchanged.
+
 2026-12-24 依[掃描清單](https://github.com/chinchiang/MultiAgentGama/actions/runs/51435931413)與 [Debian 公告](https://security-tracker.debian.org/tracker/)逐筆核對來源套件、發行版與安裝版本。Trixie 53 筆、Bookworm 12 筆均仍在清單內，未發現適用修補。限受限離線沙盒續審至 12/31 UTC 零時。Bookworm 的 zlib 未建置受影響的 MiniZip，仍保留掃描紀錄。SQLite 的實際使用依受測程式而異。Python 新索引 `df5f432edede` 的八個 Linux 平台僅 riscv64 變動，保留現有釘選。若部署 riscv64，先另行建置與掃描。
 
 On 2026-12-24 we matched each [scan finding](https://github.com/chinchiang/MultiAgentGama/actions/runs/51435931413) to its source package, suite and installed version against the [Debian tracker](https://security-tracker.debian.org/tracker/). All 53 Trixie and 12 Bookworm findings remain with no applicable fix reported. Reviews cover restricted offline sandboxes only and expire at 00:00 UTC on December 31. Keep the Bookworm zlib finding visible because the scanner still reports it even though Debian omits the affected MiniZip component. SQLite use depends on the target. Only riscv64 changed across the eight Linux platforms in Python index `df5f432edede`. Keep the current pin and build and scan riscv64 separately before deploying there.
