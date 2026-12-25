@@ -207,7 +207,7 @@ runs:
         python-version: ${{ inputs.python-version }}
 
     - name: Install VibeHarness-MAS ／ 安裝 VibeHarness-MAS
-      id: install
+      id: Install
       shell: bash
       env:
         VH_ACTION_REF: ${{ github.action_ref }}
@@ -286,7 +286,7 @@ runs:
         VH_MUTATION: ${{ inputs.mutation }}
         VH_FAIL_ON: ${{ inputs.fail-on }}
         VH_SANDBOX: ${{ inputs.sandbox }}
-        VH_VENV_BIN: ${{ steps.install.outputs.venv-bin }}
+        VH_VENV_BIN: ${{ steps.Install.outputs.venv-bin }}
       run: |
         # 只在這個 audit step 內把獨立 venv 放進 PATH 前段，不污染呼叫端後續 step 的全域 Python 環境
         # Prepend the isolated venv to PATH only for this audit step so subsequent caller steps stay untouched

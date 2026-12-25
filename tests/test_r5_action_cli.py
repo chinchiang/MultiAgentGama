@@ -731,7 +731,7 @@ def test_action_installs_into_isolated_venv_and_scopes_path_to_audit_step():
     text = (Path(__file__).resolve().parent.parent / "action.yml").read_text(encoding="utf-8")
     assert 'venv=$(mktemp -d "$RUNNER_TEMP/vibeharness-venv-XXXXXX")' in text
     assert 'python -I -m venv "$venv"' in text
-    assert "VH_VENV_BIN: ${{ steps.install.outputs.venv-bin }}" in text
+    assert "VH_VENV_BIN: ${{ steps.Install.outputs.venv-bin }}" in text
     assert 'export PATH="$VH_VENV_BIN:$PATH"' in text
 
 
@@ -740,7 +740,10 @@ def test_tests_workflow_limits_buildx_cache_to_master_pushes():
     CI restricts Buildx GHA cache-to writes to pushes on master so PR runs do not write to shared cache."""
     from pathlib import Path
 
-    text = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "tests.yml"
+    if not wf.is_file():
+        pytest.skip("workflow files are not shipped in sdist")
+    text = wf.read_text(encoding="utf-8")
     for scope in ("sandbox-python", "sandbox-node"):
         expected = (
             "cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' "
