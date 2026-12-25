@@ -856,3 +856,55 @@ def test_reask_budget_exhaustion_gap_does_not_double_book_or_claim_simulation(tm
     assert GapCode.BUDGET_EXHAUSTED in by_code
     assert "simulation engine" not in by_code[GapCode.BUDGET_EXHAUSTED]
     assert GapCode.INVALID_OUTPUT not in by_code
+
+
+@pytest.mark.parametrize("stage", ["payload", "serialize", "replace", "notify"])
+@pytest.mark.parametrize("failure", [RuntimeError, KeyboardInterrupt])
+def test_partial_reporting_preserves_original_failure(tmp_path, monkeypatch, caplog, stage, failure):
+    """即使保存或通知失敗，也要傳回原始錯誤並保留最後一次成功寫入的證據。
+    Preserve the original failure and the last committed evidence even if saving or notifying fails."""
+    import json
+    from vibeharness.core.harness import VibeHarnessCommander
+
+    target = tmp_path / "target"
+    target.mkdir()
+    commander = VibeHarnessCommander(config_path=CONFIG, execution_mode="mock")
+    out = tmp_path / "report.md"
+    partial = tmp_path / "report.md.partial.json"
+    partial.write_bytes(b'{"previous":true}')
+    original = failure("audit stopped")
+    injected = []
+
+    def secondary(*args, **kwargs):
+        injected.append(stage)
+        raise OSError("private secondary details")
+
+    def circular_payload(**kwargs):
+        injected.append(stage)
+        payload = {}
+        payload["cycle"] = payload
+        return payload
+
+    def stop(*args):
+        if stage == "payload":
+            monkeypatch.setattr(commander.reporter, "partial_report_payload", secondary)
+        elif stage == "serialize":
+            monkeypatch.setattr(commander.reporter, "partial_report_payload", circular_payload)
+        elif stage == "replace":
+            monkeypatch.setattr(os, "replace", secondary)
+        else:
+            monkeypatch.setattr(commander.console, "print", secondary)
+        raise original
+
+    monkeypatch.setattr(commander, "_phase1_extract", stop)
+    with pytest.raises(failure) as caught:
+        commander.run_full_pipeline(target_dir=str(target), output_report_path=str(out))
+    assert caught.value is original
+    assert injected == [stage]
+    assert not out.exists() and not list(tmp_path.glob(".partial-*"))
+    if stage == "notify":
+        assert json.loads(partial.read_bytes())["error"]["type"] == failure.__name__
+    else:
+        assert partial.read_bytes() == b'{"previous":true}'
+    assert any(record.name == "VibeHarness.Commander" and record.levelname == "WARNING" for record in caplog.records)
+    assert "private secondary details" not in caplog.text
