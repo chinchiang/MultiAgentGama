@@ -575,12 +575,6 @@ def test_codecheck_rejects_python_introspection_and_dead_while_bypasses(snippet)
 @pytest.mark.parametrize("snippet", [
     'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
     'test("data url", async () => { await import("data:text/javascript,export default 1"); assert.equal(1, 1); });\n',
-    'import "data:text/javascript,export default 1";\n'
-    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
-    'test("bare data import", () => { assert.equal(1, 1); });\n',
-    'import x from "data:text/javascript,export default 1";\n'
-    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
-    'test("from data import", () => { assert.equal(x, 1); });\n',
     'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
     'test("escaped", async () => { await import("\\x63hild_process"); assert.equal(1, 1); });\n',
     'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
@@ -622,6 +616,9 @@ def test_codecheck_allows_plain_data_uri_literal_in_js_assertion():
     'import /* comment */ "DATA:text/javascript,export default 1";\n'
     'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
     'test("commented bare data import", () => { assert.equal(1, 1); });\n',
+    'import x from "DATA:text/javascript,export default 1";\n'
+    'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
+    'test("from uppercase data import", () => { assert.equal(x, 1); });\n',
     'import "vm";\n'
     'import { test } from "node:test";\nimport assert from "node:assert/strict";\n'
     'test("bare vm import", () => { assert.equal(1, 1); });\n',
