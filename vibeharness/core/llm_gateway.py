@@ -103,7 +103,7 @@ class ResponseCache:
             return None
         try:
             entry = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (ValueError, RecursionError):
             return None
         return entry if isinstance(entry, dict) and isinstance(entry.get("raw_text"), str) else None
 

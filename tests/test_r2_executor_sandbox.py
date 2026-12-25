@@ -670,3 +670,24 @@ def test_a_target_coverage_config_cannot_load_a_plugin_that_rewrites_outcomes(tm
     assert [r.status for r in suite.results] == [TestStatus.FAILED], [r.failure_reason for r in suite.results]
     assert "assert 0 == 4" in suite.results[0].failure_reason
     assert suite.python_coverage_pct is not None
+
+
+def test_sandbox_start_failure_does_not_poison_the_next_suite(tmp_path):
+    """沿用同一執行器與測試識別碼，確認後續通過不覆蓋前次沙盒失敗。
+    Reuse the executor and test ID. A later pass must not replace the earlier sandbox failure."""
+    class RecoveringSandbox(_CountingSandbox):
+        def execute_pytest_files(self, files, **kw):
+            if not self.calls:
+                self.calls += 1
+                return SandboxRun(EXECUTION_FAILURE_EXIT_CODE, "", "Execution failed: unavailable", 0.0, None, None, None)
+            return super().execute_pytest_files(files, **kw)
+
+    sandbox = RecoveringSandbox(timeout_seconds=60)
+    executor = TestSuiteExecutor(sandbox=sandbox)
+    suite = [_test(name, "def test_a():\n    assert __name__\n") for name in ("P1", "P2")]
+    first = executor.execute_test_suite(suite, working_dir=str(tmp_path)).results
+    assert sandbox.calls == 1 and len(first) == 2
+    second = executor.execute_test_suite(suite, working_dir=str(tmp_path)).results
+    assert sandbox.calls == 2
+    assert {r.test_id: r.status for r in second} == {"P1": TestStatus.PASSED, "P2": TestStatus.PASSED}
+    assert all(r.status == TestStatus.ERROR and "unavailable" in r.failure_reason for r in first)
