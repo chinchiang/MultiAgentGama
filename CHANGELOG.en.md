@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-25
+
 ### Fixed
 
 - Harden `action.yml`: fail loudly with exit 5 when `VH_VENV_BIN` is missing or not a directory instead of falling back to runner Python, invoke the isolated venv Python directly during install without mutating `PATH`, and sanitize CR/LF before emitting `::error::` annotations in `prep`, `Install`, `audit`, and the embedded Docker config script (#550).
@@ -995,7 +997,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.1...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...HEAD
+[0.20.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...v0.20.0
 [0.19.5]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...v0.19.5
