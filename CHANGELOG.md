@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-25
+
 ### 修正
 
 - 強化 `action.yml`：稽核步驟在 `VH_VENV_BIN` 缺失或無效時直接以結束碼 5 失敗（不再靜默沿用 runner 預設 Python），安裝步驟直接呼叫獨立 venv 的 Python 而不改動 `PATH`，並於 `prep`、`Install`、`audit` 與內嵌 Docker 設定腳本印出 `::error::` 前統一消毒換行字元（#550）。
@@ -995,7 +997,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.1...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...HEAD
+[0.20.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...v0.20.0
 [0.19.5]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.4...v0.19.5
