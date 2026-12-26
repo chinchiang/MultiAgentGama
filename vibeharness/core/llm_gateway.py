@@ -412,6 +412,7 @@ class LLMGateway:
         split_on_length: bool = False,
         single_attempt: bool = False,
         split_child: bool = False,
+        claim_retry: Optional[Callable[[int], bool]] = None,
     ) -> ModelAnswer:
         """
         針對指定代理所設定的 LLM 執行提示。
@@ -588,7 +589,8 @@ class LLMGateway:
                 # 拆半也受原本的重試上限約束。 ／ Splits stay within the original retry allowance.
                 if (split_on_length and not single_attempt and not self.cache_only
                         and (finish_reason == "length" or kind == CallKind.HARDENING)
-                        and (retries - attempt >= 2 or (split_child and retries == 1 and attempt == 0))):
+                        and (retries - attempt >= 2 or (split_child and retries == 1 and attempt == 0))
+                        and (claim_retry is None or claim_retry(1 if split_child else 2))):
                     self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
                                  attempt=attempt, kind=kind, cached=from_cache,
                                  prompt_tokens=None if from_cache else prompt_tokens,
@@ -596,7 +598,8 @@ class LLMGateway:
                                  reasoning_tokens=None if from_cache else reasoning_tokens,
                                  cost_usd=None if from_cache else call_cost)
                     return ModelAnswer(mode="split", model=model_name, reason=booked)
-                if not single_attempt and not self.cache_only and json_output and attempt < retries:
+                if (not single_attempt and not self.cache_only and json_output and attempt < retries
+                        and (claim_retry is None or claim_retry(1))):
                     if self._reserve_live_call():
                         self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
                                      attempt=attempt, kind=kind,

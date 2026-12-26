@@ -690,3 +690,91 @@ def test_classifier_five_item_splits_share_one_call_budget(tmp_path, scripted):
     out = classifier.classify([_failure(i, f"T{i}") for i in range(15)], [], [_threat(i) for i in range(15)], [], None)
     assert gateway.live_calls_attempted == 15 and len(gateway.retried_calls) == 3
     assert all(len(row.hardening_votes) == 3 and row.is_security_exploit_confirmed for row in out)
+
+
+def test_classification_protects_first_attempts_and_uses_last_slot_for_one_half(tmp_path, scripted):
+    """剩餘額度僅容一次重問時重送失敗半批，保留其他模型的首答。
+    Retry one failed half in the last spare slot while preserving every other verifier's first attempt."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    config = load_config()
+    config["global"].update(max_output_tokens=8192, max_model_calls=5, max_concurrent_calls=1, retry_invalid_output=4)
+    transport_calls = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            votes = _defect_votes(request)
+            size = len(votes["verdicts"])
+            transport_calls.append((request.model_alias, size))
+            if len(transport_calls) <= 2:
+                return ModelReply("{", "length")
+            return ModelReply(json.dumps(votes), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, config), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    result = classifier.classify([_failure(i, f"T{i}") for i in range(5)], [], [_threat(i) for i in range(5)], [], None)
+    assert sorted(size for _, size in transport_calls) == [2, 2, 3, 5, 5]
+    assert all(len(r.hardening_votes) == 2 for r in result)
+    assert gateway.live_calls_attempted == 5 and not gateway.invalid_calls
+
+
+def test_classification_scopes_conflict_citations_to_the_failed_operation(scripted):
+    """同批項目的宣告引文不得相互借用，缺證仍保留否決。
+    Resolve conflict references within one operation only. Missing evidence still vetoes demotion."""
+    from vibeharness.core.models import GeneratedTest
+
+    first = "preview: Show the result only to the caller."
+    second = "Deployment of preview: Always write the result to a public ledger."
+    third = "preview_all: Every result is private to the current user."
+    docs = Declarations(texts={"SECURITY.md": "\n".join([first, third, second])})
+    tests = [GeneratedTest(test_id=f"BB-{i}", test_type="blackbox_security", target_component=name,
+                           title=name, code=_VALID_TEST, rationale="", expected_outcome="")
+             for i, name in enumerate(("preview", "preview_all"))]
+    vote = {"index": 0, "verdict": "unsure", "basis": "conflict", "reason": "Incompatible publication promises.",
+            "conflict_refs": ["0.1", "0.2"]}
+    transport = scripted({"*": {"verdicts": [vote, dict(vote, index=1)]}})
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    a, b = classifier.classify([_failure(i, f"T{i}") for i in range(2)], tests, [_threat(i) for i in range(2)], [], None, docs)
+    assert a.is_security_exploit_confirmed and b.is_security_exploit_confirmed
+    assert a.hardening_votes and all((v.quote, v.opposing_quote, v.check_failure) == (first, second, "")
+                                     for v in a.hardening_votes)
+    assert b.hardening_votes and all(v.check_failure for v in b.hardening_votes)
+    for system, user in transport.prompts():
+        assert "conflict_refs" in system
+        assert any("0.1" in block and first in block and "0.2" in block and second in block
+                   and "1.1" in block and third in block for block in _LISTING_RE.findall(user))
+
+
+def test_classifier_does_not_spend_other_verifiers_slots_on_invalid_output(tmp_path, scripted):
+    """僅剩一格可重問時不拆半，無效票保留缺口，其他驗證者仍收到全部題目。
+    With one spare slot, keep invalid evidence visible and still send every other initial batch."""
+    from vibeharness.core.transport import ModelReply
+    import json
+
+    scripted({})
+    config = load_config()
+    config["global"].update(max_output_tokens=8192, max_model_calls=10, retry_invalid_output=4, max_concurrent_calls=1)
+    config["agents"]["blackbox_threat_modeler"]["model_alias"] = "deepseek"
+    bad_alias = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            if not bad_alias:
+                bad_alias.append(request.model_alias)
+            if request.model_alias in bad_alias:
+                return ModelReply("{", "length")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, config), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(15)], [], [_threat(i) for i in range(15)], [], None)
+    assert gateway.live_calls_attempted == 10 and len(gateway.invalid_calls) == 3
+    assert len(gateway.retried_calls) == 1
+    assert all(r.is_security_exploit_confirmed and len(r.hardening_votes) == 2 for r in out)

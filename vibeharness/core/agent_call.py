@@ -195,7 +195,7 @@ def _system_prompt(channels: Tuple[Channel, ...], system: Tuple[str, str], nonce
 
 def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, str], prompt: Sequence[Part],
         context: Any = None, *, split_on_length: bool = False, single_attempt: bool = False,
-        split_child: bool = False) -> AgentReply:
+        split_child: bool = False, claim_retry: Optional[Callable[[int], bool]] = None) -> AgentReply:
     """依 `call` 的宣告為 `agent_id` 問一次模型，回傳對應好的 items。
     Asks the model once for `agent_id` as `call` declares it and returns the mapped items."""
     simulated = call.simulated
@@ -205,7 +205,7 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
                               schema=call.schema,
                               simulated=(lambda alias: simulated(agent_id, alias)) if simulated else None,
                               kind=call.kind, split_on_length=split_on_length, single_attempt=single_attempt,
-                              split_child=split_child)
+                              split_child=split_child, claim_retry=claim_retry)
     if not answer.usable:
         # 重問後仍無法使用：閘道已經記成 invalid 呼叫，這裡沒有 items 可對應
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
@@ -440,6 +440,20 @@ def ask_batch(
         return []
     calls: List[Call[AgentReply]] = []
     batch_logger: Optional[logging.Logger] = None
+    # 分類重試共用扣除所有首批後的餘額。閘道仍對每次真正送出的請求執行總額限制。
+    # Share only the surplus after all initial batches. The gateway still enforces the actual request cap.
+    limit = gateway.max_model_calls
+    surplus = 0 if limit is None else limit - gateway.live_calls_attempted - len(items)
+    lock = threading.Lock()
+
+    def claim_retry(count: int) -> bool:
+        nonlocal surplus
+        with lock:
+            if surplus < count:
+                return False
+            surplus -= count
+            return True
+
     for item in items:
         item_call = call(item) if callable(call) else call
         item_agent = agent_id(item) if callable(agent_id) else agent_id
@@ -448,9 +462,10 @@ def ask_batch(
 
         def _run_one(item: _T = item, ic: AgentCall = item_call, ia: str = item_agent) -> AgentReply:
             inp = prepare(item)
+            claim = claim_retry if ic.kind == CallKind.HARDENING and limit is not None else None
             halves = bisect(item) if bisect else None
             reply = ask(gateway, ic, ia, system=inp.system, prompt=inp.prompt, context=inp.context,
-                        split_on_length=halves is not None)
+                        split_on_length=halves is not None, claim_retry=claim)
             if reply.status != "split" or halves is None:
                 return reply
             # 只合併已對應且帶來源的發現與投票。每半的成敗獨立寫入紀錄。
@@ -462,7 +477,7 @@ def ask_batch(
                 if final:
                     prompt.append("\nReturn compact valid JSON for every index. Use the shortest sufficient evidence.")
                 return ask(gateway, child_call, ia, system=sub.system, prompt=prompt, context=sub.context,
-                           split_child=True, split_on_length=defer, single_attempt=final)
+                           split_child=True, split_on_length=defer, single_attempt=final, claim_retry=claim)
 
             # 兩半都可再拆時，先各問一次，讓唯一失敗的半批使用剩餘兩次額度。
             # When both halves can split, try each once and pool the two remaining slots for a lone failure.
@@ -474,6 +489,10 @@ def ask_batch(
             for half, child in zip(halves, children, strict=True):
                 if child.status == "split":
                     parts = bisect(half) if pending == 1 and bisect else None
+                    # 半批延後處理時已保留一格，再拆才需要第二格。
+                    # A deferred half already holds one slot. Only a further split needs a second.
+                    if parts and claim and not claim(1):
+                        parts = None
                     for part in parts or (half,):
                         drafts.extend(ask_part(part, final=True).items)
                 else:
