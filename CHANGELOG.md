@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.20.3] - 2026-12-26
+
 ### 工程
 
 - CI、Action 與 Python 沙盒在安裝相依套件前，先以版本與 SHA-256 鎖定 pip wheel。更新開發鎖定檔時沿用相同約束，本機與 CI 稽核納入安裝器。發布清單若缺少 pip、重複列出或版本不符，檢查失敗。Python 沙盒在安裝後移除 pip 和 ensurepip 內附的 wheel。自訂相依套件請用 installer 階段建置。
@@ -1001,7 +1003,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.3...HEAD
+[0.20.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...v0.20.0
