@@ -236,6 +236,13 @@ class HardeningClassifier:
         sources = {**_code_sources(symbols, root_dir, self.max_file_bytes), **declarations.texts}
         for idx in failures:
             checked = [checked_vote(v, sources) for v in votes[idx]]
+            if any(v.basis == "conflict" for v in checked):
+                out[idx] = results[idx].model_copy(update={
+                    "hardening_votes": checked,
+                    "attacker_check": bi("維持資安突破：驗證者指出與此測試相關的信任邊界宣告互相矛盾",
+                                         "kept as a Breach: a verifier reported conflicting boundary declarations for this test"),
+                })
+                continue
             hardening = sum(1 for v in checked if v.verdict == HARDENING)
             # 功能錯誤也要有全體獨立驗證者的引文，不能只憑錯誤的回傳值降級。
             # Require unanimous independent, sourced votes. A wrong return value alone cannot downgrade a breach.
@@ -307,6 +314,10 @@ class HardeningClassifier:
             "type hints, and from the declaration documents if any are given, whether the failure shows a defect or "
             "not. Vote 'defect' for a security violation with an applicable attacker, 'unsure' when unclear. "
             "A wrong numeric result alone does not prove a security impact. Do not assume an upstream endpoint. "
+            "First compare all relevant target declarations for this assertion. If they contradict one another "
+            "about exposure, authority, or downstream effects that determine impact, vote 'unsure' with basis "
+            "'conflict' and identify both statements. Do not select the less restrictive interpretation. A mismatch "
+            "between a modeled threat and a declaration is not a conflict between target declarations. "
             "Check each assertion independently. Compare the modeled boundary and asset with actual code and "
             "declarations. Public access alone does not establish unauthorized gain, loss or access. Distinguish "
             "a wrong calculation on valid input from bypassing a required control. An applicable attack, including "
@@ -328,10 +339,11 @@ class HardeningClassifier:
             "found there counts as 'unsure'. A test marked 'floor' is demoted only when every verifier votes "
             "'hardening' on 'attacker_model' or every verifier votes 'functional' on 'attacker_model'.\n\n"
             f"Return exactly {len(idxs)} votes in index order. Use compact JSON only. Keep reasons brief; "
-            "omit basis, source and quote for defect and unsure. Output a JSON object:\n"
+            "omit source and quote for defect and unsure. Include basis 'conflict' for conflicting declarations "
+            "only. Output a JSON object:\n"
             "{\n"
             '  "verdicts": [{"index": 0, "verdict": "defect" | "functional" | "hardening" | "unsure", '
-            '"basis": "never_promised" | "attacker_model", "source": "path/relative/to/target", '
+            '"basis": "never_promised" | "attacker_model" | "conflict", "source": "path/relative/to/target", '
             '"quote": "verbatim text", "reason": "one sentence"}]\n'
             "}"
         )

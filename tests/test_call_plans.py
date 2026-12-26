@@ -546,3 +546,27 @@ def test_calibration_verifier_distinguishes_missing_evidence_from_counterevidenc
         assert "The service breaks its latency SLA." in user
         assert "reject" in system and "counterevidence" in system
         assert "missing contract" in system and "or the claim is not supported" not in system
+
+
+@pytest.mark.parametrize("majority", ["functional", "hardening"])
+def test_calibration_boundary_conflict_blocks_demotion_per_failure(tmp_path, scripted, majority):
+    """有獨立驗證者指出宣告衝突時保留突破，同批其他測試仍依自己的證據分類。
+    An independent conflict flag protects only the affected failure, even against a hardening majority."""
+    config = load_config()
+    config["agents"]["blackbox_threat_modeler"]["model_alias"] = "deepseek"
+    quote = "Only trusted employees call the internal calculator."
+    vote = {"index": 0, "verdict": majority, "basis": "attacker_model", "quote": quote, "source": "SECURITY.md"}
+    conflict = {"index": 0, "verdict": "unsure", "basis": "conflict", "reason": "Contradictory exposure terms."}
+    sibling = dict(vote, index=1)
+    transport = scripted({"whitebox_verifier_glm": {"verdicts": [conflict, sibling]},
+                          "*": {"verdicts": [vote, sibling]}})
+    gateway = LLMGateway(write_config(tmp_path, config), execution_mode="live", transport=transport)
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    assert len(classifier.verifiers) == 3
+    docs = Declarations(texts={"SECURITY.md": quote + " The calculator accepts requests from all public users."})
+    first, second = classifier.classify([_failure(i, f"T{i}") for i in range(2)], [], [_threat(i) for i in range(2)],
+                                        [], None, docs)
+    assert first.is_security_exploit_confirmed and "conflict" in first.attacker_check
+    assert len(first.hardening_votes) == 3
+    assert not second.is_security_exploit_confirmed
+    assert second.is_functional_failure == (majority == "functional")
