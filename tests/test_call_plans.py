@@ -624,6 +624,7 @@ def test_calibration_resplit_truncated_half(scripted, bad):
     out = classifier.classify([_failure(i, f"T{i}") for i in range(9)], [], [_threat(i) for i in range(9)],
                               [], None, Declarations(texts={"SECURITY.md": quote}))
     assert len(calls) == 5 and gateway.live_calls_attempted == len(classifier.verifiers) + 4
+    assert calls[1:3] == [(0, 1, 2, 3), (4, 5, 6, 7, 8)]
     if bad == "permanent":
         assert all(r.is_security_exploit_confirmed for r in out[:2]) and len(gateway.invalid_calls) == 1
         assert all(r.is_blackbox_functional_failure for r in out[2:])
