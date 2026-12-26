@@ -327,8 +327,15 @@ def test_the_hardening_classifier_accepts_quoted_indices_and_rejects_booleans(sc
     assert not any(hardening.on_the_floor(t) for t in threats)  # 前提：兩支都送去分類 ／ premise: both are classified
     declarations = Declarations(texts={"SECURITY.md": "The caller is trusted with its own data."})
     first, second = classifier.classify([_failure(0, "T0"), _failure(1, "T1")], [], threats, [], None, declarations)
+    assert gateway.invalid_calls
+    assert not any(r.is_hardening_recommendation or r.hardening_votes for r in (first, second))
+    # 完整批次仍可降級有引文的第一支測試。 ／ A complete batch may still demote the quoted first test.
+    answer["verdicts"][1] = {"index": 1, "verdict": "defect"}
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=scripted({"whitebox_verifier_*": answer}))
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    first, second = classifier.classify([_failure(0, "T0"), _failure(1, "T1")], [], threats, [], None, declarations)
     assert first.is_hardening_recommendation and {v.verdict for v in first.hardening_votes} == {"hardening"}, first
-    assert not second.is_hardening_recommendation and not second.hardening_votes, second
+    assert not second.is_hardening_recommendation and {v.verdict for v in second.hardening_votes} == {"defect"}
 
 
 def _scenario_plans():

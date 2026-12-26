@@ -95,9 +95,14 @@ def test_bogus_rulings_are_ignored(fake_live):
         {"index": 7, "verdict": "reject"}, {"index": "0", "verdict": "reject"},
         {"index": 0, "verdict": "maybe"}, {"index": 0, "verdict": "reject"}, {"index": 0, "verdict": "confirm"},
     ]}))
+    # 同一索引有衝突票時整批無效，不能依先後順序駁回。 ／ Conflicting votes invalidate the batch, regardless of order.
+    gateway = LLMGateway(CONFIG, execution_mode="live")
+    result = MultiModelDebater(gateway).arbitrate([_finding("A", "claude")])
+    assert gateway.invalid_calls and not result.disputed_findings
+    assert [f.finding_id for f in result.confirmed_findings] == ["A"]
+    assert not result.confirmed_findings[0].verification_votes
+    fake_live(lambda s, u: json.dumps({"verdicts": [{"index": "0", "verdict": "reject"}]}))
     result = MultiModelDebater(LLMGateway(CONFIG, execution_mode="live")).arbitrate([_finding("A", "claude")])
-    # 每個驗證者對每個發現只算第一個有效判定，三位驗證者：3 票駁回
-    # Only the first valid ruling per finding from each of the three verifiers counts: 3 rejects
     assert [f.finding_id for f in result.disputed_findings] == ["A"]
     assert len(result.disputed_findings[0].verification_votes) == 3
 
