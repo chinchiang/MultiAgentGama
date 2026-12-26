@@ -240,3 +240,20 @@ def test_threat_modeling_and_classification_calls_count_the_declaration_document
             counted = key[1] & {CallKind.THREAT_MODELER, CallKind.HARDENING}
             assert extra == (row.calls_typical * added if counted else 0), (key, extra, row.calls_typical)
         assert any(row.calls_typical and key[1] == {CallKind.HARDENING} for key, row in now.items())
+
+
+def test_small_classifier_batches_price_repeated_context_and_warn_on_retry_budget(tmp_path):
+    """估算重複的分類上下文、模型輸出與共用預算不足的重試。
+    Price repeated classification context and capped outputs, warning when retries could exceed the shared budget."""
+    cfg = _config(tmp_path, {"max_output_tokens": 2048, "retry_invalid_output": 4, "max_model_calls": 200},
+                  {"glm": {"price_per_million_input": 1, "price_per_million_output": 2}})
+    commander = VibeHarnessCommander(config_path=cfg, execution_mode="mock")
+    est = estimate_run(commander, EXAMPLES, threats_per_batch=15, failed_share=1)
+    row, = [r for r in est.by_agent if r.model_alias == "glm" and r.kinds == {CallKind.HARDENING}]
+    assert (row.calls_typical, row.calls_max) == (3, 15)
+    assert row.output_tokens_typical == 3 * 2048
+    assert row.prompt_tokens_typical >= 3 * (8000 + 5 * 1800)
+    model = est.by_model["glm"]
+    assert model["cost_usd"] == round((model["prompt_tokens"] + 2 * model["output_tokens"]) / 1e6, 4)
+    assert est.calls_typical <= 200 < est.calls_max
+    assert any("max_model_calls=200" in w for w in est.warnings)

@@ -748,7 +748,12 @@ class LLMGateway:
         kwargs.update({k: v for k, v in (model_info.get("extra_params") or {}).items() if not is_reserved_extra_param(k)})
         return kwargs
 
-    def _max_output_tokens(self, model_info: Dict[str, Any]) -> int:
+    def output_limit(self, model_alias: str) -> int:
+        """規劃批次與送出請求使用同一個輸出上限。
+        Use the request's effective output limit for batch planning."""
+        return self._max_output_tokens(self.models_config.get(model_alias) or {})
+
+    def _max_output_tokens(self, model_info: Mapping[str, Any]) -> int:
         """逐模型的 `max_output_tokens` 會覆寫全域設定：推理模型（GLM、DeepSeek、
         Gemini 3）會把思考 token 計入此上限，因此需要較大的預算。
         Per-model `max_output_tokens` overrides the global one: reasoning models (GLM, DeepSeek,

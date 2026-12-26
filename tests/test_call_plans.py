@@ -631,3 +631,62 @@ def test_calibration_resplit_truncated_half(scripted, bad):
     else:
         assert all(r.is_blackbox_functional_failure for r in out) and not gateway.invalid_calls
     assert all({v.reason for v in r.hardening_votes} == {str(i)} for i, r in enumerate(out))
+
+
+def test_classifier_batches_follow_each_verifier_output_limit(tmp_path, scripted):
+    """模型上限覆寫全域時，各驗證者的批次、索引與計畫仍相符。
+    Per-model limits determine each verifier's planned and actual batches without losing votes."""
+    config = load_config()
+    config["global"].update(max_output_tokens=8192, max_model_calls=4)
+    config["models"]["gemini"]["max_output_tokens"] = 16384
+    transport = scripted({"whitebox_verifier_*": _defect_votes})
+    gateway = LLMGateway(write_config(tmp_path, config), execution_mode="live", transport=transport)
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    results = classifier.classify([_failure(i, f"T{i}") for i in range(12)], [], [_threat(i) for i in range(12)], [], None)
+    assert sorted((r.model_alias, len(_LISTED_RE.findall(r.messages[1]["content"]))) for r in transport.requests) == [
+        ("gemini", 12), ("glm", 2), ("glm", 5), ("glm", 5)]
+    assert all({v.model_alias for v in r.hardening_votes} == {"gemini", "glm"} for r in results)
+    assert gateway.live_calls_attempted == 4
+    assert {p.model_alias: (p.calls, p.per_call) for p in classifier.plan(12)} == {"gemini": (1, 15), "glm": (3, 5)}
+
+
+def test_classifier_keeps_functional_contract_distinct_from_unpromised_safeguard(scripted):
+    """明訂功能失敗優先於未承諾的強化措施，降級仍需引文。
+    A broken functional promise takes precedence over an unpromised safeguard and still needs a citation."""
+    quote = "The preview is shown to the caller only and never writes shared records."
+
+    vote = {"index": 0, "verdict": "functional", "basis": "attacker_model", "quote": quote, "source": "SECURITY.md"}
+    transport = scripted({"whitebox_verifier_*": {"verdicts": [vote]}})
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    result, = classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None,
+                                  Declarations(texts={"SECURITY.md": quote + " Return the uppercase label."}))
+    assert result.is_blackbox_functional_failure
+    assert all("functional takes precedence over hardening" in system for system, _ in transport.prompts())
+
+
+def test_classifier_five_item_splits_share_one_call_budget(tmp_path, scripted):
+    """三個分類者共用十六次額度，短批拆半也不重設計數。
+    Three classifiers share sixteen slots across all batches, including retries."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    config = load_config()
+    config["global"].update(max_output_tokens=8192, max_model_calls=16, retry_invalid_output=4)
+    config["agents"]["blackbox_threat_modeler"]["model_alias"] = "deepseek"
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            votes = _defect_votes(request)
+            if request.model_alias == "glm" and len(votes["verdicts"]) > 3:
+                return ModelReply("{", "length")
+            return ModelReply(json.dumps(votes), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, config), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(15)], [], [_threat(i) for i in range(15)], [], None)
+    assert gateway.live_calls_attempted == 15 and len(gateway.retried_calls) == 3
+    assert all(len(row.hardening_votes) == 3 and row.is_security_exploit_confirmed for row in out)

@@ -47,7 +47,7 @@ ATTACKER_MODEL = "attacker_model"
 BASES = (NEVER_PROMISED, ATTACKER_MODEL)
 # 底線威脅要降級，被問到的驗證者至少要有幾位（#431） ／ The fewest verifiers asked for a floor threat to be demoted (#431)
 FLOOR_MIN_VERIFIERS = 2
-# 一次呼叫列出的失敗測試數，與白箱驗證的批次大小相同 ／ Failed tests per call, the white-box verification batch size
+# 每批最多列出的失敗測試數 ／ Maximum failures per batch
 TESTS_PER_CALL = 15
 CODE_CONTEXT_TOKENS = 8000
 # 每支測試的程式碼與失敗訊息各自的 token 上限 ／ The token cap on each test's code and on its failure message
@@ -164,28 +164,24 @@ class HardeningClassifier:
             agent_id: alias for agent_id, alias in verifiers.items() if gateway.settings.model_for(alias) not in excluded
         }
 
+    def _batch_size(self, alias: str) -> int:
+        """低輸出額度下，保留推理與引用兩段宣告所需的空間。
+        Leave room for reasoning and paired citations under smaller output limits."""
+        return 5 if self.gateway.output_limit(alias) <= 8192 else TESTS_PER_CALL
+
     def plan(self, failures: float, declaration_tokens: int = 0) -> List[PlannedCalls]:
-        """classify 對 `failures` 支送去分類的失敗會發出的呼叫（#234）：每位驗證者每 TESTS_PER_CALL 支一次呼叫。
-        失敗數是情境值（執行前不知道，可能不是整數）；可問的驗證者少於 FLOOR_MIN_VERIFIERS 位時底線上的失敗不送去
-        分類（#431），呼叫端傳入前就要扣掉。每次呼叫的程式碼 token 都是一整批的預算上限：目標程式碼的上下文，加上 TESTS_PER_CALL 支（失敗比較少時就是全部的失敗）測試各自的
-        程式碼與失敗訊息，再加上 `declaration_tokens`（宣告文件每次呼叫最多佔的 token；#437）；每次呼叫都一樣，所以沒有滿的最後一批會高估。
-        The calls classify would make for `failures` classified failures (#234): one call per verifier per
-        TESTS_PER_CALL. The count is a scenario figure (not known before the run, possibly not whole); with fewer than
-        FLOOR_MIN_VERIFIERS verifiers to ask, failures on the floor are not classified (#431), so the caller leaves
-        them out first. Each call's code tokens are a full batch's budget cap: the target's code context plus each test's code and failure message for TESTS_PER_CALL tests (or all
-        the failures, when fewer), plus `declaration_tokens` (the most the declaration documents take per call;
-        #437); every call gets the same, so a last batch that is not full is overestimated."""
-        # 有沒有失敗交給 scenario_count 判斷：不是正數（0、負數、-0.0 或 NaN）的情境值讀成 0，呼叫數與每批大小都是 0
-        # scenario_count decides whether there are any failures: a scenario figure that is not positive (0, negative,
-        # -0.0 or NaN) reads as 0, which makes both the call count and the batch size 0
+        """依各驗證者的輸出上限分批。情境失敗數已排除不能分類的底線測試，末批按整批估算。
+        Batch by verifier output limit. Scenario counts exclude ineligible floor tests. Budget the last batch as full."""
         counted = scenario_count(failures)
-        calls, per_batch = math.ceil(counted / TESTS_PER_CALL), min(counted, TESTS_PER_CALL)
-        code_tokens = (CODE_CONTEXT_TOKENS + math.ceil(per_batch * (TEST_CODE_TOKENS + FAILURE_TOKENS))
-                       + declaration_tokens)
-        return [PlannedCalls(agent_id=agent_id, model_alias=alias, kind=CallKind.HARDENING, calls=calls,
-                             json_output=True, code_tokens=code_tokens, exact=False, assigned=failures,
-                             per_call=TESTS_PER_CALL)
-                for agent_id, alias in self.verifiers.items()]
+        plans = []
+        for agent_id, alias in self.verifiers.items():
+            size = self._batch_size(alias)
+            code_tokens = (CODE_CONTEXT_TOKENS + math.ceil(min(counted, size) * (TEST_CODE_TOKENS + FAILURE_TOKENS))
+                           + declaration_tokens)
+            plans.append(PlannedCalls(agent_id=agent_id, model_alias=alias, kind=CallKind.HARDENING,
+                                      calls=math.ceil(counted / size), json_output=True, code_tokens=code_tokens,
+                                      exact=False, assigned=failures, per_call=size))
+        return plans
 
     def classify(self, results: Sequence[TestExecutionResult], tests: Sequence[GeneratedTest],
                  threats: Sequence[ThreatItem], symbols: Sequence[CodeSymbol],
@@ -218,8 +214,11 @@ class HardeningClassifier:
             return out
         declarations = declarations or Declarations()
         tests_by_id = dict(zip(unique_test_ids(list(tests)), tests, strict=True))
-        chunks = [failures[i:i + TESTS_PER_CALL] for i in range(0, len(failures), TESTS_PER_CALL)]
-        jobs = [(agent_id, chunk, k) for agent_id in self.verifiers for k, chunk in enumerate(chunks, start=1)]
+        jobs = []
+        for agent_id, alias in self.verifiers.items():
+            size = self._batch_size(alias)
+            for k, start in enumerate(range(0, len(failures), size), start=1):
+                jobs.append((agent_id, failures[start:start + size], k))
         replies = ask_batch(
             self.gateway, lambda job: _classification_call(len(job[1])), jobs,
             lambda job: self._prepare(job[0], job[1], results, tests_by_id, threats_by_id, symbols, root_dir,
@@ -350,7 +349,11 @@ class HardeningClassifier:
             "interface can contradict a local-only attacker assumption without establishing such an effect. "
             "Vote 'functional' for a broken functional promise only if the assumed attacker model is contradicted "
             "by the target. Supply basis 'attacker_model', source and a supporting quote as for hardening. "
-            "An undocumented extra safeguard is not a functional promise. Vote 'hardening' on one of two bases: 'never_promised' "
+            "After ruling out security impact and conflicting declarations, if the attacker model is contradicted "
+            "and the assertion exposes a broken documented behavior, functional takes precedence over hardening. "
+            "For example, a private preview returning the wrong promised format is functional even if the test "
+            "claims shared-state damage. A false attacker premise alone is insufficient to select hardening. "
+            "Reserve 'hardening' for tests without a broken functional promise, on one of two bases: 'never_promised' "
             "(the test demands a defence, such as logging, rate or size limits, or checks the target documents as "
             "the caller's job, that the target never promised) or 'attacker_model' (the attacker the test assumes "
             "does not hold: the target's declared trust boundary places that attacker on the trusted side, or the "

@@ -36,9 +36,9 @@ from vibeharness.core.settings import UNCONFIGURED_ALIAS
 # module's HEAL_CODE_TOKENS is a coincidence: one is an observed output, the other an assumed input,
 # and each is tuned on its own.
 _OVERHEAD = {CallKind.REVIEWER: 450, CallKind.VERIFIER: 350, CallKind.TEST_GENERATOR: 700, CallKind.HEAL: 300,
-             CallKind.THREAT_MODELER: 2200, CallKind.SYNTHESIZER: 900, CallKind.HARDENING: 600}
+             CallKind.THREAT_MODELER: 2200, CallKind.SYNTHESIZER: 900, CallKind.HARDENING: 1000}
 _TYPICAL_OUTPUT = {CallKind.REVIEWER: 1500, CallKind.VERIFIER: 600, CallKind.TEST_GENERATOR: 1500, CallKind.HEAL: 1200,
-                   CallKind.THREAT_MODELER: 2500, CallKind.SYNTHESIZER: 1500, CallKind.HARDENING: 400}
+                   CallKind.THREAT_MODELER: 2500, CallKind.SYNTHESIZER: 1500, CallKind.HARDENING: 4000}
 
 
 class CallEstimate(BaseModel):
@@ -240,9 +240,14 @@ def estimate_run(
         en_count = (f"~{failures:.1f} failure(s) off the floor ({threats} threat(s) × failed_share {failed_share:g} × "
                     f"off_floor_share {off_floor_share:g})")
     for plan in classifier.plan(failures, declared):
-        est.by_agent.append(_row(plan.agent_id, plan.model_alias, [plan], reask, heal_rate, bi(
+        classification = _row(plan.agent_id, plan.model_alias, [plan], reask, heal_rate, bi(
             f"強化建議分類：{zh_count} / 每次呼叫 {plan.per_call} 支",
-            f"Hardening classification: {en_count} / {plan.per_call} per call")))
+            f"Hardening classification: {en_count} / {plan.per_call} per call"))
+        # 五題混合契約首答平均約四千 token，包含推理，單次不得超過模型上限。
+        # Five-item mixed contracts averaged about 4k output tokens including reasoning, bounded by the model cap.
+        output_cap = classification.calls_typical * gateway.output_limit(plan.model_alias)
+        classification.output_tokens_typical = min(classification.output_tokens_typical, output_cap)
+        est.by_agent.append(classification)
 
     est.calls_exact = sum(c.calls_exact or 0 for c in est.by_agent)
     est.calls_typical = sum(c.calls_typical for c in est.by_agent)
@@ -289,6 +294,11 @@ def estimate_run(
             f"max_model_calls={est.max_model_calls} 低於典型呼叫數（{est.calls_typical}）：之後的代理會退回模擬（hybrid）或失敗（live）",
             f"max_model_calls={est.max_model_calls} is below the typical call count ({est.calls_typical}): later agents "
             "would fall back to simulation (hybrid) or fail (live)"
+        ))
+    elif est.max_model_calls is not None and est.calls_max > est.max_model_calls:
+        est.warnings.append(bi(
+            f"max_model_calls={est.max_model_calls} 可容納典型呼叫，但含修復與重試可能需要 {est.calls_max} 次",
+            f"max_model_calls={est.max_model_calls} covers typical calls, but repairs and retries may need {est.calls_max}"
         ))
     return est
 
