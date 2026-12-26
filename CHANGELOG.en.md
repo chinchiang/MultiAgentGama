@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Provider diagnostics redact unquoted API key values and quota identifiers labelled `api_key`. A live transport failure suppresses the original exception traceback.
 - When a single return expression adds one after floor division, reports describing an extra group at zero or at exact multiples can merge. This rule excludes simulated reports and reports with an OWASP mapping.
 - The classification retry prompt changed from `each item needs an index from 0 to {} and a verdict of defect, hardening or unsure` to `each item needs an index from 0 to {} and a verdict of defect, functional, hardening or unsure`.
 - Reject ambiguous JSON, truncated replies and incomplete live voting batches. Track unanimously verified functional contract failures separately from Breaches and Hardening recommendations.

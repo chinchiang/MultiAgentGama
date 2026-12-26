@@ -333,7 +333,10 @@ class LLMGateway:
         Provider error text as it may be logged or reported: credentials redacted (an HTTP client
         can echo a request URL or header carrying the API key), terminal escapes and control characters removed by
         clean_model_text; redact_secrets strips invisible characters before it matches (#457)."""
-        return redact_secrets(clean_model_text(str(text)))
+        cleaned = redact_secrets(clean_model_text(str(text)))
+        # 限流錯誤可能直接附上沒有引號的金鑰或其識別碼。 ／ Quota errors may echo an unquoted key or identifier.
+        return re.sub(r"(?i)(\bapi[_-]?key\s*[:=]\s*)(?!<REDACTED:)[^\s,;\"'<>]+",
+                      r"\1<REDACTED:api-key>", cleaned)
 
     def _reserve_live_call(self) -> bool:
         """從預算中認領一次線上呼叫（執行緒安全）；預算用盡時為 False。
@@ -503,7 +506,7 @@ class LLMGateway:
                 except Exception as e:
                     fallback_reason = f"{bi('線上呼叫失敗', 'live invocation failed')}: {self.safe_reason(str(e))}"
                     if self.execution_mode == "live":
-                        raise LLMGatewayError(f"[{agent_id}] {model_name}: {fallback_reason}") from e
+                        raise LLMGatewayError(f"[{agent_id}] {model_name}: {fallback_reason}") from None
                     logger.warning(bi(f"{agent_id}（{model_name}）線上呼叫失敗：{fallback_reason}。改用模擬邏輯。",
                                       f"Live invocation failed for {agent_id} ({model_name}): {fallback_reason}. "
                                       "Falling back to simulation logic."))

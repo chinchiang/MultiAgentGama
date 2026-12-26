@@ -8,6 +8,7 @@
 
 ### 修正
 
+- 供應商診斷訊息會遮蔽標為 `api_key` 的無引號金鑰與額度識別碼。線上傳輸失敗時隱藏原始例外追蹤。
 - 單一回傳算式在整除後加一時，零數量或恰好整除時多計一組的不同敘述可合併。這條規則排除模擬回報及帶有 OWASP 對應的回報。
 - 分類重試提示從 `each item needs an index from 0 to {} and a verdict of defect, hardening or unsure` 改成 `each item needs an index from 0 to {} and a verdict of defect, functional, hardening or unsure`。
 - 拒絕有歧義的 JSON、截斷回應和不完整的線上投票批次。經全體驗證者引證的功能契約錯誤與資安突破、強化建議分開計數。
