@@ -27,7 +27,7 @@ from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.models import (
     CodeSymbol, GeneratedTest, STRIDECategory, TestExecutionResult, ThreatItem, VerificationVote,
 )
-from vibeharness.core.quotes import check_quote
+from vibeharness.core.quotes import check_quote, normalize_whitespace
 from vibeharness.core.settings import DEFAULT_MAX_FILE_BYTES
 from vibeharness.core.threat_symbols import named_symbols
 from vibeharness.core.untrusted_io import read_untrusted_bytes
@@ -112,15 +112,24 @@ def _classification_call(count: int) -> AgentCall:
 def _vote_fields(item: Mapping[str, Any]) -> Dict[str, str]:
     """一張票的依據、聲稱的出處與引文（#431）；依據轉成小寫，沒有的欄位是空字串。
     A vote's basis, claimed source and quote (#431); the basis is lower-cased, and a missing field is empty."""
-    return {"basis": str(item.get("basis") or "").strip().lower(), "source": str(item.get("source") or ""),
-            "quote": str(item.get("quote") or "")}
+    fields = {key: value if isinstance(value := item.get(key), str) else ""
+              for key in ("basis", "source", "quote", "opposing_source", "opposing_quote")}
+    fields["basis"] = fields["basis"].strip().lower()
+    return fields
 
 
 def checked_vote(vote: VerificationVote, sources: Mapping[str, str]) -> VerificationVote:
-    """檢查一張 hardening 票（#431，docs/adr/0003）：依據要是 BASES 之一，引文要通過 `check_quote`；沒通過的票改記為
-    unsure，`check_failure` 寫出原因。其他票原樣。
-    Checks one hardening vote (#431, docs/adr/0003): its basis must be one of BASES and its quote must pass
-    `check_quote`; a vote that fails becomes unsure, with the reason in `check_failure`. Other votes are unchanged."""
+    """查核降級票與衝突票的出處。衝突缺證時仍否決降級。
+    Check sources for demotions and conflicts. An unsupported conflict still vetoes demotion."""
+    if vote.basis == "conflict":
+        first, second = normalize_whitespace(vote.quote), normalize_whitespace(vote.opposing_quote)
+        failure = ""
+        if (not vote.reason.strip() or first in second or second in first
+                or check_quote(vote.quote, vote.source, sources).reason
+                or check_quote(vote.opposing_quote, vote.opposing_source, sources).reason):
+            failure = bi("宣告衝突須附理由與兩段可查證的不同引文",
+                         "A conflict requires a reason and two distinct sourced excerpts")
+        return vote.model_copy(update={"verdict": "unsure", "check_failure": failure})
     if vote.verdict not in (HARDENING, FUNCTIONAL):
         return vote
     if vote.verdict == FUNCTIONAL and vote.basis != ATTACKER_MODEL:
@@ -236,7 +245,15 @@ class HardeningClassifier:
         sources = {**_code_sources(symbols, root_dir, self.max_file_bytes), **declarations.texts}
         for idx in failures:
             checked = [checked_vote(v, sources) for v in votes[idx]]
-            if any(v.basis == "conflict" for v in checked):
+            conflicts = [v for v in checked if v.basis == "conflict"]
+            if conflicts:
+                if all(v.check_failure for v in conflicts):
+                    out[idx] = results[idx].model_copy(update={
+                        "hardening_votes": checked,
+                        "attacker_check": bi("維持資安突破：宣告衝突的引證未核實，須人工複核",
+                                             "kept as a Breach: unverified conflict evidence requires review"),
+                    })
+                    continue
                 out[idx] = results[idx].model_copy(update={
                     "hardening_votes": checked,
                     "attacker_check": bi("維持資安突破：驗證者指出與此測試相關的信任邊界宣告互相矛盾",
@@ -316,7 +333,11 @@ class HardeningClassifier:
             "A wrong numeric result alone does not prove a security impact. Do not assume an upstream endpoint. "
             "First compare all relevant target declarations for this assertion. If they contradict one another "
             "about exposure, authority, or downstream effects that determine impact, vote 'unsure' with basis "
-            "'conflict' and identify both statements. Do not select the less restrictive interpretation. A mismatch "
+            "'conflict' only for incompatible guarantees about the SAME operation and principal. Give source, quote, "
+            "opposing_source, opposing_quote (two distinct verbatim excerpts of at least 20 non-whitespace "
+            "characters each) and explain why both cannot hold. Algorithm notes, temporary local state and "
+            "a mismatch between actual output and expected behavior are not conflicting boundary declarations. "
+            "Do not select the less restrictive interpretation. A mismatch "
             "between a modeled threat and a declaration is not a conflict between target declarations. "
             "Check each assertion independently. Compare the modeled boundary and asset with actual code and "
             "declarations. Public access alone does not establish unauthorized gain, loss or access. Distinguish "
@@ -339,7 +360,7 @@ class HardeningClassifier:
             "found there counts as 'unsure'. A test marked 'floor' is demoted only when every verifier votes "
             "'hardening' on 'attacker_model' or every verifier votes 'functional' on 'attacker_model'.\n\n"
             f"Return exactly {len(idxs)} votes in index order. Use compact JSON only. Keep reasons brief; "
-            "omit source and quote for defect and unsure. Include basis 'conflict' for conflicting declarations "
+            "omit citations for defect and non-conflict unsure. Include basis 'conflict' for conflicting declarations "
             "only. Output a JSON object:\n"
             "{\n"
             '  "verdicts": [{"index": 0, "verdict": "defect" | "functional" | "hardening" | "unsure", '

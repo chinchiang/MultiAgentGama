@@ -588,7 +588,7 @@ class LLMGateway:
                 # 拆半也受原本的重試上限約束。 ／ Splits stay within the original retry allowance.
                 if (split_on_length and not single_attempt and not self.cache_only
                         and (finish_reason == "length" or kind == CallKind.HARDENING)
-                        and retries - attempt >= 2):
+                        and (retries - attempt >= 2 or (split_child and retries == 1 and attempt == 0))):
                     self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
                                  attempt=attempt, kind=kind, cached=from_cache,
                                  prompt_tokens=None if from_cache else prompt_tokens,

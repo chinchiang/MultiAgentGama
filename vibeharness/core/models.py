@@ -73,6 +73,8 @@ class VerificationVote(BaseModel):
     basis: str = ""
     source: str = ""
     quote: str = ""
+    opposing_source: str = ""
+    opposing_quote: str = ""
     check_failure: str = ""
 
 

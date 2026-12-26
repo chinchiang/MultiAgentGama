@@ -570,3 +570,63 @@ def test_calibration_boundary_conflict_blocks_demotion_per_failure(tmp_path, scr
     assert len(first.hardening_votes) == 3
     assert not second.is_security_exploit_confirmed
     assert second.is_functional_failure == (majority == "functional")
+
+
+@pytest.mark.parametrize("pair", ["missing", "duplicate", "invented", "valid"])
+def test_calibration_conflict_evidence(scripted, pair):
+    """衝突須有兩段不同的引文，即使缺證也不得降級。
+    Check both distinct excerpts without lifting a veto for missing evidence."""
+    first = "Only trusted employees call the internal calculator."
+    second = "Anyone may call the internal calculator anonymously."
+    vote = {"index": 0, "verdict": "unsure", "basis": "conflict", "reason": "Incompatible access rules.",
+            "source": "SECURITY.md", "quote": first}
+    if pair != "missing":
+        vote.update(opposing_source="SECURITY.md", opposing_quote={"duplicate": first, "invented": second + "!", "valid": second}[pair])
+    transport = scripted({"*": {"verdicts": [vote]}})
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    result, = classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None,
+                                  Declarations(texts={"SECURITY.md": first + " " + second}))
+    assert result.is_security_exploit_confirmed and result.hardening_votes
+    assert all(bool(v.check_failure) == (pair != "valid") for v in result.hardening_votes)
+    assert ("unverified" in result.attacker_check) == (pair != "valid")
+    assert all("opposing_quote" in system for system, _ in transport.prompts())
+
+
+@pytest.mark.parametrize("bad", [(0, 1, 2, 3), (4, 5, 6, 7, 8), "both", "permanent"])
+def test_calibration_resplit_truncated_half(scripted, bad):
+    """半批再截斷時只分拆失敗的一半，保留各題索引與預算。
+    Repartition only the truncated half, preserving attribution and budget."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    quote = "Only trusted employees call the internal calculator."
+    calls = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            batch = tuple(i for i in range(9) if f"BB-{i}" in request.messages[1]["content"])
+            if "glm" in request.model:
+                calls.append(batch)
+                if (len(batch) == 9 or batch == bad or (bad == "permanent" and batch[0] == 0)
+                        or (bad == "both" and calls.count(batch) == 1)):
+                    return ModelReply("{", "length")
+            votes = [{"index": j, "verdict": "functional", "basis": "attacker_model",
+                      "source": "SECURITY.md", "quote": quote, "reason": str(i)} for j, i in enumerate(batch)]
+            return ModelReply(json.dumps({"verdicts": votes}), "stop")
+
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=Transport())
+    gateway.retry_invalid_output = 4
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(9)], [], [_threat(i) for i in range(9)],
+                              [], None, Declarations(texts={"SECURITY.md": quote}))
+    assert len(calls) == 5 and gateway.live_calls_attempted == len(classifier.verifiers) + 4
+    if bad == "permanent":
+        assert all(r.is_security_exploit_confirmed for r in out[:2]) and len(gateway.invalid_calls) == 1
+        assert all(r.is_blackbox_functional_failure for r in out[2:])
+    else:
+        assert all(r.is_blackbox_functional_failure for r in out) and not gateway.invalid_calls
+    assert all({v.reason for v in r.hardening_votes} == {str(i)} for i, r in enumerate(out))

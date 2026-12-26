@@ -455,13 +455,29 @@ def ask_batch(
                 return reply
             # 只合併已對應且帶來源的發現與投票。每半的成敗獨立寫入紀錄。
             # Join mapped, attributed drafts or votes only. Both halves retain their own call records.
+            def ask_part(part: _T, *, defer: bool = False, final: bool = False) -> AgentReply:
+                sub = prepare(part)
+                child_call = call(part) if callable(call) else ic
+                prompt = list(sub.prompt)
+                if final:
+                    prompt.append("\nReturn compact valid JSON for every index. Use the shortest sufficient evidence.")
+                return ask(gateway, child_call, ia, system=sub.system, prompt=prompt, context=sub.context,
+                           split_child=True, split_on_length=defer, single_attempt=final)
+
+            # 兩半都可再拆時，先各問一次，讓唯一失敗的半批使用剩餘兩次額度。
+            # When both halves can split, try each once and pool the two remaining slots for a lone failure.
+            defer = (ic.kind == CallKind.HARDENING and gateway.retry_invalid_output >= 4
+                     and bisect is not None and all(bisect(part) is not None for part in halves))
+            children = [ask_part(half, defer=defer) for half in halves]
+            pending = sum(child.status == "split" for child in children)
             drafts: List[Any] = []
-            for half in halves:
-                sub = prepare(half)
-                child_call = call(half) if callable(call) else ic
-                child = ask(gateway, child_call, ia, system=sub.system, prompt=sub.prompt, context=sub.context,
-                            split_child=True)
-                drafts.extend(child.items)
+            for half, child in zip(halves, children, strict=True):
+                if child.status == "split":
+                    parts = bisect(half) if pending == 1 and bisect else None
+                    for part in parts or (half,):
+                        drafts.extend(ask_part(part, final=True).items)
+                else:
+                    drafts.extend(child.items)
             return AgentReply(status="split", items=tuple(drafts))
 
         calls.append(Call(

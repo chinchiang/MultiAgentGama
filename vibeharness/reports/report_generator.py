@@ -640,8 +640,16 @@ class ReportGenerator:
             "blackbox_test_results": [r.model_dump() for r in blackbox_results],
             "blackbox_generated_tests": [t.model_dump() for t in blackbox_tests or []],
         }
+        for result in payload["whitebox"]["test_results"] + payload["blackbox_test_results"]:
+            for vote in result["hardening_votes"]:
+                if vote["basis"] != "conflict":
+                    vote.pop("opposing_source")
+                    vote.pop("opposing_quote")
         for group in ("confirmed_findings", "disputed_findings"):
             for finding in payload["whitebox"]["debate"][group]:
+                for vote in finding.get("verification_votes", []):
+                    vote.pop("opposing_source", None)
+                    vote.pop("opposing_quote", None)
                 if not finding.get("related_finding_ids"):
                     finding.pop("related_finding_ids", None)
         annotate_report_payload(
