@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.20.3] - 2026-12-26
+
 ### Engineering
 
 - Pin the pip wheel and its SHA-256 before installing dependencies in CI, the Action and the Python sandbox. Constrain development lock updates to the same pin, audit it locally and in CI, and reject missing, duplicate or mismatched pip entries in the release inventory. The Python sandbox removes pip and the bundled ensurepip wheel after installation. Use the installer stage to build custom dependencies.
@@ -1001,7 +1003,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.3...HEAD
+[0.20.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.1...v0.20.2
 [0.20.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.0...v0.20.1
 [0.20.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.19.5...v0.20.0
