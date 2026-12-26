@@ -194,7 +194,8 @@ def _system_prompt(channels: Tuple[Channel, ...], system: Tuple[str, str], nonce
 
 
 def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, str], prompt: Sequence[Part],
-        context: Any = None, *, split_on_length: bool = False, single_attempt: bool = False) -> AgentReply:
+        context: Any = None, *, split_on_length: bool = False, single_attempt: bool = False,
+        split_child: bool = False) -> AgentReply:
     """依 `call` 的宣告為 `agent_id` 問一次模型，回傳對應好的 items。
     Asks the model once for `agent_id` as `call` declares it and returns the mapped items."""
     simulated = call.simulated
@@ -203,7 +204,8 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
                               json_output=True,
                               schema=call.schema,
                               simulated=(lambda alias: simulated(agent_id, alias)) if simulated else None,
-                              kind=call.kind, split_on_length=split_on_length, single_attempt=single_attempt)
+                              kind=call.kind, split_on_length=split_on_length, single_attempt=single_attempt,
+                              split_child=split_child)
     if not answer.usable:
         # 重問後仍無法使用：閘道已經記成 invalid 呼叫，這裡沒有 items 可對應
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
@@ -458,7 +460,7 @@ def ask_batch(
                 sub = prepare(half)
                 child_call = call(half) if callable(call) else ic
                 child = ask(gateway, child_call, ia, system=sub.system, prompt=sub.prompt, context=sub.context,
-                            single_attempt=True)
+                            split_child=True)
                 drafts.extend(child.items)
             return AgentReply(status="split", items=tuple(drafts))
 

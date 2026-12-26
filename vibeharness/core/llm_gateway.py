@@ -411,6 +411,7 @@ class LLMGateway:
         kind: Optional[CallKind] = None,
         split_on_length: bool = False,
         single_attempt: bool = False,
+        split_child: bool = False,
     ) -> ModelAnswer:
         """
         針對指定代理所設定的 LLM 執行提示。
@@ -459,6 +460,12 @@ class LLMGateway:
         # 這次邏輯呼叫的第幾次詢問，登記在每筆紀錄上，讓 sorted_call_log 保留時間順序
         # Which ask of this logical call is current, booked on every record so sorted_call_log keeps the chronology
         attempt = 0
+        retries = self.retry_invalid_output
+        if split_child:
+            # 分類在第一個無效回答即拆半，四次額度可讓每半各送兩次。其他代理每半只送一次。
+            # Classification splits on the first invalid answer. Four slots fund two attempts per half.
+            # Other agents get one attempt per half.
+            retries = int(kind == CallKind.HARDENING and retries >= 4)
         if fallback_reason is None:
             cache_key = self.cache.key(model_alias, model_info, temperature, self._max_output_tokens(model_info),
                                        system_prompt, user_prompt, json_output=json_output)
@@ -573,10 +580,10 @@ class LLMGateway:
                 # --cache-only 絕不重新詢問：重新詢問是網路呼叫
                 # --cache-only never re-asks: a re-ask is a network call
                 from_cache = cached is not None and attempt == 0
-                # 每一半只送一次，沿用原本的重試上限。 ／ Each half runs once within the original retry allowance.
+                # 拆半也受原本的重試上限約束。 ／ Splits stay within the original retry allowance.
                 if (split_on_length and not single_attempt and not self.cache_only
                         and (finish_reason == "length" or kind == CallKind.HARDENING)
-                        and self.retry_invalid_output - attempt >= 2):
+                        and retries - attempt >= 2):
                     self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
                                  attempt=attempt, kind=kind, cached=from_cache,
                                  prompt_tokens=None if from_cache else prompt_tokens,
@@ -584,7 +591,7 @@ class LLMGateway:
                                  reasoning_tokens=None if from_cache else reasoning_tokens,
                                  cost_usd=None if from_cache else call_cost)
                     return ModelAnswer(mode="split", model=model_name, reason=booked)
-                if not single_attempt and not self.cache_only and json_output and attempt < self.retry_invalid_output:
+                if not single_attempt and not self.cache_only and json_output and attempt < retries:
                     if self._reserve_live_call():
                         self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
                                      attempt=attempt, kind=kind,
@@ -593,8 +600,8 @@ class LLMGateway:
                                      reasoning_tokens=None if from_cache else reasoning_tokens,
                                      cost_usd=None if from_cache else call_cost)
                         attempt += 1
-                        logger.warning(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出（{booked}）；重新詢問（{attempt}/{self.retry_invalid_output}）",
-                                          f"[{agent_id}] {model_name} returned unusable output ({booked}); re-asking ({attempt}/{self.retry_invalid_output})"))
+                        logger.warning(bi(f"[{agent_id}] {model_name} 回傳無法使用的輸出（{booked}）；重新詢問（{attempt}/{retries}）",
+                                          f"[{agent_id}] {model_name} returned unusable output ({booked}); re-asking ({attempt}/{retries})"))
                         # 提示維持英文：只有原因的英文部分會送達模型
                         # The prompt stays English: only the English half of the reason reaches the model
                         prompt_text = user_prompt + _RETRY_SUFFIX.format(reason=en_only(reason))

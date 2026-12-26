@@ -22,7 +22,7 @@ from vibeharness.core.agent_call import (
 )
 from vibeharness.core.codecontext import render_symbols, target_root, truncate_to_tokens
 from vibeharness.core.declarations import Declarations, threat_query
-from vibeharness.core.i18n import bi
+from vibeharness.core.i18n import bi, en_only, zh_only
 from vibeharness.core.llm_gateway import LLMGateway
 from vibeharness.core.models import (
     CodeSymbol, GeneratedTest, STRIDECategory, TestExecutionResult, ThreatItem, VerificationVote,
@@ -35,7 +35,7 @@ from vibeharness.core.votes import voting_call
 
 logger = logging.getLogger("VibeHarness.Hardening")
 
-# 驗證者的三種票：只有 hardening 是降級票 ／ The verifiers' three votes: only hardening votes to demote
+# 驗證者的四種票 ／ The four verifier choices
 HARDENING = "hardening"
 FUNCTIONAL = "functional"
 _VOTES = ("defect", HARDENING, FUNCTIONAL, "unsure")
@@ -263,6 +263,11 @@ class HardeningClassifier:
                           else bi(f"維持資安突破：被問到的 {asked} 位驗證者中 {hardening} 位投 hardening，需要過半數",
                                   f"kept as a Breach: {hardening} of {asked} verifiers asked voted hardening; a strict "
                                   "majority is needed"))
+            functional = sum(v.verdict == FUNCTIONAL for v in checked)
+            if functional and not demote:
+                check = bi(f"{zh_only(check)}。功能票 {functional}/{asked}，須至少兩位獨立驗證者且全票同意",
+                           f"{en_only(check)}. {functional}/{asked} functional votes. At least two independent "
+                           "verifiers and unanimity are required")
             update: Dict[str, Any] = {"hardening_votes": checked, "attacker_check": check}
             if demote:
                 update.update(is_security_exploit_confirmed=False, is_hardening_recommendation=True)
@@ -302,6 +307,15 @@ class HardeningClassifier:
             "type hints, and from the declaration documents if any are given, whether the failure shows a defect or "
             "not. Vote 'defect' for a security violation with an applicable attacker, 'unsure' when unclear. "
             "A wrong numeric result alone does not prove a security impact. Do not assume an upstream endpoint. "
+            "Check each assertion independently. Compare the modeled boundary and asset with actual code and "
+            "declarations. Public access alone does not establish unauthorized gain, loss or access. Distinguish "
+            "a wrong calculation on valid input from bypassing a required control. An applicable attack, including "
+            "violating an explicit external input rejection rule, remains a defect even if the modeled boundary "
+            "is inaccurate. Do not infer a security control solely from a functional specification. "
+            "For defect, identify the specific attacker capability and the violated security invariant in the "
+            "reason. A public pure function computing a wrong value for its own caller does not by itself show "
+            "a change to protected state, a transaction, or an effect on another principal. A documented external "
+            "interface can contradict a local-only attacker assumption without establishing such an effect. "
             "Vote 'functional' for a broken functional promise only if the assumed attacker model is contradicted "
             "by the target. Supply basis 'attacker_model', source and a supporting quote as for hardening. "
             "An undocumented extra safeguard is not a functional promise. Vote 'hardening' on one of two bases: 'never_promised' "
@@ -313,7 +327,8 @@ class HardeningClassifier:
             "that support it, with the path of the file quoted relative to the target; a vote whose quote is not "
             "found there counts as 'unsure'. A test marked 'floor' is demoted only when every verifier votes "
             "'hardening' on 'attacker_model' or every verifier votes 'functional' on 'attacker_model'.\n\n"
-            "Output a JSON object:\n"
+            f"Return exactly {len(idxs)} votes in index order. Use compact JSON only. Keep reasons brief; "
+            "omit basis, source and quote for defect and unsure. Output a JSON object:\n"
             "{\n"
             '  "verdicts": [{"index": 0, "verdict": "defect" | "functional" | "hardening" | "unsure", '
             '"basis": "never_promised" | "attacker_model", "source": "path/relative/to/target", '
@@ -341,6 +356,8 @@ class HardeningClassifier:
                 + (
                     f"\n    Threat: {prompt_text(threat.title, threat.is_simulated)}"
                     f"\n    Goal: {prompt_text(threat.test_verification_goal, threat.is_simulated)}"
+                    f"\n    Modeled boundary: {truncate_to_tokens(prompt_text(threat.trust_boundary_crossed, threat.is_simulated), 150)}"
+                    f"\n    Asset: {truncate_to_tokens(prompt_text(threat.asset_at_risk, threat.is_simulated), 100)}"
                     + (f"\n    Assumed attacker: {prompt_text(threat.assumed_attacker, threat.is_simulated)}"
                        if threat.assumed_attacker else "")
                     if threat else ""
