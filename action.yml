@@ -227,6 +227,7 @@ runs:
         # hash-verified. Sources and an isolated venv live in private $RUNNER_TEMP dirs so the caller's global
         # Python environment and workspace stay untouched.
         if [ -z "$GITHUB_ACTION_PATH" ] || [ ! -f "$GITHUB_ACTION_PATH/pyproject.toml" ] \
+          || [ ! -f "$GITHUB_ACTION_PATH/requirements-pip.txt" ] \
           || [ ! -f "$GITHUB_ACTION_PATH/requirements.lock" ] || [ ! -f "$GITHUB_ACTION_PATH/requirements-build.txt" ]; then
           msg="VibeHarness-MAS action sources not found at GITHUB_ACTION_PATH='$GITHUB_ACTION_PATH' (ref '${VH_ACTION_REF:-<none>}')"
           msg=${msg//$'\r'/ }
@@ -251,6 +252,7 @@ runs:
         else
           venv_bin="$venv/bin"
         fi
+        PATH="$venv_bin:$PATH" python -I -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r "$GITHUB_ACTION_PATH/requirements-pip.txt"
         PATH="$venv_bin:$PATH" python -I -m pip install --quiet --require-hashes -r "$GITHUB_ACTION_PATH/requirements.lock" \
           -r "$GITHUB_ACTION_PATH/requirements-build.txt"
         PATH="$venv_bin:$PATH" python -I -m pip install --quiet --no-deps --no-build-isolation "$src"

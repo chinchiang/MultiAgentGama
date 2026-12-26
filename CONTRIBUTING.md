@@ -5,7 +5,8 @@
 ## 開發環境
 
 ```bash
-pip install -r requirements-dev.txt   # 含執行期依賴、ruff、mypy、pytest-cov、build、pip-audit、pre-commit（版本釘死）
+python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt
+python -m pip install --require-hashes -r requirements-dev.lock   # 含執行期依賴、ruff、mypy、pytest-cov、build、pip-audit、pre-commit（版本釘死）
 # 或與 CI 測試矩陣完全相同的相依套件（帶雜湊驗證）：pip install --require-hashes -r requirements.lock
 pre-commit install                     # 可選：commit 前自動跑 ruff、mypy、repo 結構的測試、scripts/check_bi_english.py 與這次 staged 的 tests/test_*.py（hook 用 PATH 上的 python，先啟用 venv）
 ```
@@ -85,7 +86,7 @@ CI（`.github/workflows/tests.yml`）跑的是同一組指令，加上 Ubuntu／
 
 ## English
 
-**Setup**: `pip install -r requirements-dev.txt` (the runtime dependencies plus pinned ruff, mypy, pytest-cov, build, pip-audit, pre-commit) and optionally `pre-commit install`, which runs ruff, mypy, the repo-structure tests, `scripts/check_bi_english.py` and the staged `tests/test_*.py` modules before each commit (the hooks use the `python` on PATH, so activate the venv first); for exactly the CI test matrix's dependencies, hash-verified: `pip install --require-hashes -r requirements.lock`.
+**Setup**: `python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt` followed by `python -m pip install --require-hashes -r requirements-dev.lock` (the runtime dependencies plus pinned ruff, mypy, pytest-cov, build, pip-audit, pre-commit) and optionally `pre-commit install`, which runs ruff, mypy, the repo-structure tests, `scripts/check_bi_english.py` and the staged `tests/test_*.py` modules before each commit (the hooks use the `python` on PATH, so activate the venv first); for exactly the CI test matrix's dependencies, hash-verified: `pip install --require-hashes -r requirements.lock`.
 
 **Before you push**, run `python scripts/check_all.py`, the single source of the full check. In order it runs `scripts/check_venv_lock.py` (the Python running it must have `requirements.lock`'s versions installed; it lists each one that differs and prints the sync command `uv pip install --python <the venv's python> --require-hashes -r requirements.lock`; not `uv pip sync`, which would remove development tools such as ruff and mypy, as the lock comes from `requirements.txt` alone), pytest with coverage, ruff, mypy, pip-audit, `scripts/test_sdist.py` (the suite from the extracted sdist, like CI's package job; the sdist has no `.github/` or `AGENTS.md`), `scripts/check_bi_english.py`, `scripts/recite_design_refs.py --check`, the golden diff and `scripts/check_new_tests_red_on_base.py` (the last two against `--against`, default `master`). It writes each step's exit code and key lines (the `TOTAL` coverage, the counts, every red-on-base line) to `scratch/checks-<short HEAD SHA>.log`, which gets a `running <step>` line before each step runs (mid-run the log's last line names the step in progress, #426) and ends with `exit=<exit code>` (so `grep '^exit='` tells whether the run is over; an interrupted run has no such line), and the full output to the `.full.log` beside it (send stdout and stderr to another file, for example `> scratch/checks-<sha>.stdout 2>&1`: sent to either log itself, the script runs no step and exits 2, as the writers would overwrite each other). It exits 0 only when every step did; `--skip STEP` leaves one out. Each step's command is in the script's `steps()`, and `tests/test_repo_docs.py` checks that its mypy and coverage arguments equal CI's.
 
@@ -130,10 +131,11 @@ CI（`.github/workflows/tests.yml`）跑的是同一組指令，加上 Ubuntu／
 
 ### 開發鎖檔與發布證據 ／ Development lock and release evidence
 
-修改開發或共用版本後，從根目錄重跑 `requirements-dev.lock` 檔頭的指令，檢查差異，再執行下列安裝。發布時從同一份乾淨的 wheel 測試環境產生 CycloneDX 清單（含安裝工具，不涵蓋其他平台）。下載 Release 全部產物後執行校驗和來源驗證。
-After changing development or shared pins, repeat the command in the header of `requirements-dev.lock` at the repository root, review the diff and install as below. The CycloneDX inventory covers the clean wheel smoke environment including installation tools, limited to that platform. After downloading all release assets, verify checksums and provenance.
+升級 pip 時，先核對 PyPI 上通用 wheel 的 SHA-256，將版本與該筆雜湊更新到 `requirements-pip.txt`。修改開發或共用版本後，從根目錄重跑 `requirements-dev.lock` 檔頭的指令，檢查差異，再執行下列安裝。發布時從同一份乾淨的 wheel 測試環境產生 CycloneDX 清單（含安裝工具，不涵蓋其他平台）。下載 Release 全部產物後執行校驗和來源驗證。
+For a pip update, verify the universal wheel SHA-256 on PyPI and update the version and that single hash in `requirements-pip.txt`. After changing development or shared pins, repeat the command in the header of `requirements-dev.lock` at the repository root, review the diff and install as below. The CycloneDX inventory covers the clean wheel smoke environment including installation tools, limited to that platform. After downloading all release assets, verify checksums and provenance.
 
 ```sh
+python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt
 python -m pip install --require-hashes -r requirements-dev.lock
 sha256sum -c SHA256SUMS
 for file in *.whl *.tar.gz sbom.cdx.json SHA256SUMS; do
@@ -165,8 +167,8 @@ python scripts/release_evidence.py --schema
 
 #### 工具同步 ／ Coordinated tool updates
 
-根目錄 pip 的版本更新排除 `docker/**`。獨立的 Docker 更新與四份鎖檔稽核仍會執行。從乾淨分支選擇要更新的版本，檢查差異並確認只有指定套件及必要的相依套件改變。Ruff 會透過 gh 查詢上游標籤。uv 會在暫存目錄完成解析後才複製檔案。只執行檢查時不需要網路。
-Root pip proposals exclude `docker/**`. Docker updates and the four-lock audit remain separate. Start on a clean branch, specify only the tools being changed and inspect the resulting pins and hashes. Ruff uses gh to resolve the upstream tag. uv resolves the staged files before copying them back. Check mode works offline and reuses the build and pin consistency tests.
+根目錄 pip 的版本更新排除 `docker/**`。獨立的 Docker 更新與五份鎖檔稽核仍會執行。從乾淨分支選擇要更新的版本，檢查差異並確認只有指定套件及必要的相依套件改變。Ruff 會透過 gh 查詢上游標籤。uv 會在暫存目錄完成解析後才複製檔案。只執行檢查時不需要網路。
+Root pip proposals exclude `docker/**`. Docker updates and the five-lock audit remain separate. Start on a clean branch, specify only the tools being changed and inspect the resulting pins and hashes. Ruff uses gh to resolve the upstream tag. uv resolves the staged files before copying them back. Check mode works offline and reuses the build and pin consistency tests.
 
 ```sh
 python scripts/update_dependencies.py --ruff 0.17.8 --mypy 2.5.0 --hypothesis 6.177.1

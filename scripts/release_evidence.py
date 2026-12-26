@@ -2,10 +2,22 @@
 import argparse
 import hashlib
 import json
+import re
 from importlib.metadata import distributions
 from pathlib import Path
 
 from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel_filename
+
+
+def check_installer(packages: list[tuple[str, str]]) -> None:
+    """只接受一筆符合釘版的 pip。 ／ Require exactly one pip distribution at the pinned version."""
+    lock = Path(__file__).resolve().parents[1] / "requirements-pip.txt"
+    pin = re.fullmatch(r"pip==([0-9.]+) --hash=sha256:[a-f0-9]{64}", lock.read_text(encoding="utf-8").strip())
+    if pin is None:
+        raise ValueError("安裝器鎖定檔格式錯誤 ／ Invalid pip lock")
+    versions = [version for name, version in packages if name.lower() == "pip"]
+    if versions != [pin[1]]:
+        raise ValueError(f"安裝器版本不符 ／ Expected pip=={pin[1]}, found {versions}")
 
 
 def main() -> None:
@@ -30,6 +42,7 @@ def main() -> None:
     if set(dist.iterdir()) != {wheel, source}:
         raise ValueError("產物目錄有額外檔案 ／ Unexpected distribution files")
     packages = sorted((canonicalize_name(d.metadata["Name"]), d.version) for d in distributions())
+    check_installer(packages)
     components = [
         {"type": "library", "name": name, "version": version, "purl": f"pkg:pypi/{name}@{version}"}
         for name, version in packages

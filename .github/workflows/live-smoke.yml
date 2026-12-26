@@ -44,6 +44,7 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements.lock
+      - run: 'python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt'
       - run: python -m pip install --require-hashes -r requirements.lock
       - name: Audit with real models ／ 以真實模型稽核
         # inputs 只經 env 傳入並一律加引號，絕不內插進腳本本文（這一步有供應商金鑰）
