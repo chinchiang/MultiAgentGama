@@ -247,7 +247,7 @@ def _rounding_expression(symbol: CodeSymbol) -> Optional[str]:
 
 def _rounding_root(f: ReviewFinding, expression: Optional[str]) -> bool:
     """同時要求原始碼與根因文字互相印證。 ／ Require both source and cause evidence."""
-    if not expression or f.is_simulated or f.owasp_mapping:
+    if not expression or f.is_simulated:
         return False
     cause = f.root_cause.lower()
     # 分組數加一須有整除邊界或無條件加一的佐證，避免把單價錯誤併進來。
@@ -295,7 +295,8 @@ def deduplicate_findings(findings: List[ReviewFinding], *, symbols: Sequence[Cod
         home = next((
             g for g in groups
             if all(_same_location(findings[j], f)
-                   and (_similar(findings[j], f) or (i in roots and roots[i] == roots.get(j))) for j in g)
+                   and ((roots.get(i) == roots.get(j) and f.owasp_mapping == findings[j].owasp_mapping)
+                        if i in roots or j in roots else _similar(findings[j], f)) for j in g)
         ), None)
         if home is None:
             groups.append([i])
@@ -339,6 +340,19 @@ def deduplicate_findings(findings: List[ReviewFinding], *, symbols: Sequence[Cod
             "corroborating_model_names": {a: sorted(names) for a, names in sorted(names_by_alias.items())},
             "merged_finding_ids": sorted(f.finding_id for f in others),
         }))
+
+    # 僅連結已由算式與根因交叉核對的群組。保留個別的分類、模型來源與驗證流程。
+    # Link only source-checked groups. Keep each classification, model provenance and verification separate.
+    groups_by_root: dict[tuple[str, Optional[str], Optional[int]], list[str]] = {}
+    ordered = sorted(groups, key=min)
+    for group, report in zip(ordered, merged, strict=True):
+        if group[0] in roots:
+            groups_by_root.setdefault(roots[group[0]], []).append(report.finding_id)
+    for pos, group in enumerate(ordered):
+        if group[0] in roots:
+            report = merged[pos]
+            related = sorted(fid for fid in groups_by_root[roots[group[0]]] if fid != report.finding_id)
+            merged[pos] = report.model_copy(update={"related_finding_ids": related})
 
     if len(merged) < len(findings):
         logger.info(bi(f"已將 {len(findings)} 個審查者發現合併為 {len(merged)} 個不重複的發現。",

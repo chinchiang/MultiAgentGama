@@ -476,3 +476,19 @@ def test_calibration_group_increment_paraphrases_keep_distinct_causes(tmp_path):
     merged = deduplicate_findings(findings, symbols=ASTExtractor().parse_file(str(path)))
     assert [f.finding_id for f in merged] == ["0", "5", "6"]
     assert merged[0].merged_finding_ids == ["1", "2", "3", "4"]
+
+
+def test_calibration_related_roots_do_not_pool_security_votes(tmp_path):
+    """相同算式的不同分類可以互相參照，但不共用安全證據或驗證票。
+    Link reports of one expression without pooling security evidence or votes."""
+    path = tmp_path / "bill.py"
+    path.write_text("def invoice(units):\n    return (units // 4 + 1) * 5\n", encoding="utf-8")
+    findings = [_finding(str(i), f"model{i}", "Incorrect price", "Always uses units // 4 + 1",
+                         symbol="invoice", file_path=str(path)).model_copy(
+        update={"line_number": 1, "owasp_mapping": tag}) for i, tag in enumerate([None, "API6:2023", "API10:2023"])]
+    findings.append(_finding("3", "another", "Rate mismatch", "Incorrect configured price",
+                             symbol="invoice", file_path=str(path)).model_copy(update={"line_number": 1}))
+    out = deduplicate_findings(findings, symbols=ASTExtractor().parse_file(str(path)))
+    assert [f.owasp_mapping for f in out] == [None, "API6:2023", "API10:2023", None]
+    assert [f.related_finding_ids for f in out] == [["1", "2"], ["0", "2"], ["0", "1"], []]
+    assert not any(f.corroborating_models or f.merged_finding_ids for f in out)

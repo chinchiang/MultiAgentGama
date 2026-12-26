@@ -216,6 +216,8 @@ class HardeningClassifier:
             lambda job: self._prepare(job[0], job[1], results, tests_by_id, threats_by_id, symbols, root_dir,
                                       declarations, f"hardening classification {job[0]} batch {job[2]}"),
             agent_id=lambda job: job[0],
+            bisect=lambda job: ((job[0], job[1][:len(job[1]) // 2], job[2]),
+                                (job[0], job[1][len(job[1]) // 2:], job[2])) if len(job[1]) > 1 else None,
             label=lambda job: (f"{job[0]} 的強化建議分類", f"Hardening classification for {job[0]}"),
         )
         votes: Dict[int, List[VerificationVote]] = {i: [] for i in failures}
@@ -228,9 +230,9 @@ class HardeningClassifier:
         seen = {i: set(authors) for i in failures}
         for reply in replies:
             for idx, vote in reply.items:
-                if reply.model_name and reply.model_name not in seen[idx]:
+                if vote.model_name and vote.model_name not in seen[idx]:
                     votes[idx].append(vote)
-                    seen[idx].add(reply.model_name)
+                    seen[idx].add(vote.model_name)
         sources = {**_code_sources(symbols, root_dir, self.max_file_bytes), **declarations.texts}
         for idx in failures:
             checked = [checked_vote(v, sources) for v in votes[idx]]

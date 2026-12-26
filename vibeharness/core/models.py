@@ -100,6 +100,8 @@ class ReviewFinding(BaseModel):
     corroborated_by: List[str] = Field(default_factory=list)
     corroborating_models: List[str] = Field(default_factory=list)  # corroborated_by 對應的模型別名 ／ model aliases of corroborated_by
     merged_finding_ids: List[str] = Field(default_factory=list)
+    # 同一算式的獨立回報，不代表佐證。 ／ Separate reports of the same expression, never corroboration.
+    related_finding_ids: List[str] = Field(default_factory=list)
     verification_votes: List[VerificationVote] = Field(default_factory=list)
 
 

@@ -8,6 +8,8 @@
 
 ### 修正
 
+- 黑箱分類遇到無效的多筆回答，剩餘重試額度至少兩次時（`retry_invalid_output` 預設 1），拆成兩半各問一次。各半依自己的索引範圍與實際回答模型驗票，缺票不能達成全票共識。
+- 原始碼與回報根因均指向同一整除後無條件加一算式時，不同 OWASP 標籤分開保留，並以 `related_finding_ids` 關聯。關聯不增加票數。
 - 供應商診斷訊息會遮蔽標為 `api_key` 的無引號金鑰與額度識別碼。線上傳輸失敗時隱藏原始例外追蹤。
 - 單一回傳算式在整除後加一時，零數量或恰好整除時多計一組的不同敘述可合併。這條規則排除模擬回報及帶有 OWASP 對應的回報。
 - 分類重試提示從 `each item needs an index from 0 to {} and a verdict of defect, hardening or unsure` 改成 `each item needs an index from 0 to {} and a verdict of defect, functional, hardening or unsure`。

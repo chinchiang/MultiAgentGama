@@ -378,3 +378,43 @@ def test_scenario_count_reads_a_value_that_is_not_positive_as_0_and_keeps_the_re
     PlannedCalls.calls is an int)."""
     result = agent_call.scenario_count(value)
     assert (result, type(result)) == (expected, type(expected)), (value, result)
+
+
+@pytest.mark.parametrize("failure", ["length", "empty", "broken", "duplicate", "missing"])
+@pytest.mark.parametrize("partial", [False, True])
+def test_calibration_classifier_recovers_independent_halves(scripted, failure, partial):
+    """分類失敗只重問該模型，子批次按原索引及實際模型計票。
+    Recover only the failed classifier, retaining original indices and actual model identities."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    quote = "Only trusted employees call the internal calculator."
+    vote = {"index": 0, "verdict": "functional", "basis": "attacker_model", "quote": quote, "source": "SECURITY.md"}
+    full = json.dumps({"verdicts": [vote, dict(vote, index=1)]})
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            user = request.messages[1]["content"]
+            if "glm" not in request.model:
+                return ModelReply(full, "stop")
+            if "BB-0" in user and "BB-1" in user:
+                malformed = {"empty": "", "broken": "{", "duplicate": json.dumps({"verdicts": [vote, vote]}),
+                             "missing": json.dumps({"verdicts": [vote]}), "length": full}
+                return ModelReply(malformed[failure], "length" if failure == "length" else "stop")
+            return ModelReply("{" if partial and "BB-1" in user else json.dumps({"verdicts": [vote]}), "stop")
+
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=Transport())
+    gateway.retry_invalid_output = 2
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    first, second = classifier.classify([_failure(i, f"T{i}") for i in range(2)], [], [_threat(i) for i in range(2)],
+                                        [], None, Declarations(texts={"SECURITY.md": quote}))
+    assert first.is_blackbox_functional_failure
+    assert second.is_security_exploit_confirmed == partial
+    n = len(classifier.verifiers)
+    assert len({v.model_name for v in first.hardening_votes}) == n
+    assert len(second.hardening_votes) == n - int(partial)
+    assert gateway.live_calls_attempted == n + 2
+    assert len(gateway.retried_calls) == 1 and len(gateway.invalid_calls) == int(partial)

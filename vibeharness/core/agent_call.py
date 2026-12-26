@@ -451,12 +451,13 @@ def ask_batch(
                         split_on_length=halves is not None)
             if reply.status != "split" or halves is None:
                 return reply
-            # 只合併已對應且帶來源的審查發現。每半的成敗獨立寫入紀錄。
-            # Join mapped, attributed review drafts only. Both halves retain their own call records.
+            # 只合併已對應且帶來源的發現與投票。每半的成敗獨立寫入紀錄。
+            # Join mapped, attributed drafts or votes only. Both halves retain their own call records.
             drafts: List[Any] = []
             for half in halves:
                 sub = prepare(half)
-                child = ask(gateway, ic, ia, system=sub.system, prompt=sub.prompt, context=sub.context,
+                child_call = call(half) if callable(call) else ic
+                child = ask(gateway, child_call, ia, system=sub.system, prompt=sub.prompt, context=sub.context,
                             single_attempt=True)
                 drafts.extend(child.items)
             return AgentReply(status="split", items=tuple(drafts))

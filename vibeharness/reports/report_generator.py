@@ -508,6 +508,11 @@ class ReportGenerator:
             for f in debate_result.disputed_findings:
                 md.append(f"- [{f.severity.value}] {self._inline(f.title)} ({bi('發現者', 'Identified by')} {self._inline(f.reviewer_name)}) — {self._votes(f)}")
 
+        for f in debate_result.confirmed_findings + debate_result.disputed_findings:
+            if f.related_finding_ids:
+                md.append(f"- {self._code_span(f.finding_id)} {bi('同一算式的獨立回報', 'Separate reports of this expression')} "
+                          f"{self._code_span(', '.join(f.related_finding_ids))}")
+
         md.append(f"\n{HEADING_WHITEBOX_RESULTS}")
         if whitebox_results:
             md.append(WHITEBOX_TABLE_HEADER)
@@ -619,7 +624,7 @@ class ReportGenerator:
         產生的測試程式碼原樣儲存，讓一次執行可被稽核、其測試可被重新執行。
         Machine-readable report with the same content as the Markdown one (provenance and cross-run fingerprints included).
         Generated test code is stored verbatim, so a run can be audited and its tests re-executed."""
-        payload = {
+        payload: dict[str, Any] = {
             "tool": "vibeharness-mas",
             # 欄位更名／移除或語意改變時遞增；新增欄位則保持版本不變
             # Bump when a field is renamed/removed or its meaning changes; additions keep the version
@@ -635,6 +640,10 @@ class ReportGenerator:
             "blackbox_test_results": [r.model_dump() for r in blackbox_results],
             "blackbox_generated_tests": [t.model_dump() for t in blackbox_tests or []],
         }
+        for group in ("confirmed_findings", "disputed_findings"):
+            for finding in payload["whitebox"]["debate"][group]:
+                if not finding.get("related_finding_ids"):
+                    finding.pop("related_finding_ids", None)
         annotate_report_payload(
             payload, target_path, summary.static_findings, debate_result.confirmed_findings,
             whitebox_results, blackbox_results, threat_model.threats,

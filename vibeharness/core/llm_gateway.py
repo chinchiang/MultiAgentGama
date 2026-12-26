@@ -574,7 +574,8 @@ class LLMGateway:
                 # --cache-only never re-asks: a re-ask is a network call
                 from_cache = cached is not None and attempt == 0
                 # 每一半只送一次，沿用原本的重試上限。 ／ Each half runs once within the original retry allowance.
-                if (split_on_length and not self.cache_only and finish_reason == "length"
+                if (split_on_length and not single_attempt and not self.cache_only
+                        and (finish_reason == "length" or kind == CallKind.HARDENING)
                         and self.retry_invalid_output - attempt >= 2):
                     self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
                                  attempt=attempt, kind=kind, cached=from_cache,
