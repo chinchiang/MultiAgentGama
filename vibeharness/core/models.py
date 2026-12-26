@@ -223,6 +223,7 @@ class TestExecutionResult(BaseModel):
     # A Hardening recommendation (GLOSSARY; docs/adr/0001): it would be a Breach, but a cross-model majority found it
     # demands a defence the target never promised
     is_hardening_recommendation: bool = False
+    is_functional_failure: bool = False
     # 驗證者對這個失敗的分類票（defect／hardening／unsure）；沒有分類過時是空的
     # The verifiers' classification votes on this failure (defect / hardening / unsure); empty when it was not classified
     hardening_votes: List[VerificationVote] = Field(default_factory=list)
@@ -261,6 +262,11 @@ class TestExecutionResult(BaseModel):
         return None
 
     @property
+    def is_blackbox_functional_failure(self) -> bool:
+        """衝突時先採用資安分類。 ／ Security classification takes precedence on conflicting flags."""
+        return self.is_failure and self.is_functional_failure and self.blackbox_failure_kind is None
+
+    @property
     def is_unclassified_failure(self) -> bool:
         """未分類失敗（GLOSSARY）：FAILED 但不是資安突破，也不是強化建議；它是證據缺口，絕不能被略過。只對黑箱結果有意義：
         白箱結果的 FAILED 是白箱失敗，這個屬性不檢查測試類型，呼叫端只傳入黑箱結果。
@@ -268,7 +274,7 @@ class TestExecutionResult(BaseModel):
         gap and is never dropped. Meaningful
         for black-box results only: a FAILED white-box result is a white-box failure, and since this property does not
         check the test type, callers pass black-box results alone."""
-        return self.is_failure and self.blackbox_failure_kind is None
+        return self.is_failure and self.blackbox_failure_kind is None and not self.is_functional_failure
 
 
 class CallKind(str, Enum):
@@ -488,6 +494,7 @@ class VibeHarnessSummary(BaseModel):
     # 強化建議（GLOSSARY）：不是資安突破，但判定結果不能是 READY_TO_SHIP ／ Hardening recommendations (GLOSSARY): not
     # Breaches, but the Verdict cannot be READY_TO_SHIP
     blackbox_hardening_recommendations: int = 0
+    blackbox_functional_failures: int = 0
     # 失敗卻不符合利用判斷式的攻擊測試：證據模稜兩可，
     # 必須人工調查；計為證據缺口（絕不是默默通過）
     # Attack tests that FAILED without matching the exploit predicate: ambiguous evidence that

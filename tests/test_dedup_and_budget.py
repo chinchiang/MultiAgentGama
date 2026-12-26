@@ -337,3 +337,122 @@ def test_dedup_merges_qualified_and_unqualified_symbol_names_but_keeps_distinct_
     assert len(merged) == 1 and merged[0].corroborating_models == ["deepseek"]
     separate = deduplicate_findings([f1, f3])
     assert len(separate) == 2
+
+
+def test_calibration_shared_formula_preserves_distinct_boundary_examples(tmp_path):
+    """同一個算式只審一次，保留各邊界。 ／ Review one faulty expression once and retain both boundaries."""
+    path = tmp_path / "bill.py"
+    path.write_text("def invoice(units):\n    return (units // 4 + 1) * 5\n", encoding="utf-8")
+    symbols = ASTExtractor().parse_file(str(path))
+    findings = [_finding(str(i), m, title, cause, symbol="invoice", file_path=str(path)).model_copy(
+        update={"suggested_test_scenario": example, "line_number": 1})
+        for i, (m, title, cause, example) in enumerate([
+            ("glm", "Zero units overcharged", "The unconditional +1 in units // 4 + 1", "invoice(0)"),
+            ("claude", "Multiples of four", "Floor division plus an unconditional '+1'", "invoice(4)"),
+            ("gemini", "No validation", "Negative quantities are accepted", "invoice(-1)"),
+        ])]
+    merged = deduplicate_findings(findings, symbols=symbols)
+    assert len(merged) == 2
+    assert merged[0].merged_finding_ids == ["1"]
+    assert all(example in merged[0].suggested_test_scenario for example in ("invoice(0)", "invoice(4)"))
+    assert merged[1].finding_id == "2"
+
+
+def test_calibration_shorter_review_batches_replace_truncated_retry(scripted, tmp_path):
+    """略過重送長提示，將兩個重試額度用於兩半。 ／ Spend two retries on separate halves of the truncated review."""
+    from vibeharness.core.transport import ModelReply
+
+    class SplitTransport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            names = re.findall(r"Symbol: (handler_\d+)", request.messages[1]["content"])
+            if len(names) > 1:
+                return ModelReply('{"findings":[]}', "length", completion_tokens=42)
+            return ModelReply(json.dumps({"findings": [{"symbol_name": names[0], "title": "Wrong sum"}]}), "stop")
+
+    scripted({})
+    path = tmp_path / "app.py"
+    path.write_text("def handler_1(): return 1\ndef handler_2(): return 2\n", encoding="utf-8")
+    gw = LLMGateway(CONFIG, execution_mode="live", transport=SplitTransport())
+    gw.retry_invalid_output = 2
+    ensemble = HeterogeneousReviewerEnsemble(gw)
+    found = ensemble.review_symbols(ASTExtractor().parse_file(str(path)), str(tmp_path))
+    assert [f.symbol_name for f in found] == ["handler_1", "handler_2"] * len(ensemble.reviewer_agents)
+    assert gw.live_calls_attempted == 3 * len(ensemble.reviewer_agents)
+    assert not gw.invalid_calls and all(c.completion_tokens == 42 for c in gw.retried_calls)
+
+
+def test_calibration_tiered_cross_file_review_resolves_only_decisive_confirmations(tmp_path, scripted):
+    """兩模型同意保留才省下第三票，分歧與駁回仍完整驗證。 ／ Save the third vote only on a decisive confirmation."""
+    from config_files import load_config, write_config
+    from vibeharness.agents.whitebox.debater import MultiModelDebater
+
+    cfg = load_config()
+    cfg["global"]["tiered_verification"] = True
+    path = write_config(tmp_path, cfg, "panel.yaml")
+    for name, code in (("producer", "return {'total': x}"), ("consumer", "return x['amount']")):
+        (tmp_path / f"{name}.py").write_text(f"def convert(x):\n    {code}\n", encoding="utf-8")
+    symbols = [s for file in tmp_path.glob("*.py") for s in ASTExtractor().parse_file(str(file))]
+    findings = [_finding(str(i), "claude", "Mismatched field", symbol="convert", file_path=str(tmp_path / name))
+                for i, name in enumerate(("consumer.py", "producer.py"))]
+    assert len(deduplicate_findings(findings)) == 2
+
+    def verify(request):
+        content = request.messages[1]["content"]
+        n = len(re.findall(r"^\[\d+\]", content, re.MULTILINE))
+        return {"verdicts": [{"index": i, "verdict": "confirm" if n == 2 and i == 0 else "reject"}
+                             for i in range(n)]}
+
+    transport = scripted({"*": verify})
+    result = MultiModelDebater(LLMGateway(path, execution_mode="live", transport=transport)).arbitrate(
+        findings, symbols=symbols, root_dir=str(tmp_path))
+    assert [len(f.verification_votes) for f in result.confirmed_findings] == [2]
+    assert [len(f.verification_votes) for f in result.disputed_findings] == [3]
+    assert all(r.model_alias != "claude" for r in transport.requests)
+    assert sum("consumer.py" in r.messages[1]["content"] for r in transport.requests) == 2
+
+
+def test_calibration_tiered_verification_rejects_non_boolean(tmp_path):
+    """分層開關不能用字串。 ／ The tier switch must be boolean."""
+    from config_files import load_config, write_config
+    from vibeharness.core.settings import ConfigError
+    cfg = load_config()
+    cfg["global"]["tiered_verification"] = "false"
+    with pytest.raises(ConfigError, match="tiered_verification"):
+        LLMGateway(write_config(tmp_path, cfg, "tier.yaml"))
+
+
+def test_calibration_threaded_cross_module_contract(clean_live_run):
+    """同時讀到舊值的兩個工作者會漏加一次；修正後同一組測試通過。 ／ Replay a lost update across modules with a deterministic barrier."""
+    from clean_live import respond_with
+    worker = """from threading import Barrier, Lock, Thread
+
+def total():
+    gate = Barrier(2, timeout=5)
+    lock = Lock()
+    state = [0]
+    def add_one():
+        before = state[0]
+        gate.wait()
+        with lock:
+            state[0] = before + 1
+    jobs = [Thread(target=add_one) for _ in range(2)]
+    for job in jobs:
+        job.start()
+    for job in jobs:
+        job.join()
+    return state[0]
+"""
+    finding = {"title": "Lost update", "symbol_name": "total", "root_cause": "Snapshot outside lock"}
+    responder = respond_with(finding=finding, whitebox_code=lambda _: (
+        "from facade import count\n\ndef test_both_updates():\n    assert count() == 2\n"))
+
+    def tiered(cfg):
+        cfg["global"]["tiered_verification"] = True
+
+    for source, verdict in [(worker, "NEEDS_FIXES"), (worker.replace("before + 1", "state[0] + 1"), "READY_TO_SHIP")]:
+        result = clean_live_run({"workers.py": source, "facade.py": "from workers import total as count\n"},
+                                responder=responder, config=tiered)
+        assert result.overall_status == verdict
+        assert sum(c.agent_id.startswith("whitebox_verifier_") for c in result.agent_calls) == 2

@@ -312,7 +312,7 @@ _DISCOVERED_SENSITIVE_GLOBAL_KEYS = frozenset({
     "sandbox_provider", "sandbox_node_provider", "cache_dir",
     # 採信哪些宣告文件是操作者的決定，不是目標的（#431，docs/adr/0003）
     # Which declaration documents count is the operator's decision, not the target's (#431, docs/adr/0003)
-    "trust_boundary_docs",
+    "trust_boundary_docs", "tiered_verification",
 })
 _DISCOVERED_SENSITIVE_GLOBAL_PREFIXES = ("docker_", "node_")
 # 套件內的預設設定沒寫、但 harness 有內建預設值的鍵 ／ keys the bundled config omits but the harness defaults
@@ -580,7 +580,7 @@ KNOWN_GLOBAL_KEYS = frozenset({
     "mutation_min_score", "mutation_testing", "mutation_timeout_seconds", "node_bin", "per_test_timeout_seconds",
     "python_paths", "retry_invalid_output", "sandbox_max_copy_mb", "sandbox_memory_mb", "sandbox_node_provider", "sandbox_provider",
     "sandbox_timeout_seconds",
-    "timeout_seconds", "trust_boundary_docs",
+    "timeout_seconds", "trust_boundary_docs", "tiered_verification",
 })
 KNOWN_MODEL_KEYS = frozenset({
     "model", "fallback_model", "provider", "api_key_env", "api_base", "base_url", "aws_profile_name", "aws_region_name",
@@ -752,6 +752,8 @@ class GatewaySettings:
     cache_only: bool
     models: Mapping[str, Any]  # 唯讀，形狀與設定檔相同 ／ read-only, the same shape as the config file
     agents: Mapping[str, Any]
+
+    tiered_verification: bool = False
 
     def alias_for(self, agent_id: str) -> str:
         """代理的模型別名；沒有 model_alias（或為 null）的代理是 UNCONFIGURED_ALIAS（hybrid 模擬、live 失敗）。
@@ -991,7 +993,11 @@ def _gateway_settings(g: Dict[str, Any], models: Dict[str, Any], agents: Dict[st
     max_output_tokens = _setting_or_default(g, "max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS)
     number(max_output_tokens, "global.max_output_tokens", minimum=1, integer=True)
     _validate_models_and_agents(models, agents, retry_invalid_output)
+    tiered = g.get("tiered_verification", False)
+    if not isinstance(tiered, bool):
+        raise ConfigError(bi("global.tiered_verification 必須是布林值", "global.tiered_verification must be boolean"))
     return GatewaySettings(
+        tiered_verification=tiered,
         execution_mode=execution_mode, max_model_calls=max_model_calls, max_concurrent_calls=max_concurrent_calls,
         retry_invalid_output=retry_invalid_output, timeout_seconds=timeout_seconds, max_retries=max_retries,
         max_output_tokens=max_output_tokens, cache_dir=cache_dir, cache_only=False,

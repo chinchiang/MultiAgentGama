@@ -516,7 +516,7 @@ class VibeHarnessCommander:
             # 同一模型的多個副本意見一致只是一致性，而非交叉佐證（OWASP LLM07:2026）
             # Agreement among copies of one model is consistency, not corroboration (OWASP LLM07:2026)
             self.console.print(f"[yellow][!] {bi('不同的審查模型少於兩個：跨模型驗證無法執行。', 'Fewer than two distinct reviewer models: cross-model verification cannot run.')}[/yellow]")
-        findings = deduplicate_findings(raw_findings)
+        findings = deduplicate_findings(raw_findings, symbols=symbols)
         progress.update(phase=2, findings=findings)
         corroborated = sum(1 for f in findings if f.corroborated_by)
         if len(findings) < len(raw_findings):
@@ -639,7 +639,7 @@ class VibeHarnessCommander:
             system_description=sys_desc,
             # 目標擷取出的路由走 detected_routes 進入不可信通道，不在 Entrypoints 重複印出原始路由名
             # Target-extracted routes enter the untrusted channel via detected_routes, never raw in Entrypoints
-            entrypoints=["Detected API route handlers"] if routes else ["HTTP/REST Endpoints"],
+            entrypoints=["Detected API route handlers"] if routes else [],
             detected_routes=routes,
             symbols=symbols,
             root_dir=work_dir,
@@ -695,6 +695,9 @@ class VibeHarnessCommander:
         # 正對目標失敗時，整次執行的判定結果仍為 READY_TO_SHIP）
         # An Unclassified failure must not silently disappear from the gate (it used to, letting the run
         # pass as READY_TO_SHIP while an attack script was actually failing against the target)
+        if bb_tally.functional_failures.all:
+            self.console.print(bi(f"黑箱功能失敗：{len(bb_tally.functional_failures.all)}",
+                                  f"Black-box functional failures: {len(bb_tally.functional_failures.all)}"))
         bb_failed_unclassified = bb_tally.unclassified_failures.all
         bb_not_run = len(bb_tally.blackbox_not_run.all)
         untested_threats = list(bb_tally.untested_threats.all)

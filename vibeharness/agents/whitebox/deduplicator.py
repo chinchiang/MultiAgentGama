@@ -1,8 +1,10 @@
+import ast
+import textwrap
 import logging
 import re
-from typing import List, Optional, Set, Tuple
+from typing import List, Optional, Sequence, Set, Tuple
 
-from vibeharness.core.models import ReviewFinding
+from vibeharness.core.models import CodeSymbol, ReviewFinding
 from vibeharness.core.i18n import bi
 from vibeharness.core.identity import is_unknown_location, severity_rank
 
@@ -218,7 +220,42 @@ def _same_location(a: ReviewFinding, b: ReviewFinding) -> bool:
     return a.file_path == b.file_path and _same_symbol(a.symbol_name, b.symbol_name)
 
 
-def deduplicate_findings(findings: List[ReviewFinding]) -> List[ReviewFinding]:
+def _rounding_expression(symbol: CodeSymbol) -> Optional[str]:
+    """只辨認單一回傳算式中的無條件整除加一。 ／ Identify an unconditional quotient increment in a sole return."""
+    if symbol.symbol_type != "function" or not symbol.file_path.endswith(".py"):
+        return None
+    try:
+        tree = ast.parse(textwrap.dedent(symbol.source_code))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+        return None
+    fn = tree.body[0]
+    body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+    if len(body) != 1 or not isinstance(body[0], ast.Return):
+        return None
+    expr = body[0].value
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Mult) and isinstance(expr.right, ast.Constant):
+        expr = expr.left
+    if (isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add) and isinstance(expr.right, ast.Constant)
+            and expr.right.value == 1 and isinstance(expr.left, ast.BinOp) and isinstance(expr.left.op, ast.FloorDiv)
+            and isinstance(expr.left.left, ast.Name) and isinstance(expr.left.right, ast.Constant)
+            and type(expr.left.right.value) is int and expr.left.right.value > 1):
+        return ast.unparse(expr).replace(" ", "")
+    return None
+
+
+def _rounding_root(f: ReviewFinding, expression: Optional[str]) -> bool:
+    """同時要求原始碼與根因文字互相印證。 ／ Require both source and cause evidence."""
+    if not expression or f.is_simulated or f.owasp_mapping:
+        return False
+    cause = f.root_cause.lower()
+    return (expression.lower() in re.sub(r"\s+", "", cause)
+            or bool(re.search(r"\+\s*1|adds? one", cause)
+                    and re.search(r"round|floor|ceil|quotient|remainder", cause)))
+
+
+def deduplicate_findings(findings: List[ReviewFinding], *, symbols: Sequence[CodeSymbol] = ()) -> List[ReviewFinding]:
     """
     把同一缺陷的多份回報（相同檔案與符號、標題／根因詞彙重疊）合併成一個發現。
     保留最嚴重的那份；其餘記錄在 corroborated_by / merged_finding_ids 中，
@@ -236,6 +273,11 @@ def deduplicate_findings(findings: List[ReviewFinding]) -> List[ReviewFinding]:
     Findings are considered most severe first, finding_id breaking ties, so the result does not depend
     on which model reported first.
     """
+    locations = {(f.file_path, f.symbol_name, f.line_number) for f in findings}
+    expressions = {(s.file_path, s.name, s.line_start): _rounding_expression(s) for s in symbols
+                   if (s.file_path, s.name, s.line_start) in locations}
+    roots = {i: (f.file_path, f.symbol_name, f.line_number) for i, f in enumerate(findings)
+             if f.symbol_name and f.line_number is not None and _rounding_root(f, expressions.get((f.file_path, f.symbol_name, f.line_number)))}
     order = sorted(
         range(len(findings)),
         key=lambda i: (severity_rank(findings[i].severity), findings[i].finding_id),
@@ -245,7 +287,8 @@ def deduplicate_findings(findings: List[ReviewFinding]) -> List[ReviewFinding]:
         f = findings[i]
         home = next((
             g for g in groups
-            if all(_same_location(findings[j], f) and _similar(findings[j], f) for j in g)
+            if all(_same_location(findings[j], f)
+                   and (_similar(findings[j], f) or (i in roots and roots[i] == roots.get(j))) for j in g)
         ), None)
         if home is None:
             groups.append([i])
@@ -259,7 +302,7 @@ def deduplicate_findings(findings: List[ReviewFinding]) -> List[ReviewFinding]:
     ]
 
     merged: List[ReviewFinding] = []
-    for cluster in clusters:
+    for indices, cluster in zip(sorted(groups, key=min), clusters, strict=True):
         # 最嚴重者勝出；finding_id 用來確定地打破平手，而不是依輸入順序
         # Most severe wins; finding_id breaks ties deterministically instead of input order
         primary = min(cluster, key=lambda f: (severity_rank(f.severity), f.finding_id))
@@ -277,7 +320,11 @@ def deduplicate_findings(findings: List[ReviewFinding]) -> List[ReviewFinding]:
                 corroborators.add(f.reviewer_name)
             if not f.is_simulated and f.model_alias != primary.model_alias:
                 corroborating_models.add(f.model_alias)
+        scenarios = primary.suggested_test_scenario
+        if all(j in roots for j in indices):
+            scenarios = "\n".join(dict.fromkeys(f.suggested_test_scenario for f in cluster if f.suggested_test_scenario))[:4000]
         merged.append(primary.model_copy(update={
+            "suggested_test_scenario": scenarios,
             # 已排序：合併後的紀錄是確定的，與回報順序無關
             # Sorted: the merged record is deterministic and independent of reporting order
             "corroborated_by": sorted(corroborators),

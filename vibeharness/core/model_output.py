@@ -102,6 +102,10 @@ class OutputSchema:
     required: Mapping[str, FieldType] = field(default_factory=dict)
     any_of: Mapping[str, FieldType] = field(default_factory=dict)
 
+    # 線上與快取回答才有的完整性約束，模擬回答沒有實際選票。
+    # Completeness checks for live and cached answers. Simulated replies have no real votes.
+    live_check: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
+
     def extract_items(
         self, data: Mapping[str, Any]
     ) -> Tuple[List[Mapping[str, Any]], Tuple[int, ...], int]:
@@ -133,69 +137,34 @@ def parse_json_object(text: str) -> Optional[Dict[str, Any]]:
     """剝除 markdown 程式碼圍欄並安全地解析 JSON，並提供對話式退回路徑；擷取不到 JSON 物件時為 None。
     Strips markdown code fences and parses JSON safely, with conversational fallback; None when no JSON object can be
     extracted."""
-    text = text.strip()
-    # 1. 已閉合的 markdown 程式碼圍欄（```json ... ``` 或 ```JSON / ```）
-    # 1. Closed markdown code fence (```json ... ``` or ```JSON / ```)
-    match = re.search(r"```[\w-]*\s*([\s\S]*?)\s*```", text)
-    if match:
-        candidate = match.group(1).strip()
+    def unique(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("重複鍵 ／ Duplicate key")
+        return result
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique)
+    answer = None
+    cursor = 0
+    attempts = 0
+    # 逐一讀取完整容器，禁止從陣列或多份答案中擷取局部物件。限制無效前綴的掃描成本。
+    # Consume whole containers, never fragments of arrays or multiple answers. Bound malformed prefix scans.
+    for match in re.finditer(r"[{\[]", text):
+        if match.start() < cursor:
+            continue
+        attempts += 1
+        if attempts > 32:
+            return None
         try:
-            parsed = json.loads(candidate)
-            if isinstance(parsed, dict):
-                return parsed
+            parsed, cursor = decoder.raw_decode(text, match.start())
         except json.JSONDecodeError:
-            pass
-
-    # 2. 直接的 JSON 字串
-    # 2. Direct JSON string
-    try:
-        parsed = json.loads(text)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
-
-    # 3. 未閉合的程式碼圍欄（以 ```tag 開頭但缺少結尾的 ```）
-    # 3. Unclosed code fence (starts with ```tag but missing closing ```)
-    unclosed_match = re.match(r"^\s*```[\w-]*\s*([\s\S]*)$", text)
-    if unclosed_match:
-        candidate = re.sub(r"```+\s*$", "", unclosed_match.group(1)).strip()
-        try:
-            parsed = json.loads(candidate)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            pass
-
-    # 4. 對話式包裹的退回路徑：擷取第一個 '{' 到最後一個 '}' 之間的子字串
-    # 4. Conversational wrapping fallback: extract substring between first '{' and last '}'
-    first_brace = text.find("{")
-    last_brace = text.rfind("}")
-    if first_brace != -1 and last_brace > first_brace:
-        candidate = text[first_brace:last_brace + 1]
-        try:
-            parsed = json.loads(candidate)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            # 若從第一個到最後一個失敗（例如前面有未閉合的非 JSON 大括號），則逐一嘗試每個 '{' 到最後一個 '}'
-            # If first-to-last failed (e.g. earlier unclosed non-JSON brace), search each '{' to last '}'
-            for m in re.finditer(r"\{", text):
-                start = m.start()
-                if start == first_brace or start >= last_brace:
-                    continue
-                try:
-                    parsed = json.loads(text[start:last_brace + 1])
-                    if isinstance(parsed, dict):
-                        return parsed
-                except json.JSONDecodeError:
-                    continue
-
-    # 回傳 None（而非哨兵 dict）：模型可能正當地回聲出這樣的 dict，
-    # 那會與解析失敗無法區分。
-    # None (not a sentinel dict): a model could legitimately echo such a dict, which would
-    # have been indistinguishable from a parse failure.
-    return None
+            continue
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(parsed, dict) or answer is not None:
+            return None
+        answer = parsed
+    return answer
 
 
 def check_output(result: Any, schema: Optional[OutputSchema]) -> Optional[str]:

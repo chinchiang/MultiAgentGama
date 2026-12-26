@@ -194,7 +194,7 @@ def _system_prompt(channels: Tuple[Channel, ...], system: Tuple[str, str], nonce
 
 
 def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, str], prompt: Sequence[Part],
-        context: Any = None) -> AgentReply:
+        context: Any = None, *, split_on_length: bool = False, single_attempt: bool = False) -> AgentReply:
     """依 `call` 的宣告為 `agent_id` 問一次模型，回傳對應好的 items。
     Asks the model once for `agent_id` as `call` declares it and returns the mapped items."""
     simulated = call.simulated
@@ -203,7 +203,7 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
                               json_output=True,
                               schema=call.schema,
                               simulated=(lambda alias: simulated(agent_id, alias)) if simulated else None,
-                              kind=call.kind)
+                              kind=call.kind, split_on_length=split_on_length, single_attempt=single_attempt)
     if not answer.usable:
         # 重問後仍無法使用：閘道已經記成 invalid 呼叫，這裡沒有 items 可對應
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
@@ -427,6 +427,7 @@ def ask_batch(
     *,
     agent_id: Union[str, Callable[[_T], str]],
     label: Union[Tuple[str, str], Callable[[_T], Tuple[str, str]]],
+    bisect: Optional[Callable[[_T], Optional[Tuple[_T, _T]]]] = None,
 ) -> List[AgentReply]:
     """對 `items` 裡的每一項建立呼叫輸入並執行 `ask()`，以 `fan_out`（`fallback=NO_REPLY`）並行執行並依序回傳
     `AgentReply` 清單。`call`、`agent_id` 與 `label` 可以是固定值或依 item 計算的函式。
@@ -445,7 +446,20 @@ def ask_batch(
 
         def _run_one(item: _T = item, ic: AgentCall = item_call, ia: str = item_agent) -> AgentReply:
             inp = prepare(item)
-            return ask(gateway, ic, ia, system=inp.system, prompt=inp.prompt, context=inp.context)
+            halves = bisect(item) if bisect else None
+            reply = ask(gateway, ic, ia, system=inp.system, prompt=inp.prompt, context=inp.context,
+                        split_on_length=halves is not None)
+            if reply.status != "split" or halves is None:
+                return reply
+            # 只合併已對應且帶來源的審查發現。每半的成敗獨立寫入紀錄。
+            # Join mapped, attributed review drafts only. Both halves retain their own call records.
+            drafts: List[Any] = []
+            for half in halves:
+                sub = prepare(half)
+                child = ask(gateway, ic, ia, system=sub.system, prompt=sub.prompt, context=sub.context,
+                            single_attempt=True)
+                drafts.extend(child.items)
+            return AgentReply(status="split", items=tuple(drafts))
 
         calls.append(Call(
             agent_id=item_agent,

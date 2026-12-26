@@ -158,3 +158,14 @@ def test_extract_items_scans_required_and_any_of_lists_or_whole_answer():
     )
     ans_schema = OutputSchema(required={"code": STRING})
     assert ans_schema.extract_items({"code": "x"}) == ([{"code": "x"}], (), 0)
+
+
+@pytest.mark.parametrize("text", [
+    '{"findings":[{"title":"bug"}]} {"findings":[]}',
+    '[{"findings":[]}]',
+    '{"findings":[1],"findings":[]}',
+    '```json\n{"x":1}\n```\n```json\n{"x":2}\n```',
+])
+def test_calibration_reject_ambiguous_answers(text):
+    """多份答案、陣列或重複鍵都不可挑一個物件當結論。 ／ Do not cherry-pick an object from ambiguous output."""
+    assert parse_json_object(text) is None

@@ -406,6 +406,8 @@ class LLMGateway:
         schema: Optional[OutputSchema] = None,
         simulated: Optional[Callable[[str], Dict[str, Any]]] = None,
         kind: Optional[CallKind] = None,
+        split_on_length: bool = False,
+        single_attempt: bool = False,
     ) -> ModelAnswer:
         """
         針對指定代理所設定的 LLM 執行提示。
@@ -517,6 +519,10 @@ class LLMGateway:
                     logger.error(bi(f"JSON 解析錯誤：無法擷取有效的 JSON。原始內容：{shown}",
                                     f"JSON parsing error: could not extract valid JSON. Raw content: {shown}"))
                 problem = check_output(result, schema) if json_output else None
+                if json_output and not problem and schema and schema.live_check and result is not None:
+                    problem = schema.live_check(result)
+                if json_output and result is not None and finish_reason == "length":
+                    problem = bi("JSON 回應未完成", "JSON response was incomplete")
                 if not json_output and result is not None and finish_reason == "length":
                     # 純文字回應（例如修復呼叫）若因達 max_output_tokens 而截斷，不可快取或視為有效 live 回答（#388）
                     # A plain-text reply (e.g. a heal call) cut off at max_output_tokens must not be cached or booked as live (#388)
@@ -564,7 +570,17 @@ class LLMGateway:
                 # --cache-only 絕不重新詢問：重新詢問是網路呼叫
                 # --cache-only never re-asks: a re-ask is a network call
                 from_cache = cached is not None and attempt == 0
-                if not self.cache_only and json_output and attempt < self.retry_invalid_output:
+                # 每一半只送一次，沿用原本的重試上限。 ／ Each half runs once within the original retry allowance.
+                if (split_on_length and not self.cache_only and finish_reason == "length"
+                        and self.retry_invalid_output - attempt >= 2):
+                    self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
+                                 attempt=attempt, kind=kind, cached=from_cache,
+                                 prompt_tokens=None if from_cache else prompt_tokens,
+                                 completion_tokens=None if from_cache else completion_tokens,
+                                 reasoning_tokens=None if from_cache else reasoning_tokens,
+                                 cost_usd=None if from_cache else call_cost)
+                    return ModelAnswer(mode="split", model=model_name, reason=booked)
+                if not single_attempt and not self.cache_only and json_output and attempt < self.retry_invalid_output:
                     if self._reserve_live_call():
                         self._record(agent_id, model_alias, model_name, "retried", booked, prompt_sha256=prompt_hash,
                                      attempt=attempt, kind=kind,

@@ -37,7 +37,8 @@ logger = logging.getLogger("VibeHarness.Hardening")
 
 # 驗證者的三種票：只有 hardening 是降級票 ／ The verifiers' three votes: only hardening votes to demote
 HARDENING = "hardening"
-_VOTES = ("defect", HARDENING, "unsure")
+FUNCTIONAL = "functional"
+_VOTES = ("defect", HARDENING, FUNCTIONAL, "unsure")
 # hardening 票的兩種依據（#431，docs/adr/0003）：目標沒有承諾這個防禦，或測試假設的攻擊者模型不成立
 # The two bases of a hardening vote (#431, docs/adr/0003): the target never promised the defence, or the attacker
 # model the test assumes does not hold
@@ -94,8 +95,8 @@ def on_the_floor(threat: Optional[ThreatItem]) -> bool:
 def _requirement(count: int) -> str:
     """分類回答不合形狀時的說明，依這次列出的測試數寫出 index 範圍。
     What a classification answer must hold, with the index range for the tests this call lists."""
-    return bi(f"每一項都要有 0 到 {count - 1} 之間的 index，以及 defect、hardening 或 unsure 的 verdict",
-              f"each item needs an index from 0 to {count - 1} and a verdict of defect, hardening or unsure")
+    return bi(f"每一項都要有 0 到 {count - 1} 之間的 index，以及 defect、functional、hardening 或 unsure 的 verdict",
+              f"each item needs an index from 0 to {count - 1} and a verdict of defect, functional, hardening or unsure")
 
 
 def _classification_call(count: int) -> AgentCall:
@@ -120,9 +121,11 @@ def checked_vote(vote: VerificationVote, sources: Mapping[str, str]) -> Verifica
     unsure，`check_failure` 寫出原因。其他票原樣。
     Checks one hardening vote (#431, docs/adr/0003): its basis must be one of BASES and its quote must pass
     `check_quote`; a vote that fails becomes unsure, with the reason in `check_failure`. Other votes are unchanged."""
-    if vote.verdict != HARDENING:
+    if vote.verdict not in (HARDENING, FUNCTIONAL):
         return vote
-    if vote.basis not in BASES:
+    if vote.verdict == FUNCTIONAL and vote.basis != ATTACKER_MODEL:
+        failure = bi("功能失敗須證明攻擊者模型不成立", "Functional failure requires an unsupported attacker model")
+    elif vote.basis not in BASES:
         failure = bi(f"依據 {vote.basis!r} 不是 {NEVER_PROMISED} 或 {ATTACKER_MODEL}",
                      f"the basis {vote.basis!r} is not {NEVER_PROMISED} or {ATTACKER_MODEL}")
     else:
@@ -232,6 +235,15 @@ class HardeningClassifier:
         for idx in failures:
             checked = [checked_vote(v, sources) for v in votes[idx]]
             hardening = sum(1 for v in checked if v.verdict == HARDENING)
+            # 功能錯誤也要有全體獨立驗證者的引文，不能只憑錯誤的回傳值降級。
+            # Require unanimous independent, sourced votes. A wrong return value alone cannot downgrade a breach.
+            if asked >= FLOOR_MIN_VERIFIERS and len(checked) == asked and all(v.verdict == FUNCTIONAL for v in checked):
+                out[idx] = results[idx].model_copy(update={
+                    "hardening_votes": checked, "is_security_exploit_confirmed": False, "is_functional_failure": True,
+                    "attacker_check": bi("全體驗證者引證攻擊者模型不成立，列為功能契約失敗",
+                                         "All verifiers cited an inapplicable attacker model and a functional contract failure"),
+                })
+                continue
             if on_the_floor(threats_by_id.get(results[idx].source_ref or "")):
                 attacker_model_votes = sum(1 for v in checked if v.verdict == HARDENING and v.basis == ATTACKER_MODEL)
                 demote = attacker_model_votes == asked
@@ -286,8 +298,11 @@ class HardeningClassifier:
             "Each black-box security test below was written by another AI model from a modeled threat, and it failed "
             "on its own assertion against the target. For each one, decide from the target's code, docstrings and "
             "type hints, and from the declaration documents if any are given, whether the failure shows a defect or "
-            "not: 'defect' (the target breaks what its code or docstrings promise, or a basic security property any "
-            "such code must keep), 'hardening', or 'unsure'. Vote 'hardening' on one of two bases: 'never_promised' "
+            "not. Vote 'defect' for a security violation with an applicable attacker, 'unsure' when unclear. "
+            "A wrong numeric result alone does not prove a security impact. Do not assume an upstream endpoint. "
+            "Vote 'functional' for a broken functional promise only if the assumed attacker model is contradicted "
+            "by the target. Supply basis 'attacker_model', source and a supporting quote as for hardening. "
+            "An undocumented extra safeguard is not a functional promise. Vote 'hardening' on one of two bases: 'never_promised' "
             "(the test demands a defence, such as logging, rate or size limits, or checks the target documents as "
             "the caller's job, that the target never promised) or 'attacker_model' (the attacker the test assumes "
             "does not hold: the target's declared trust boundary places that attacker on the trusted side, or the "
@@ -295,10 +310,10 @@ class HardeningClassifier:
             "word for word, at least 20 non-whitespace characters from the target's code or a declaration document "
             "that support it, with the path of the file quoted relative to the target; a vote whose quote is not "
             "found there counts as 'unsure'. A test marked 'floor' is demoted only when every verifier votes "
-            "'hardening' on 'attacker_model'.\n\n"
+            "'hardening' on 'attacker_model' or every verifier votes 'functional' on 'attacker_model'.\n\n"
             "Output a JSON object:\n"
             "{\n"
-            '  "verdicts": [{"index": 0, "verdict": "defect" | "hardening" | "unsure", '
+            '  "verdicts": [{"index": 0, "verdict": "defect" | "functional" | "hardening" | "unsure", '
             '"basis": "never_promised" | "attacker_model", "source": "path/relative/to/target", '
             '"quote": "verbatim text", "reason": "one sentence"}]\n'
             "}"

@@ -8,6 +8,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- The classification retry prompt changed from `each item needs an index from 0 to {} and a verdict of defect, hardening or unsure` to `each item needs an index from 0 to {} and a verdict of defect, functional, hardening or unsure`.
+- Reject ambiguous JSON, truncated replies and incomplete live voting batches. Track unanimously verified functional contract failures separately from Breaches and Hardening recommendations.
+- Group reports of the same unconditional quotient increment when the source confirms the expression. Keep the boundary scenarios, allow split retries on truncated reviews and expose recorded token usage and incomplete pricing in the CLI summary.
+- Add optional `global.tiered_verification` for white-box verification. Run the offline calibration regressions with `python -m pytest -q -k calibration_`.
+
 - Skipped cases, missing modules and abnormal exits cannot establish mutant survival. Nested definitions no longer expose constructors, decorators or annotations to mutations from the outer function.
 - Exclude LiteLLM 1.82.7, 1.82.8 and 1.107.0 from both installation paths ([GHSA-92x9-889m-jgmw](https://github.com/advisories/GHSA-92x9-889m-jgmw)).
 

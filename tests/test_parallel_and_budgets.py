@@ -908,3 +908,21 @@ def test_partial_reporting_preserves_original_failure(tmp_path, monkeypatch, cap
         assert partial.read_bytes() == b'{"previous":true}'
     assert any(record.name == "VibeHarness.Commander" and record.levelname == "WARNING" for record in caplog.records)
     assert "private secondary details" not in caplog.text
+
+
+def test_calibration_valid_json_with_length_stop_is_not_evidence(tmp_path, monkeypatch):
+    """截斷即使可解析也不採信或快取。 ／ Never accept or cache a truncated JSON prefix."""
+    from vibeharness.core.transport import ModelReply
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            return ModelReply(text='{"findings":[]}', finish_reason="length", completion_tokens=17)
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    cache = tmp_path / "cache"
+    gw = LLMGateway(_config(tmp_path, retry_invalid_output=0, cache_dir=str(cache)), execution_mode="live", transport=Transport())
+    assert gw.generate("whitebox_test_generator", "sys", "usr").mode == "invalid"
+    assert gw.invalid_calls[0].completion_tokens == 17
+    assert not list(cache.glob("*.json"))

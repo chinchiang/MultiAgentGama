@@ -156,7 +156,24 @@ class MultiModelDebater:
         asked_models: List[set[str]] = [set() for _ in findings]
         voted_models = [set(authors) for authors in reporter_models]
         any_simulated = False
-        if jobs:
+        # 每一項的前兩位合格驗證者先投票。只有確認已過全體半數才可略過後續批次。
+        # Start with two eligible voters per finding. Only a confirmed full-panel majority can stop early.
+        remaining: List[tuple[str, List[int]]] = []
+        totals = [len(votes[i]) for i in range(len(findings))]
+        if self.gateway.settings.tiered_verification:
+            first: List[tuple[str, List[int]]] = []
+            for agent_id, indices in jobs:
+                early: List[int] = []
+                late: List[int] = []
+                for i in indices:
+                    (early if totals[i] - len(votes[i]) < 2 else late).append(i)
+                    totals[i] += 1
+                if early:
+                    first.append((agent_id, early))
+                if late:
+                    remaining.append((agent_id, late))
+            jobs = first
+        while jobs:
             # 驗證者是彼此獨立的模型，所以它們的呼叫並行執行。一個當掉的批次不能丟掉其他所有批次（已經付費的）票：
             # ask_batch（透過 fan_out）把它記成無效呼叫（這些票是缺漏，而不是 "unsure"）；live 模式的失敗仍會往上傳遞，讓執行大聲地失敗。
             # Verifiers are independent models, so their calls run concurrently. A crashed batch must not discard every
@@ -178,6 +195,14 @@ class MultiModelDebater:
                     if model not in voted_models[idx]:
                         votes[idx].append(vote)
                         voted_models[idx].add(model)
+            if not remaining:
+                break
+            settled = {i for i, vs in votes.items()
+                       if 2 * sum(v.verdict in ("confirm", "corroborated") for v in vs) > totals[i]
+                       and sum(v.verdict == "confirm" for v in vs) >= 2}
+            jobs = [(agent, [i for i in indices if i not in settled]) for agent, indices in remaining
+                    if any(i not in settled for i in indices)]
+            remaining = []
 
         # 只有驗證者真實、可用的裁決才算驗證；仍有驗證批次被分派卻全數失敗時，單靠佐證不算驗證。
         # 但若沒有任何待驗證批次是因為每個非模擬發現都已被全部其他模型獨立佐證（例如雙模型 100% 同意），

@@ -8,6 +8,11 @@
 
 ### 修正
 
+- 分類重試提示從 `each item needs an index from 0 to {} and a verdict of defect, hardening or unsure` 改成 `each item needs an index from 0 to {} and a verdict of defect, functional, hardening or unsure`。
+- 拒絕有歧義的 JSON、截斷回應和不完整的線上投票批次。經全體驗證者引證的功能契約錯誤與資安突破、強化建議分開計數。
+- 原始碼能核對同一個整除後無條件加一的算式時，合併重複回報並保留邊界情境。白箱審查截斷時支援縮批重試，CLI 摘要揭露 Token 用量與缺漏的定價。
+- 新增選用的白箱分層驗證 `global.tiered_verification`。以 `python -m pytest -q -k calibration_` 執行離線校準回歸。
+
 - 突變測試遇到略過案例、缺漏模組或異常結束時，不再判為存活。外層函式的變異不再影響巢狀定義的建構子、裝飾器或型別註解。
 - 兩種安裝途徑均排除 LiteLLM 1.82.7、1.82.8 與 1.107.0（[GHSA-92x9-889m-jgmw](https://github.com/advisories/GHSA-92x9-889m-jgmw)）。
 

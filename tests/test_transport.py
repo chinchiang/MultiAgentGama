@@ -385,3 +385,18 @@ def test_timeout_then_recovery_never_caches_simulated_evidence(scripted, tmp_pat
     assert [(call.mode, call.cached) for call in gateway.call_log] == [
         ("simulated", False), ("live", False), ("live", True),
     ]
+
+
+def test_calibration_cli_summary_exposes_retry_and_incomplete_pricing():
+    """重試也計入，未知費用不能當成免費。 ／ Include retries and distinguish missing pricing from free calls."""
+    import json
+    from vibeharness.core.models import AgentCallRecord, VibeHarnessSummary
+    from vibeharness.cli import _summary_json
+
+    calls = [AgentCallRecord(agent_id="r", model_alias="a", model_name="m", mode=mode, prompt_tokens=30,
+                             completion_tokens=10, cost_usd=price)
+             for mode, price in [("retried", None), ("live", 0.05)]]
+    summary = VibeHarnessSummary.model_construct(overall_status="NEEDS_FIXES", agent_calls=calls)
+    usage = json.loads(_summary_json(summary, "live"))["usage"]
+    assert usage["attempts"] == 2 and usage["prompt_tokens"] == 60 and usage["completion_tokens"] == 20
+    assert usage["unpriced_attempts"] == 1 and usage["known_cost_usd"] == 0.05
