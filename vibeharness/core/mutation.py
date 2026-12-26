@@ -16,7 +16,7 @@ import shutil
 import tempfile
 import tokenize
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from vibeharness.core.codecontext import symbol_for_finding
 from vibeharness.core.i18n import bi
@@ -99,6 +99,21 @@ def _function_nodes(tree: ast.AST, line_start: int, line_end: int) -> List[ast.A
             and n.name != "__init__" and line_start <= n.lineno <= line_end and (n.end_lineno or n.lineno) <= line_end]
 
 
+def _body_nodes(statement: ast.stmt) -> Iterator[ast.AST]:
+    """巢狀函式另行處理，略過宣告與註解。 ／ Visit nested functions separately and skip declarations and annotations."""
+    pending: List[ast.AST] = [statement]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                pending.append(node.value)
+            continue
+        yield node
+        pending.extend(ast.iter_child_nodes(node))
+
+
 def find_mutation_sites(source: str, line_start: int, line_end: int, symbol: str = "") -> List[MutationSite]:
     """某個符號（行範圍）內的所有變異位置，依位置排序、去重，順序固定。只看函式本體：
     不動 docstring、裝飾器、型別註解與 `__init__`。
@@ -122,7 +137,7 @@ def find_mutation_sites(source: str, line_start: int, line_end: int, symbol: str
                 and isinstance(body[0].value.value, str):  # type: ignore[attr-defined]
             body = body[1:]  # 略過文件字串 ／ skip the docstring
         for statement in body:
-            for node in ast.walk(statement):
+            for node in _body_nodes(statement):
                 if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
                     original, replacement = _ARITHMETIC[type(node.op)]
                     add(tokens.find(original, _end(lines, node.left), _start(lines, node.right)), replacement, "arithmetic")

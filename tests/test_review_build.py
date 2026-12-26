@@ -743,3 +743,53 @@ def test_sandbox_inventory_excludes_the_installer(tmp_path):
                                  "sandbox", str(scan), os.path.join(REPO_ROOT, "docker", "image-reviews.csv")],
                                 capture_output=True)
         assert (result.returncode == 0) == (not versions), (versions, result.stderr)
+
+
+@needs_github
+def test_inventory_audit_precedes_upload():
+    """兩條流程先驗證再稽核，最後才能上傳。 ／ Both workflows verify and audit before uploading."""
+    for file, job in (("publish.yml", "build"), ("tests.yml", "package")):
+        steps = yaml.safe_load(_read(".github", "workflows", file))["jobs"][job]["steps"]
+        audit, = [i for i, step in enumerate(steps) if 'scripts/release_evidence.py --audit' in step.get("run", "")]
+        assert any("release_evidence.py --verify" in s.get("run", "") for s in steps[:audit])
+        assert not any("upload-artifact" in s.get("uses", "") for s in steps[:audit])
+        assert not steps[audit].get("continue-on-error")
+
+
+def test_inventory_audit_requires_exact_coverage(tmp_path, monkeypatch):
+    """每項相依套件都要查到同版的乾淨結果。 ／ Every dependency needs a clean result for its exact version."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    from scripts import release_evidence
+
+    inventory = tmp_path / "sbom.cdx.json"
+    pip = _read("requirements-pip.txt").split("==")[1].split()[0]
+    components = [{"name": name, "version": v, "purl": f"pkg:pypi/{name}@{v}"} for name, v in (("pip", pip), ("demo", "1.0"))]
+    inventory.write_text(json.dumps({"components": components}), encoding="utf-8")
+    clean = [dict(c, vulns=[]) for c in components]
+    report = {"dependencies": clean}
+    exit_code = 0
+
+    def audit(command, **kwargs):
+        pins = Path(command[command.index("-r") + 1]).read_text(encoding="utf-8")
+        assert sorted(pins.splitlines()) == ["demo==1.0", f"pip=={pip}"]
+        assert {"--strict", "--disable-pip", "--no-deps"} <= set(command)
+        return subprocess.CompletedProcess(command, exit_code, json.dumps(report))
+
+    monkeypatch.setattr(subprocess, "run", audit)
+    release_evidence.audit_inventory(inventory)
+    for result in ([], clean[:1], clean * 2, [clean[0], dict(clean[1], version="2")],
+                   [clean[0], dict(clean[1], skip_reason="offline")], [clean[0], dict(clean[1], vulns=[{"id": "V"}])]):
+        report["dependencies"] = result
+        with pytest.raises(ValueError):
+            release_evidence.audit_inventory(inventory)
+    report["dependencies"] = clean
+    exit_code = 1
+    with pytest.raises(subprocess.CalledProcessError):
+        release_evidence.audit_inventory(inventory)
+    for bad in ([], components * 2, [dict(components[0], version="1.0\n--extra-index-url example")]):
+        inventory.write_text(json.dumps({"components": bad}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            release_evidence.audit_inventory(inventory)

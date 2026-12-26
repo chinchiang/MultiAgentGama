@@ -277,7 +277,11 @@ class TestSuiteExecutor:
         )
         if run.exit_code == TIMEOUT_EXIT_CODE:
             return "killed"
-        return mutant_outcome(parse_junit(run.junit_xml, "python"))
+        cases = parse_junit(run.junit_xml, "python")
+        outcome = mutant_outcome(cases)
+        if outcome == "survived" and (run.exit_code != 0 or set(cases or {}) != {name.removesuffix(".py") for name in files}):
+            return "invalid"
+        return outcome
 
     def _import_dirs(self, working_dir: str) -> Tuple[List[str], List[str]]:
         """(python_paths 在 working_dir 底下的絕對路徑，照設定的順序（#374）, prepend_test_dirs 扣掉已列在前者的目錄（#373）)。

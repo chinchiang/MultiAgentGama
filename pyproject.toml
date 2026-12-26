@@ -44,7 +44,7 @@ dependencies = [
     "pyyaml>=6.0",
     # litellm 版本變動快、主版本之間有破壞性變更：設上限（與 requirements.txt 一致）
     # litellm is fast-moving with breaking changes between majors: cap it (matches requirements.txt)
-    "litellm>=1.40.0,<2.0",
+    "litellm>=1.40.0,<2.0,!=1.82.7,!=1.82.8,!=1.107.0",
     # litellm 不會自己帶入這個套件；沒有它 live 模式的重試會失敗 ／ litellm does not pull this in itself; live mode with retries fails without it
     "tenacity>=8.2.0",
     # 8.4.0 起才有 `--force-short-summary`，scripts/check_reversions.py 靠它讀摘要（#214） ／ `--force-short-summary`, which scripts/check_reversions.py relies on to read the summary, is new in 8.4.0 (#214)

@@ -6,6 +6,15 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Skipped cases, missing modules and abnormal exits cannot establish mutant survival. Nested definitions no longer expose constructors, decorators or annotations to mutations from the outer function.
+- Exclude LiteLLM 1.82.7, 1.82.8 and 1.107.0 from both installation paths ([GHSA-92x9-889m-jgmw](https://github.com/advisories/GHSA-92x9-889m-jgmw)).
+
+### Engineering
+
+- Before upload, CI and publication audit the exact dependencies in the wheel smoke environment's SBOM, including pip. Findings, incomplete coverage and audit errors block upload.
+
 ## [0.20.3] - 2026-12-26
 
 ### Engineering

@@ -3,10 +3,14 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
+import sys
+import tempfile
 from importlib.metadata import distributions
 from pathlib import Path
 
 from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel_filename
+from packaging.version import Version
 
 
 def check_installer(packages: list[tuple[str, str]]) -> None:
@@ -20,14 +24,51 @@ def check_installer(packages: list[tuple[str, str]]) -> None:
         raise ValueError(f"安裝器版本不符 ／ Expected pip=={pin[1]}, found {versions}")
 
 
+def audit_inventory(inventory: Path) -> None:
+    """逐一稽核實際安裝的相依套件，缺漏即失敗。 ／ Require a complete audit of the installed dependencies."""
+    components = json.loads(inventory.read_text(encoding="utf-8"))["components"]
+    pins: dict[str, str] = {}
+    for component in components:
+        name = canonicalize_name(component["name"], validate=True)
+        version = str(Version(component["version"]))
+        if name in pins or component["purl"] != f"pkg:pypi/{name}@{version}":
+            raise ValueError(f"清單項目重複或不一致 ／ Duplicate or inconsistent component: {name}")
+        pins[name] = version
+    check_installer(list(pins.items()))
+    with tempfile.TemporaryDirectory() as directory:
+        requirements = Path(directory) / "inventory.txt"
+        requirements.write_text("".join(f"{name}=={version}\n" for name, version in pins.items()), encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-I", "-m", "pip_audit", "--strict", "--disable-pip", "--no-deps",
+             "--format", "json", "-r", str(requirements)],
+            stdout=subprocess.PIPE, text=True,
+        )
+    if result.returncode:
+        print(result.stdout, file=sys.stderr)
+        result.check_returncode()
+    outstanding = pins.copy()
+    for entry in json.loads(result.stdout)["dependencies"]:
+        name = canonicalize_name(entry["name"], validate=True)
+        if ("skip_reason" in entry or entry["vulns"] != [] or name not in outstanding
+                or outstanding.pop(name) != entry["version"]):
+            raise ValueError(f"稽核結果不符 ／ Unexpected audit result: {name}")
+    if outstanding:
+        raise ValueError(f"未稽核 ／ Missing audit results: {sorted(outstanding)}")
+    print(f"已稽核 {len(pins)} 個相依套件 ／ Audited {len(pins)} dependencies")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--verify", action="store_true")
     mode.add_argument("--schema", action="store_true")
+    mode.add_argument("--audit", action="store_true")
     args = parser.parse_args()
     evidence = Path("evidence")
     inventory = evidence / "sbom.cdx.json"
+    if args.audit:
+        audit_inventory(inventory)
+        return
     if args.schema:
         from cyclonedx.schema import SchemaVersion
         from cyclonedx.validation.json import JsonStrictValidator
