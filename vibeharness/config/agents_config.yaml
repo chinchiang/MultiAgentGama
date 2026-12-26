@@ -86,6 +86,9 @@ models:
   # Supply chain (OWASP LLM04:2026): target source code is sent to every provider listed here, so only
   # configure providers whose data-retention terms you accept; api_base must be https (loopback excepted).
   claude:
+    # 只有白箱驗證要求原生 JSON Schema，確認主模型和備援均支援後再開啟。
+    # Request native JSON Schema for white-box verification only. Enable after checking both primary and fallback.
+    verifier_json_schema: false
     model: "claude-sonnet-5-5"
     api_key_env: "ANTHROPIC_API_KEY"
     fallback_model: "claude-haiku-4-5-20251001"
@@ -159,11 +162,10 @@ agents:
   # Cross-model verification: each finding is ruled on by every verifier whose model did NOT report it,
   # so no model judges its own finding. Every whitebox_verifier_* entry is used (one per model alias; duplicates are
   # skipped); remove one to drop that model.
-  # 同一組驗證者（排除 blackbox_test_synthesizer 的模型）也替本來會算資安突破的黑箱失敗分類：defect／hardening／unsure，
-  # 過半數投 hardening 才記為強化建議（docs/adr/0001）。
-  # The same verifiers (minus the model of blackbox_test_synthesizer) also classify the black-box failures that would be
-  # Breaches: defect / hardening / unsure; only a strict majority of hardening makes a Hardening recommendation
-  # (docs/adr/0001).
+  # 同一組驗證者（排除威脅建模和測試合成的模型）也對黑箱失敗投 defect／functional／hardening／unsure，
+  # 功能分類與底線威脅降級須至少兩位獨立驗證者全票同意並附有效引文。
+  # The same verifiers (excluding threat and test authors) vote defect / functional / hardening / unsure.
+  # Functional rulings and floor demotions require unanimous sourced votes from at least two independent verifiers.
   whitebox_verifier_claude:
     name: "Finding Verifier (Claude)"
     model_alias: "claude"

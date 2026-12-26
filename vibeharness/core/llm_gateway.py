@@ -22,7 +22,7 @@ from vibeharness.core.transport import LiteLLMTransport, ModelRequest, ModelTran
 # 回答的解析與形狀檢查在 core/model_output.py；REASON_NOT_VALID_JSON 以舊名稱重新匯出
 # Parsing and shape checking of answers live in core/model_output.py; REASON_NOT_VALID_JSON is re-exported under its old name
 from vibeharness.core.model_output import (  # noqa: F401
-    REASON_NOT_VALID_JSON, OutputSchema, check_output, mark_cached, parse_json_object,
+    REASON_NOT_VALID_JSON, OutputSchema, check_output, mark_cached, parse_json_object, verifier_response_format,
 )
 # 設定檔的預設值、載入與政策都在 core/settings.py ／ the config defaults, loading and policy live in core/settings.py
 from vibeharness.core.settings import (  # noqa: F401
@@ -434,6 +434,11 @@ class LLMGateway:
         model_alias = self.settings.alias_for(agent_id)
         temperature = self.temperature_for(agent_id)
         model_info = self.models_config.get(model_alias) or {}
+        if json_output and kind == CallKind.VERIFIER and model_alias in self.settings.schema_verifiers:
+            # 快取鍵和請求共用這次呼叫的格式，同一別名的其他代理維持原設定。
+            # Use the same effective format for cache and request, leaving other roles of the alias unchanged.
+            extra = {**(model_info.get("extra_params") or {}), "response_format": verifier_response_format()}
+            model_info = {**model_info, "extra_params": extra}
         model_name = self.model_candidates(model_alias)[0]
         # 重新詢問一律從主要模型開始：model_name 之後會改成實際回答的模型（可能是 fallback），
         # 若拿它當下一次的主要模型，主要模型會被跳過、fallback 被呼叫兩次

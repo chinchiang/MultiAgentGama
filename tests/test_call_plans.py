@@ -491,3 +491,58 @@ def test_calibration_classification_explains_functional_dissent_without_clearing
     total = len(classifier.verifiers)
     assert total >= 2 and len(result.hardening_votes) == total
     assert f"{total - 1}/{total} functional" in result.attacker_check
+
+
+def test_calibration_native_schema_scoped_to_whitebox_votes_and_cache(tmp_path, scripted):
+    """原生格式只對指定模型的白箱驗證生效，快取不可跨格式重用。
+    Native schema applies only to the selected white-box verifier. Its cache is format-specific."""
+    config = load_config()
+    config["global"]["cache_dir"] = str(tmp_path / "cache")
+    config["models"]["glm"]["verifier_json_schema"] = True
+    answer = {"verdicts": [{"index": 0, "verdict": "unsure", "reason": "missing contract"}]}
+    transport = scripted({"*": answer})
+    gateway = LLMGateway(write_config(tmp_path, config), execution_mode="live", transport=transport)
+    agent = "whitebox_verifier_glm"
+    for kind in (CallKind.HARDENING, CallKind.VERIFIER, CallKind.VERIFIER):
+        gateway.generate(agent, "system", "prompt", kind=kind)
+    assert len(transport.requests) == 2
+    plain, native = transport.requests
+    assert "response_format" not in plain.params
+    fmt = native.params["response_format"]
+    assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"] is True
+    schema = fmt["json_schema"]["schema"]
+    item = schema["properties"]["verdicts"]["items"]
+    assert item["properties"]["verdict"]["enum"] == ["confirm", "reject", "unsure"]
+    assert set(item["required"]) == {"index", "verdict", "reason"}
+    assert not item["additionalProperties"] and not schema["additionalProperties"]
+    MultiModelDebater(gateway).arbitrate([_finding(0)])
+    assert {req.model_alias for req in transport.requests[2:] if "response_format" in req.params} == {"glm"}
+    HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers).classify(
+        [_failure(0, "T0")], [], [_threat(0)], [], None)
+    assert all("response_format" not in r.params for r in transport.requests if r.kind == CallKind.HARDENING)
+
+
+@pytest.mark.parametrize("options", [{"verifier_json_schema": v} for v in (None, 1, "yes")] + [
+    {"verifier_json_schema": True, "extra_params": {"response_format": {"type": "json_object"}}},
+])
+def test_calibration_native_schema_fails_fast_on_invalid_settings(tmp_path, options):
+    from vibeharness.core.settings import ConfigError
+    config = load_config()
+    config["models"]["glm"].update(options)
+    with pytest.raises(ConfigError, match="verifier_json_schema"):
+        LLMGateway(write_config(tmp_path, config))
+
+
+def test_calibration_verifier_distinguishes_missing_evidence_from_counterevidence(scripted):
+    """白箱驗證的駁回需要反證，缺少契約時保留發現。
+    White-box rejection needs counterevidence. A missing contract leaves the finding in scope."""
+    transport = scripted({"*": _unsure_verdicts})
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    finding = _finding(0).model_copy(update={"description": "The service breaks its latency SLA."})
+    result = MultiModelDebater(gateway).arbitrate([finding])
+    assert [f.finding_id for f in result.confirmed_findings] == [finding.finding_id]
+    assert transport.requests
+    for system, user in transport.prompts():
+        assert "The service breaks its latency SLA." in user
+        assert "reject" in system and "counterevidence" in system
+        assert "missing contract" in system and "or the claim is not supported" not in system

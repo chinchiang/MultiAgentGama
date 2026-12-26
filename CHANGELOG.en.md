@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Fixed
 
 - Black-box classification splits invalid multi-test batches with at least two retries. With `retry_invalid_output: 4` or `5`, each invalid half gets one further attempt within `max_model_calls`. The default of 1 does not split. Classifiers check the claimed asset and trust boundary. Retained Breaches with functional dissent show the functional vote count.
+- White-box verifiers are instructed to reject only with counterevidence and vote `unsure` when a required contract, dependency or measurement is missing. Set `models.<alias>.verifier_json_schema: true` in an explicit configuration to request native structured output for white-box verification only (off by default). Both primary and fallback must support JSON Schema. Omit `extra_params.response_format`. Local vote validation still applies.
 - When the source and reported cause identify the same unconditional increment after floor division, reports with different OWASP labels stay separate and link through `related_finding_ids`. This link grants no votes.
 - Provider diagnostics redact unquoted API key values and quota identifiers labelled `api_key`. A live transport failure suppresses the original exception traceback.
 - When a single return expression adds one after floor division, reports describing an extra group at zero or at exact multiples can merge. This rule excludes simulated reports and reports with an OWASP mapping.

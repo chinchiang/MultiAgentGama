@@ -327,7 +327,7 @@ _DISCOVERED_ALLOWED_GLOBAL_VALUES: Dict[str, Any] = {
 # Keys of models.<alias> that decide the destination or the credentials: the endpoint, the key's environment
 # variable, the AWS profile / region, and extra_params, which is passed straight to litellm
 _DISCOVERED_SENSITIVE_MODEL_KEYS = frozenset({"api_base", "base_url", "api_key_env", "aws_profile_name", "aws_region_name",
-                                              "extra_params"})
+                                              "extra_params", "verifier_json_schema"})
 # models.<alias> 裡決定「送到哪個模型」的鍵：litellm 的模型字串本身就帶供應商路由（例如 openai/...），換掉它就能把
 # 套件內設定的金鑰送到另一家供應商，所以自動發現的設定檔只能沿用同一別名的內建值
 # Keys of models.<alias> that decide which model is called: a litellm model string carries the provider routing itself
@@ -585,6 +585,7 @@ KNOWN_GLOBAL_KEYS = frozenset({
 KNOWN_MODEL_KEYS = frozenset({
     "model", "fallback_model", "provider", "api_key_env", "api_base", "base_url", "aws_profile_name", "aws_region_name",
     "extra_params", "max_output_tokens", "price_per_million_input", "price_per_million_output", "send_temperature",
+    "verifier_json_schema",
 })
 KNOWN_AGENT_KEYS = frozenset({"model_alias", "name", "focus", "role", "temperature"})
 
@@ -754,6 +755,7 @@ class GatewaySettings:
     agents: Mapping[str, Any]
 
     tiered_verification: bool = False
+    schema_verifiers: FrozenSet[str] = frozenset()
 
     def alias_for(self, agent_id: str) -> str:
         """代理的模型別名；沒有 model_alias（或為 null）的代理是 UNCONFIGURED_ALIAS（hybrid 模擬、live 失敗）。
@@ -998,6 +1000,7 @@ def _gateway_settings(g: Dict[str, Any], models: Dict[str, Any], agents: Dict[st
         raise ConfigError(bi("global.tiered_verification 必須是布林值", "global.tiered_verification must be boolean"))
     return GatewaySettings(
         tiered_verification=tiered,
+        schema_verifiers=frozenset(alias for alias, info in models.items() if info.get("verifier_json_schema")),
         execution_mode=execution_mode, max_model_calls=max_model_calls, max_concurrent_calls=max_concurrent_calls,
         retry_invalid_output=retry_invalid_output, timeout_seconds=timeout_seconds, max_retries=max_retries,
         max_output_tokens=max_output_tokens, cache_dir=cache_dir, cache_only=False,
@@ -1101,6 +1104,13 @@ def _validate_models_and_agents(models: Dict[str, Any], agents: Dict[str, Any], 
         # extra_params is merged into the request after temperature is left out, so a temperature there would put it
         # back: the two settings contradict each other (#429 review)
         extra = info.get("extra_params")
+        native = info.get("verifier_json_schema", False)
+        if not isinstance(native, bool):
+            raise ConfigError(bi(f"models.{alias}.verifier_json_schema 必須是布林值",
+                                 f"models.{alias}.verifier_json_schema must be boolean"))
+        if native and isinstance(extra, Mapping) and "response_format" in extra:
+            raise ConfigError(bi(f"models.{alias}.verifier_json_schema 與 extra_params.response_format 不可同時設定",
+                                 f"models.{alias}.verifier_json_schema conflicts with extra_params.response_format"))
         if not sends_temperature(info) and isinstance(extra, Mapping) and "temperature" in extra:
             raise ConfigError(bi(f"models.{alias}.send_temperature 是 false，extra_params 卻設了 temperature；請刪掉其中一個",
                                  f"models.{alias}.send_temperature is false but extra_params sets temperature; "

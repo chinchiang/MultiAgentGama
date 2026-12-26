@@ -9,14 +9,14 @@ from vibeharness.core.agent_call import (
     AgentCall, AgentInput, AgentReply, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
     scenario_count,
 )
-from vibeharness.core.model_output import OutputSchema
+from vibeharness.core.model_output import OutputSchema, VERIFIER_VERDICTS
 from vibeharness.core.votes import voting_call
 
 logger = logging.getLogger("VibeHarness.Debater")
 
 VERIFIER_PREFIX = "whitebox_verifier_"
 # 驗證者的裁決詞彙 ／ The verifiers' verdict vocabulary
-_VERDICTS = ("confirm", "reject", "unsure")
+_VERDICTS = VERIFIER_VERDICTS
 
 
 class MultiModelDebater:
@@ -301,8 +301,10 @@ class MultiModelDebater:
         system_prompt = (
             f"You are an independent code-review verifier (model: {alias}).\n"
             "Other AI reviewers reported the findings below. You did not write them. For each one, decide from the "
-            "code whether the defect is real: 'confirm' (the code really has it), 'reject' (the code does not have it, "
-            "or the claim is not supported by the code shown), or 'unsure' (the code shown is insufficient).\n\n"
+            "code whether the defect is real. Use only these JSON string verdicts: 'confirm' when evidence "
+            "establishes the defect, 'reject' only when counterevidence rules it out, 'unsure' when evidence is "
+            "insufficient. A missing contract, dependency or operational measurement needed to decide a claim "
+            "calls for 'unsure'. Absence of proof is not counterevidence. Return one vote per index.\n\n"
             "Output a JSON object:\n"
             "{\n"
             '  "verdicts": [{"index": 0, "verdict": "confirm" | "reject" | "unsure", "reason": "one sentence"}]\n'

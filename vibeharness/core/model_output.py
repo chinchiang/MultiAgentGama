@@ -24,6 +24,22 @@ REASON_NOT_VALID_JSON = bi("回應不是有效的 JSON", "response is not valid 
 CACHED_ANSWER_PREFIX = bi("回應快取中的回答已不符合預期的形狀", "cached answer no longer matches the expected shape")
 
 
+VERIFIER_VERDICTS = ("confirm", "reject", "unsure")
+
+
+def verifier_response_format() -> Dict[str, Any]:
+    """白箱驗證的供應商格式。索引與完整性仍由本機驗票。
+    Provider format for white-box verification. Local checks still validate indices and completeness."""
+    item = {
+        "type": "object", "additionalProperties": False, "required": ["index", "verdict", "reason"],
+        "properties": {"index": {"type": "integer"}, "verdict": {"type": "string", "enum": list(VERIFIER_VERDICTS)},
+                       "reason": {"type": "string"}},
+    }
+    schema = {"type": "object", "additionalProperties": False, "required": ["verdicts"],
+              "properties": {"verdicts": {"type": "array", "items": item}}}
+    return {"type": "json_schema", "json_schema": {"name": "verification_votes", "strict": True, "schema": schema}}
+
+
 @dataclass(frozen=True)
 class FieldType:
     """一個欄位的型別規則：`problem(key, value)` 在值不合時回傳雙語原因（指名欄位），合格時為 None。
