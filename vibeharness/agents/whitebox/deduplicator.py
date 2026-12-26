@@ -250,7 +250,14 @@ def _rounding_root(f: ReviewFinding, expression: Optional[str]) -> bool:
     if not expression or f.is_simulated or f.owasp_mapping:
         return False
     cause = f.root_cause.lower()
+    # 分組數加一須有整除邊界或無條件加一的佐證，避免把單價錯誤併進來。
+    # Require a group-count increment at a division boundary or an unconditional increment, not a price change.
+    group_increment = (re.search(r"\+\s*1\b|adds? one\b", cause)
+                       and re.search(r"\+\s*1 group\b|adds? (?:a |one |a full )?group\b|bills a group\b|"
+                                     r"number of complete groups\b", cause)
+                       and re.search(r"unconditional|always|divisible by|no units remain", cause))
     return (expression.lower() in re.sub(r"\s+", "", cause)
+            or bool(group_increment)
             or bool(re.search(r"\+\s*1|adds? one", cause)
                     and re.search(r"round|floor|ceil|quotient|remainder", cause)))
 

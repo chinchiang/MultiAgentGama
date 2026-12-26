@@ -456,3 +456,23 @@ def total():
                                 responder=responder, config=tiered)
         assert result.overall_status == verdict
         assert sum(c.agent_id.startswith("whitebox_verifier_") for c in result.agent_calls) == 2
+
+
+def test_calibration_group_increment_paraphrases_keep_distinct_causes(tmp_path):
+    """同一加一算式的分組敘述合併，額外的輸入限制與獨立費率問題仍分開。
+    Merge paraphrases of the same group increment, retaining separate validation and price issues."""
+    path = tmp_path / "bill.py"
+    path.write_text("def invoice(units):\n    return (units // 4 + 1) * 5\n", encoding="utf-8")
+    findings = [_finding(str(i), "sol", title, cause, symbol="invoice", file_path=str(path)).model_copy(
+        update={"line_number": 1}) for i, (title, cause) in enumerate([
+            ("Billing", "The formula uses units // 4 + 1"),
+            ("Minimum charge", "The formula adds a constant +1 group unconditionally, even for 0 units."),
+            ("Full batches", "When units is divisible by 4, the extra '+ 1' bills a group too many."),
+            ("Empty batch", "The '+1' term always adds a group even when zero groups have started."),
+            ("Remainder", "It adds one to the number of complete groups even when no units remain."),
+            ("Rate", "The price per group is off by +1 for zero-rated subscribers."),
+            ("Validation", "Negative inputs can reach the billing formula."),
+        ])]
+    merged = deduplicate_findings(findings, symbols=ASTExtractor().parse_file(str(path)))
+    assert [f.finding_id for f in merged] == ["0", "5", "6"]
+    assert merged[0].merged_finding_ids == ["1", "2", "3", "4"]
