@@ -52,6 +52,12 @@ def check(image: str, report: Path, register: Path) -> int:
     classes = {(r["Class"], r["Type"]) for r in results}
     if ("os-pkgs", "debian") not in classes or (image == "sandbox" and ("lang-pkgs", "python-pkg") not in classes):
         raise ValueError("缺少必要的套件掃描 ／ Missing package scan")
+    if image == "sandbox":
+        names = {pkg["Name"].lower() for result in results
+                 if (result["Class"], result["Type"]) == ("lang-pkgs", "python-pkg")
+                 for pkg in result["Packages"]}
+        if "pytest" not in names or "pip" in names:
+            raise ValueError("沙盒必須有 pytest 且不含 pip ／ Expected pytest and no pip in the sandbox")
     counts: Counter[str] = Counter()
     remaining = set(records)
     for result in results:

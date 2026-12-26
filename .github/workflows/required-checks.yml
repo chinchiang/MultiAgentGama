@@ -34,6 +34,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.lock
       # script 需要 PyYAML；以帶雜湊的鎖定檔安裝，與其他 job 相同 ／ The script needs PyYAML; install from the hashed lock like the other jobs
+      - run: 'python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt'
       - run: python -m pip install --require-hashes -r requirements.lock
       - name: Compare the workflows, CONTRIBUTING.md and the ruleset
         env:

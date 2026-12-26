@@ -214,7 +214,8 @@ def test_the_audit_workflow_runs_the_ci_audit_on_a_schedule_and_by_hand():
     assert {k: v for k, v in job.items() if k != "steps"} == {k: v for k, v in ci_audit.items() if k != "steps"}, job
 
 
-_AUDITED_LOCKS = ("requirements-dev.lock", "requirements-build.txt", "requirements.lock", "docker/sandbox-requirements.txt")
+_AUDITED_LOCKS = ("requirements-pip.txt", "requirements-dev.lock", "requirements-build.txt",
+                  "requirements.lock", "docker/sandbox-requirements.txt")
 
 
 def _audited(command):
@@ -226,9 +227,9 @@ def _audited(command):
 
 @needs_github
 def test_every_pip_audit_run_covers_all_locks():
-    """tests.yml 的 audit、audit.yml 與 check_all.py 的 pip_audit 都檢查四份鎖定檔。Dependabot 不再為 `/docker`
+    """tests.yml 的 audit、audit.yml 與 check_all.py 的 pip_audit 都檢查五份鎖定檔。Dependabot 不再為 `/docker`
     開版本更新 PR，沙盒鎖定檔才有的 hypothesis 與 sortedcontainers 出現漏洞時，PR 與 master 上的 audit 也會變紅。
-    tests.yml's audit, audit.yml and check_all.py's pip_audit each check all four locks. With Dependabot no longer opening
+    tests.yml's audit, audit.yml and check_all.py's pip_audit each check all five locks. With Dependabot no longer opening
     version updates for `/docker`, an advisory for hypothesis or sortedcontainers, which only the sandbox lock holds,
     still turns the audit red on PRs and on master."""
     runs = {}
@@ -242,6 +243,7 @@ def test_every_pip_audit_run_covers_all_locks():
     runs["check_all.py"] = " ".join(dict(check_all.steps("python", "master"))["pip_audit"])
     assert {where: _audited(run) for where, run in runs.items()} == {where: set(_AUDITED_LOCKS) for where in runs}
     assert all("--require-hashes" in run.split() for run in runs.values()), runs
+    assert all("requirements-pip.txt" in _audited(run) for run in runs.values()), runs
 
 
 @needs_github
@@ -375,6 +377,10 @@ def test_sandbox_images_pin_the_base_by_digest_and_run_as_nobody(dockerfile):
     The sandbox Dockerfiles pin the base image by tag + multi-arch digest and end on USER 65534 (nobody)."""
     text = _read("docker", dockerfile)
     froms = re.findall(r"^FROM\s+(\S+)", text, re.MULTILINE)
+    if dockerfile == "sandbox.Dockerfile":
+        assert froms[1:] == ["installer"]
+        assert re.search(r"^FROM \S+ AS installer$", text, re.MULTILINE)
+        froms = froms[:1]
     assert froms and all(re.fullmatch(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", f) for f in froms), froms
     users = re.findall(r"^USER\s+(\S+)", text, re.MULTILINE)
     assert users and users[-1] == "65534:65534"
@@ -395,7 +401,8 @@ def test_python_sandbox_installs_only_hash_verified_packages():
 SDIST_REQUIRED = [
     "PKG-INFO", "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "README.en.md", "CHANGELOG.md",
     "CHANGELOG.en.md", "CONTRIBUTING.md", "SECURITY.md", "main.py", "action.yml", "requirements.txt",
-    "requirements-dev.txt", "requirements-dev.lock", "requirements.lock", "requirements-build.in", "requirements-build.txt",
+    "requirements-pip.txt", "requirements-dev.txt", "requirements-dev.lock", "requirements.lock",
+    "requirements-build.in", "requirements-build.txt",
     "docker/image-reviews.csv", "docker/sandbox.Dockerfile", "docker/sandbox-node.Dockerfile", "vibeharness/py.typed",
     "docker/sandbox-requirements.in", "docker/sandbox-requirements.txt", "examples/vibe_sample_app.py",
     "tests/conftest.py", "tests/test_review_build.py", "vibeharness/config/agents_config.yaml", "docs/design.md",
@@ -529,10 +536,23 @@ def test_release_files_and_inventory_are_verified_before_signing(tmp_path):
         return subprocess.run([sys.executable, "-S", os.path.join(REPO_ROOT, "scripts", "release_evidence.py"), *args],
                               cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(site)}).returncode
 
+    pip_meta = site / "pip.dist-info"
+    assert run() != 0
+    pip_meta.mkdir()
+    metadata = pip_meta / "METADATA"
+    metadata.write_text("Name: pip\nVersion: 25.0.1\n", encoding="utf-8")
+    assert run() != 0
+    version = _pins(_read("requirements-dev.lock"))["pip"]
+    metadata.write_text(f"Name: pip\nVersion: {version}\n", encoding="utf-8")
     assert run() == 0
     inventory = tmp_path / "evidence" / "sbom.cdx.json"
     assert json.loads(inventory.read_text(encoding="utf-8"))["components"][0]["name"] == "example"
     assert run("--verify") == 0
+    duplicate = site / "pip-25.0.1.dist-info"
+    duplicate.mkdir()
+    (duplicate / "METADATA").write_text("Name: pip\nVersion: 25.0.1\n", encoding="utf-8")
+    assert run() != 0
+    shutil.rmtree(duplicate)
     for file in (source, wheel, inventory, inventory.parent / "SHA256SUMS"):
         original = file.read_bytes()
         file.write_bytes(original + b"changed")
@@ -642,3 +662,84 @@ def test_artifact_handoff_and_retry_are_verified_offline(tmp_path):
     files[0].write_bytes(b"changed")
     assert execute(verify) != 0
     assert execute(retry) != 0 and not uploaded.exists()
+
+
+def test_installer_lock_matches_audited_development_wheel():
+    """僅允許已稽核的 pip wheel，並隨原始碼發行。 ／ Ship only the audited pip wheel pin in the sdist."""
+    from packaging.version import Version
+
+    lock = _read("requirements-pip.txt").strip()
+    pin = re.fullmatch(r"pip==([0-9.]+) --hash=sha256:([a-f0-9]{64})", lock)
+    assert pin and Version(pin[1]) >= Version("26.2")
+    dev, = [b for b in _requirement_blocks(_read("requirements-dev.lock")) if b[0].startswith("pip==")]
+    assert pin[1] == _pins(dev[0])["pip"]
+    assert "-c requirements-pip.txt" in "\n".join(dev)
+    assert f"--hash=sha256:{pin[2]}" in " ".join(dev)
+    assert "requirements-pip.txt" in _read("MANIFEST.in")
+
+
+@needs_github
+@pytest.mark.parametrize("workflow,job,envs", [
+    ("tests.yml", "lint", ["python"]),
+    ("tests.yml", "audit", ["python"]),
+    ("audit.yml", "scheduled-audit", ["python"]),
+    ("tests.yml", "test", ["python"]),
+    ("live-smoke.yml", "live", ["python"]),
+    ("required-checks.yml", "compare", ["python"]),
+    ("tests.yml", "package", ["python", "venv", "schema", "sdist-venv"]),
+    ("publish.yml", "build", ["python", "venv", "schema"]),
+])
+def test_ci_installer_runs_first_in_each_environment(workflow, job, envs):
+    """每個環境先更新安裝器才安裝相依套件。 ／ Bootstrap each interpreter before it installs dependencies."""
+    steps = yaml.safe_load(_read(".github", "workflows", workflow))["jobs"][job]["steps"]
+    script = "\n".join(s.get("run", "") for s in steps)
+    for env in envs:
+        python = "python" if env == "python" else f'"$RUNNER_TEMP/{env}/bin/python"'
+        installs = [line.strip() for line in script.splitlines() if line.strip().startswith(python + " -m pip install ")]
+        assert len(installs) >= 2 and installs[0].endswith(
+            "--no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt"
+        ), installs
+        if env != "python":
+            assert script.index(f'python -m venv "$RUNNER_TEMP/{env}"') < script.index(installs[0])
+
+
+def test_action_bootstraps_pip_before_other_packages():
+    """Action 先安裝釘版的 pip。 ／ Bootstrap the pinned pip first in the action."""
+    steps = yaml.safe_load(_read("action.yml"))["runs"]["steps"]
+    script = next(s["run"] for s in steps if s.get("id") == "Install")
+    first, *_ = [line.strip() for line in script.splitlines() if " -m pip install " in line]
+    assert first == ('PATH="$venv_bin:$PATH" python -I -m pip install --disable-pip-version-check '
+                     '--no-deps --only-binary=:all: --require-hashes -r "$GITHUB_ACTION_PATH/requirements-pip.txt"')
+
+
+def test_sandbox_bootstraps_pip_before_other_packages():
+    """沙盒先安裝釘版的 pip。 ／ Bootstrap the pinned pip first in the sandbox."""
+    docker = _read("docker", "sandbox.Dockerfile")
+    runtime = docker.split("FROM installer AS runtime")[-1]
+    assert "python -m pip uninstall -y pip" in runtime
+    assert "ensurepip/_bundled/pip-*.whl" in runtime
+    assert "COPY requirements-pip.txt /tmp/requirements-pip.txt" in docker
+    first, *_ = re.findall(r"^RUN .*pip install.*$", docker, re.MULTILINE)
+    assert "--no-deps --only-binary=:all: --require-hashes -r /tmp/requirements-pip.txt" in first
+
+
+def test_sandbox_inventory_excludes_the_installer(tmp_path):
+    """即使沒有高風險公告，也要核對映像內的安裝器。 ／ Check the image installer even without HIGH findings."""
+    import json
+    import subprocess
+    import sys
+
+    scan = tmp_path / "scan.json"
+    deb = {"ID": "lib@1", "Name": "lib", "Identifier": {"PURL": "pkg:deb/debian/lib@1"}}
+    for versions in (["25.0.1"], [_pins(_read("requirements-dev.lock"))["pip"]], []):
+        results = [
+            {"Class": "os-pkgs", "Type": "debian", "Packages": [deb]},
+            {"Class": "lang-pkgs", "Type": "python-pkg",
+             "Packages": [{"Name": "pytest", "Version": "9"}] + [{"Name": "pip", "Version": v} for v in versions]},
+        ]
+        scan.write_text(json.dumps({"SchemaVersion": 2, "ArtifactName": "local/sandbox:scan",
+                                    "Results": results}), encoding="utf-8")
+        result = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "check_image_scan.py"),
+                                 "sandbox", str(scan), os.path.join(REPO_ROOT, "docker", "image-reviews.csv")],
+                                capture_output=True)
+        assert (result.returncode == 0) == (not versions), (versions, result.stderr)

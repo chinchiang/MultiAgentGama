@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Engineering
+
+- Pin the pip wheel and its SHA-256 before installing dependencies in CI, the Action and the Python sandbox. Constrain development lock updates to the same pin, audit it locally and in CI, and reject missing, duplicate or mismatched pip entries in the release inventory. The Python sandbox removes pip and the bundled ensurepip wheel after installation. Use the installer stage to build custom dependencies.
+
 ## [0.20.2] - 2026-12-25
 
 ### Fixed

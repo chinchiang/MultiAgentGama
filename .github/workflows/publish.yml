@@ -55,12 +55,14 @@ jobs:
       # Install the frontend, backend and their dependencies from the hashed lock before building offline.
       - name: Build sdist and wheel ／ 建置 sdist 與 wheel
         run: |
+          python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt
           python -m pip install --require-hashes -r requirements-build.txt
           python -m build --no-isolation
 
       - name: Smoke-test the wheel in a clean venv ／ 在乾淨的 venv 對 wheel 冒煙測試
         run: |
           python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt
           "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes -r requirements.lock
           "$RUNNER_TEMP/venv/bin/python" -m pip install --no-deps dist/*.whl
           "$RUNNER_TEMP/venv/bin/python" -m pip check
@@ -80,6 +82,7 @@ jobs:
       - name: Validate CycloneDX schema offline ／ 離線驗證 CycloneDX 格式
         run: |
           python -m venv "$RUNNER_TEMP/schema"
+          "$RUNNER_TEMP/schema/bin/python" -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt
           "$RUNNER_TEMP/schema/bin/python" -m pip install --require-hashes -r requirements-dev.lock
           "$RUNNER_TEMP/schema/bin/python" scripts/release_evidence.py --schema
 

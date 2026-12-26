@@ -2,16 +2,8 @@
 #   docker build -t vibeharness-sandbox:latest -f docker/sandbox.Dockerfile .
 #
 # 沙盒容器沒有網路，目標自己的相依套件必須預先裝進映像。
-# 以這個映像為基底為每個專案建一個映像，再把 docker_image 指向它：
-# The sandbox container runs with no network, so the target's own dependencies must be baked in.
-# Build a per-project image on top of this one and point docker_image at it:
-#   FROM vibeharness-sandbox:latest
-#   USER root
-#   COPY requirements.txt /tmp/requirements.txt
-#   RUN pip install --no-cache-dir -r /tmp/requirements.txt
-#   USER 65534:65534
-# （這個映像預設以 nobody 執行，安裝時要先切回 root，裝完再切回來。）
-# (This image runs as nobody by default: switch to root for the install and back afterwards.)
+# 要加裝套件時，先以 --target installer 建置安裝階段，參見 README。最終沙盒不含 pip。
+# For additional packages, build with --target installer first, as shown in the README. The runtime excludes pip.
 #（目標的原始碼不會複製進去，執行時以唯讀方式掛載。）
 # (The target's source is not copied in; it is mounted read-only at run time.)
 #
@@ -19,7 +11,7 @@
 # Base image pinned by its multi-arch index digest (supply-chain hardening); bump tag and digest together
 # (Dependabot's docker ecosystem proposes bumps):
 #   docker buildx imagetools inspect python:3.12-slim   （或 registry 回應的 docker-content-digest 標頭 ／ or the registry's docker-content-digest header）
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS installer
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -29,12 +21,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Hash-pinned to the same versions as requirements.lock so the container behaves like CI.
 # After regenerating requirements.lock (see its header), regenerate the hashed lock with the command in the
 # header of docker/sandbox-requirements.in.
+COPY requirements-pip.txt /tmp/requirements-pip.txt
+RUN python -m pip install --no-cache-dir --no-deps --only-binary=:all: --require-hashes -r /tmp/requirements-pip.txt \
+    && rm /tmp/requirements-pip.txt
 COPY docker/sandbox-requirements.txt /tmp/sandbox-requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/sandbox-requirements.txt \
     && rm /tmp/sandbox-requirements.txt
 
-# 預設非 root。harness 執行時也會傳 --user（主機 uid；harness 以 root 執行時為 nobody），
-# 所以這只影響以其他方式執行這個映像的情況。
-# Non-root by default. The harness also passes --user at run time (the host uid, or nobody when the
-# harness runs as root), so this only matters when the image is run some other way.
+# 最終沙盒不保留安裝器、其內附相依套件或 ensurepip 的舊版 wheel。
+# Leave the installer, its bundled dependencies and ensurepip's old wheel out of the runtime.
+FROM installer AS runtime
+RUN python -m pip uninstall -y pip \
+    && rm -f /usr/local/lib/python*/ensurepip/_bundled/pip-*.whl \
+    && python -c "import importlib.util; assert importlib.util.find_spec('pip') is None"
+
 USER 65534:65534

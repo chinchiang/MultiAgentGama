@@ -410,6 +410,7 @@ MultiAgentGama/
 ├── pyproject.toml               # Package metadata, the vibeharness entry point, pytest / ruff / mypy settings
 ├── requirements.txt             # Runtime dependencies
 ├── requirements-dev.txt         # Development dependencies (ruff, mypy, pytest-cov, build, pip-audit; pinned)
+├── requirements-pip.txt        # Installer wheel pin and SHA-256
 ├── requirements-dev.lock       # Hashed development tool lock
 ├── requirements-build.in        # Build backend (setuptools, the same range as pyproject's [build-system])
 ├── requirements-build.txt       # Hash-locked build backend (the action and CI install it with --require-hashes and build without isolation)
@@ -486,14 +487,14 @@ docker build -t vibeharness-sandbox-node:latest -f docker/sandbox-node.Dockerfil
 Set `sandbox_provider: "docker"` in `vibeharness/config/agents_config.yaml`, or pass `--sandbox docker` on the CLI (also `--lang {bi,en,zh}` to pick output language; see `docs/examples/` for additional samples). Tunables: `docker_image`, `docker_network`, `docker_memory`, `docker_cpus`, `docker_pids_limit`, `docker_bin`. JS/TS tests use the Node container `docker_node_image` (`sandbox_node_provider` follows `sandbox_provider` by default and can be set to `local_subprocess` alone to run JS tests with the local Node).
 
 - The target directory is mounted read-only into the container at `/work/<dir name>`; host absolute paths inside generated tests are rewritten to container paths automatically.
-- Containers have **no network** by default, so packages cannot be installed at run time. Pre-install the target's dependencies into a project-specific image and point `docker_image` at it. The base image runs as `nobody` (`USER 65534`), so switch to root for the install and back afterwards:
+- The final Python sandbox has no pip and defaults to no network. To add dependencies, build the installer stage with `docker build --target installer -t vibeharness-installer -f docker/sandbox.Dockerfile .` alongside the runtime above. Use a reviewed, hash-locked wheel set. Copy only the installed target dependencies into the runtime, scan the custom image and set `docker_image` to it.
 
   ```dockerfile
+  FROM vibeharness-installer AS deps
+  COPY requirements.lock /tmp/target.lock
+  RUN python -m pip install --only-binary=:all: --require-hashes --target /deps -r /tmp/target.lock
   FROM vibeharness-sandbox:latest
-  USER root
-  COPY requirements.txt /tmp/requirements.txt
-  RUN pip install --no-cache-dir -r /tmp/requirements.txt
-  USER 65534:65534
+  COPY --from=deps /deps/ /usr/local/lib/python3.12/site-packages/
   ```
 
 - When generated tests cannot import a package the image lacks, the summary names it: the `missing_target_packages` evidence gap lists each missing module with how many tests it stopped, and `--summary-json` writes the same counts under `missing_target_packages` (`{}` when none). A module of the target itself, a generated test module, or a missing submodule of a package that did import (`pkg.sub`) is not counted. With the local sandbox the same gap means installing the packages into the environment it runs in.
@@ -630,7 +631,8 @@ Exit codes (evaluated in order):
 ### 5. Run the toolkit's own tests and linters
 
 ```bash
-pip install -r requirements-dev.txt
+python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt
+python -m pip install --require-hashes -r requirements-dev.lock
 python -m pytest
 python -m ruff check .
 python -m mypy vibeharness/ main.py
@@ -645,8 +647,9 @@ python -m pytest --cov=vibeharness --cov-fail-under=93
 Supply-chain check (the CI `audit` job runs the same command against the locked set; a dependency with a known CVE fails before merge):
 
 ```bash
-pip install "$(grep '^pip-audit==' requirements-dev.txt)"
-python -m pip_audit -r requirements.lock -r docker/sandbox-requirements.txt --disable-pip --require-hashes
+python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt
+python -m pip install --require-hashes -r requirements-dev.lock
+python -m pip_audit -r requirements-dev.lock -r requirements.lock -r docker/sandbox-requirements.txt -r requirements-build.txt -r requirements-pip.txt --disable-pip --require-hashes
 ```
 
 Optional: install [pre-commit](https://pre-commit.com/) to run ruff and mypy automatically before every `git commit` (see [CONTRIBUTING.md](https://github.com/chinchiang/MultiAgentGama/blob/master/CONTRIBUTING.md) for the contribution workflow and [SECURITY.md](https://github.com/chinchiang/MultiAgentGama/blob/master/SECURITY.md) for vulnerability reporting):

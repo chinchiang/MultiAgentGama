@@ -11,7 +11,7 @@ include README.md README.en.md CHANGELOG.md CHANGELOG.en.md CONTRIBUTING.md CODI
 include GLOSSARY.md
 include SECURITY.md LICENSE
 include main.py action.yml
-include requirements.txt requirements-dev.txt requirements-dev.lock requirements.lock requirements-build.in requirements-build.txt
+include requirements-pip.txt requirements.txt requirements-dev.txt requirements-dev.lock requirements.lock requirements-build.in requirements-build.txt
 include docker/*.Dockerfile docker/image-reviews.csv docker/sandbox-requirements.in docker/sandbox-requirements.txt
 recursive-include docs *.md
 recursive-include docs/examples *.py *.mjs

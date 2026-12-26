@@ -410,6 +410,7 @@ MultiAgentGama/
 ├── pyproject.toml               # 套件中繼資料、vibeharness 指令進入點、pytest／ruff／mypy 設定
 ├── requirements.txt             # 執行期依賴
 ├── requirements-dev.txt         # 開發依賴（ruff、mypy、pytest-cov、build、pip-audit，版本鎖定）
+├── requirements-pip.txt        # 安裝器 wheel 版本與 SHA-256
 ├── requirements-dev.lock       # 開發工具雜湊鎖檔
 ├── requirements-build.in        # 建置後端（setuptools，與 pyproject 的 [build-system] 同一範圍）
 ├── requirements-build.txt       # 帶雜湊的建置後端鎖定檔（action 與 CI 以 --require-hashes 安裝，並在不隔離的環境中建置）
@@ -486,14 +487,14 @@ docker build -t vibeharness-sandbox-node:latest -f docker/sandbox-node.Dockerfil
 在 `vibeharness/config/agents_config.yaml` 設定 `sandbox_provider: "docker"`，或直接於 CLI 傳入 `--sandbox docker`（亦支援 `--lang {bi,en,zh}` 切換輸出語言；更多實戰範例見 `docs/examples/`）。可調整 `docker_image`、`docker_network`、`docker_memory`、`docker_cpus`、`docker_pids_limit`、`docker_bin`；JS/TS 測試的 Node 容器用 `docker_node_image`（`sandbox_node_provider` 預設跟隨 `sandbox_provider`，可單獨設為 `local_subprocess` 讓 JS 測試在本機 Node 執行）。
 
 - 目標目錄以唯讀方式掛載到容器內的 `/work/<目錄名>`；生成測試中的主機絕對路徑會自動改寫為容器路徑。
-- 容器預設**沒有網路**，無法在執行時安裝套件。目標的相依套件需預先裝進專案專用映像，再把 `docker_image` 指向它。基底映像以 `nobody`（`USER 65534`）執行，安裝時要先切成 root、裝完再切回來：
+- 最終 Python 沙盒不含 pip，預設斷網。若需加裝相依套件，除了上面的執行映像，再以 `docker build --target installer -t vibeharness-installer -f docker/sandbox.Dockerfile .` 建置安裝階段。用審核過且帶雜湊的 wheel 鎖定檔，只把安裝好的目標相依套件複製到執行映像。掃描自訂映像後，將 `docker_image` 指向它。
 
   ```dockerfile
+  FROM vibeharness-installer AS deps
+  COPY requirements.lock /tmp/target.lock
+  RUN python -m pip install --only-binary=:all: --require-hashes --target /deps -r /tmp/target.lock
   FROM vibeharness-sandbox:latest
-  USER root
-  COPY requirements.txt /tmp/requirements.txt
-  RUN pip install --no-cache-dir -r /tmp/requirements.txt
-  USER 65534:65534
+  COPY --from=deps /deps/ /usr/local/lib/python3.12/site-packages/
   ```
 
 - 產生的測試匯入不到映像裡沒有的套件時，摘要會點名：`missing_target_packages` 證據缺口列出每個缺的模組與它擋下幾個測試，`--summary-json` 的 `missing_target_packages` 也寫出同樣的計數（沒有時是 `{}`）。目標自己的模組、產生的測試模組，以及已匯入成功的套件缺的子模組（`pkg.sub`）不計入。用本機沙盒時，同一個缺口代表要把套件裝進它執行的環境。
@@ -630,7 +631,8 @@ Exit code（依序判定）：
 ### 5. 運行工具包本身單元測試與靜態檢查
 
 ```bash
-pip install -r requirements-dev.txt
+python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt
+python -m pip install --require-hashes -r requirements-dev.lock
 python -m pytest
 python -m ruff check .
 python -m mypy vibeharness/ main.py
@@ -645,8 +647,9 @@ python -m pytest --cov=vibeharness --cov-fail-under=93
 供應鏈檢查（CI 的 `audit` job 對鎖定版本執行同一指令，含已知 CVE 的依賴會擋在合併前）：
 
 ```bash
-pip install "$(grep '^pip-audit==' requirements-dev.txt)"
-python -m pip_audit -r requirements.lock -r docker/sandbox-requirements.txt --disable-pip --require-hashes
+python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt
+python -m pip install --require-hashes -r requirements-dev.lock
+python -m pip_audit -r requirements-dev.lock -r requirements.lock -r docker/sandbox-requirements.txt -r requirements-build.txt -r requirements-pip.txt --disable-pip --require-hashes
 ```
 
 可選：安裝 [pre-commit](https://pre-commit.com/) 讓每次 `git commit` 前自動執行 ruff 與 mypy 檢查（貢獻流程見 [CONTRIBUTING.md](https://github.com/chinchiang/MultiAgentGama/blob/master/CONTRIBUTING.md)，弱點通報見 [SECURITY.md](https://github.com/chinchiang/MultiAgentGama/blob/master/SECURITY.md)）：

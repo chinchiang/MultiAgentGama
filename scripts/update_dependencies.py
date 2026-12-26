@@ -53,7 +53,7 @@ def main() -> None:
         stage = Path(directory)
         (stage / "docker").mkdir()
         for name in (DEV, HOOK, SANDBOX, "requirements.txt", "requirements.lock", "requirements-dev.lock",
-                     "requirements-build.txt", "docker/sandbox-requirements.in"):
+                     "requirements-build.txt", "requirements-pip.txt", "docker/sandbox-requirements.in"):
             shutil.copyfile(ROOT / name, stage / name)
         outputs = []
         command = ["uv", "pip", "compile", "--quiet", "--universal", "--generate-hashes", "--python-version"]
@@ -66,7 +66,7 @@ def main() -> None:
                 if name in updates:
                     replace_pin(stage / DEV, rf"^{name}==[\d.]+$", f"{name}=={updates[name]}")
             subprocess.run([*command, "3.11", "-c", "requirements.lock", "-c", "requirements-build.txt",
-                            DEV, "-o", "requirements-dev.lock"], cwd=stage, check=True)
+                            "-c", "requirements-pip.txt", DEV, "-o", "requirements-dev.lock"], cwd=stage, check=True)
             outputs.extend([DEV, "requirements-dev.lock"])
         if "hypothesis" in updates:
             subprocess.run([*command, "3.12", "-c", "requirements.lock", "docker/sandbox-requirements.in",

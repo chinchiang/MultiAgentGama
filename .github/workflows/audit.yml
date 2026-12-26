@@ -1,13 +1,13 @@
 name: audit
 
-# 每天對 master 的 requirements.lock、requirements-build.txt 與沙盒鎖定檔 docker/sandbox-requirements.txt 跑和 tests.yml 的 audit job
+# 每天對 master 的 五份鎖定檔 跑和 tests.yml 的 audit job
 # 相同的 pip-audit。tests.yml 只在 PR、push 與手動時跑它，新公告的漏洞因此先出現在某張不相關的 PR 上（#356 只改
 # GLOSSARY，卻因 filelock 的新公告失敗）；Dependabot 也發不出 alert：GitHub 的依賴圖讀不到 requirements.lock，
 # 沒有列出只在它裡面的間接依賴。排程讓 master 先變紅，修法是開一張升級鎖定檔的 PR。
 # 失敗的通知只寄給最後修改 cron 那一行的使用者（要開啟 Actions 通知）；其他人在 Actions 頁籤與 master 的 commit 上看得到。
 # 不在 PR 上跑：PR 已經有 tests.yml 的 audit。
-# Runs the same pip-audit as tests.yml's audit job against master's requirements.lock, requirements-build.txt and the sandbox lock
-# (docker/sandbox-requirements.txt) every day. tests.yml runs it only on PRs, pushes and by hand, so a newly
+# Runs the same pip-audit as tests.yml's audit job against all five locks on master
+# (including the installer) every day. tests.yml runs it only on PRs, pushes and by hand, so a newly
 # published advisory first showed up on an unrelated PR (#356 only changed GLOSSARY and still failed on filelock's new
 # advisories); Dependabot raises no alert either, as GitHub's dependency graph does not read requirements.lock and so
 # does not list the indirect dependencies only it holds. The schedule turns master red first, and the fix is a PR
@@ -41,5 +41,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - run: 'python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt'
       - run: python -m pip install --require-hashes -r requirements-dev.lock
-      - run: python -m pip_audit -r requirements-dev.lock -r requirements.lock -r docker/sandbox-requirements.txt -r requirements-build.txt --disable-pip --require-hashes
+      - run: python -m pip_audit -r requirements-dev.lock -r requirements.lock -r docker/sandbox-requirements.txt -r requirements-build.txt -r requirements-pip.txt --disable-pip --require-hashes
