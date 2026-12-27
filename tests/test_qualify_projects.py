@@ -803,3 +803,16 @@ assert.strictEqual(noisy(2), 2);
     clean, noisy = report["assertions"]
     assert clean["status"] == clean["isolated_status"] == "matched"
     assert noisy["status"] == "execution_gap"
+
+
+def test_invalid_output_isolated_within_one_module(tmp_path):
+    """同檔函式分組重試，仍拒絕無效輸出。
+    Retry distinct functions in one module and reject the noisy group."""
+    report = replay_files(tmp_path, {
+        "lib.js": b"exports.clean = n => n; exports.noisy = n => {console.log('noise'); return n}",
+        "test.js": b"""const lib = require('./lib');
+assert.strictEqual(lib.clean(1), 1);
+assert.strictEqual(lib.noisy(2), 2);
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "execution_gap"]

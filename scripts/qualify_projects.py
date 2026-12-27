@@ -836,13 +836,14 @@ def stage_distribution(root, metadata):
 
 
 def replay(archive, files, cases, images):
-    """整批掛載失敗或輸出無效時按來源拆開，維持原有資源限制。
-    Retry staging failures and invalid batch output by source without increasing resource limits."""
+    """整批掛載失敗或輸出無效時按來源與函式拆開，維持原有資源限制。
+    Retry staging failures and invalid batch output by source and function without increasing resource limits."""
     replay_batch(archive, files, cases, images)
     failed = {}
     for case in cases:
         if case["status"] in ("staging_gap", "execution_gap"):
-            failed.setdefault(case["source"], []).append(case)
+            key = (case["source"], case["name"] if case["status"] == "execution_gap" else None)
+            failed.setdefault(key, []).append(case)
     if len(failed) > 1:
         for group in failed.values():
             replay_batch(archive, files, group, images)
