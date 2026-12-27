@@ -557,7 +557,7 @@ class LLMGateway:
             # booked as `invalid`: in live runs most such answers are one-off format slips, and each
             # one used to turn the whole run INCONCLUSIVE. Re-asks are real calls against the budget.
             prompt_text = user_prompt
-            truncations = 0
+            singleton_failures = 0
             recovery = model_info.get("classification_recovery_effort") if singleton and kind == CallKind.HARDENING else None
             while True:
                 messages = [
@@ -708,15 +708,17 @@ class LLMGateway:
                                           f"[{agent_id}] {model_name} returned unusable output ({booked}); re-asking ({attempt}/{retries})"))
                         # 提示維持英文：只有原因的英文部分會送達模型
                         # The prompt stays English: only the English half of the reason reaches the model
-                        if singleton and kind == CallKind.HARDENING and finish_reason == "length":
-                            truncations += 1
+                        if singleton and kind == CallKind.HARDENING and finish_reason in ("length", "stop"):
+                            singleton_failures += 1
                             # 拆出的單題只剩一次重問。保留原始證據，不沿用截斷片段。
                             # A split singleton has just one retry. Retain evidence and discard the fragment.
-                            if recovery and (split_child or truncations >= 2 or attempt == retries):
+                            if recovery and (split_child or singleton_failures >= 2 or attempt == retries):
                                 model_info = {**model_info, "extra_params": {
                                     **model_info["extra_params"], "reasoning_effort": recovery}}
                             prompt_text = user_prompt + (
                                 f"\nSingleton recovery {attempt}. Return only verdicts with one item at index 0. "
+                                'Wrap the complete vote in {"verdicts":[...]} using a verdict of defect, functional, '
+                                'hardening or unsure. Use unsure with basis conflict for contradictory declarations. '
                                 "Do not recompute the observed result. Check conflicting declarations first, then "
                                 "security impact and documented behavior. Keep the reason under eight words. "
                                 "Include required evidence. If unsupported, vote unsure."

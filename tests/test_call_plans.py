@@ -1683,3 +1683,34 @@ def test_singleton_classification_separates_declared_transform_from_payload(tmp_
         assert set(re.findall(r'"index":(\d+)', prompt)) == {"0"}
         assert '"conflict_refs":["0.1","0.2"]' in prompt
         assert "underlying value" in prompt and "test alone" in prompt
+
+
+def test_singleton_invalid_envelope_cannot_loop_on_identical_prompt(tmp_path, scripted):
+    """同一格式錯誤不得持續送出相同的提示。
+    Do not loop on an identical prompt when a singleton repeatedly omits its envelope."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(retry_invalid_output=5, max_model_calls=4)
+    cfg["models"]["glm"].update(extra_params={"reasoning_effort": "medium"}, fallback_model=None,
+                                classification_recovery_effort="low")
+    prompts = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            data = _defect_votes(request)
+            if request.model_alias == "glm":
+                prompts.append(request.messages[1]["content"])
+                if request.params["reasoning_effort"] != "low":
+                    return ModelReply(json.dumps(data["verdicts"][0]), "stop")
+            return ModelReply(json.dumps(data), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    rows = classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None)
+    assert len(set(prompts)) == 3 and '{"verdicts":[' in prompts[-1]
+    assert len(rows[0].hardening_votes) == 2 and gateway.live_calls_attempted == 4
