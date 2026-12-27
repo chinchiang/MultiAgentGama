@@ -18,7 +18,7 @@ import yaml  # noqa: F401
 from vibeharness.core.models import AgentCallRecord, CallKind
 from vibeharness.core.untrusted_io import MAX_REPORT_BYTES, read_untrusted_bytes
 # 模型呼叫走 core/transport.py 的接縫；只有那裡知道 litellm ／ model calls go through the seam in core/transport.py; only it knows litellm
-from vibeharness.core.transport import LiteLLMTransport, ModelRequest, ModelTransport
+from vibeharness.core.transport import LiteLLMTransport, ModelRequest, ModelTransport, is_model_timeout
 # 回答的解析與形狀檢查在 core/model_output.py；REASON_NOT_VALID_JSON 以舊名稱重新匯出
 # Parsing and shape checking of answers live in core/model_output.py; REASON_NOT_VALID_JSON is re-exported under its old name
 from vibeharness.core.model_output import (  # noqa: F401
@@ -164,6 +164,7 @@ class ModelAnswer:
     text: Optional[str] = None
     reason: Optional[str] = None
     cached: bool = False
+    retries_used: int = 0
 
     def __post_init__(self) -> None:
         # `data` 是淺層唯讀的：回答在呼叫端之間共用（NO_ANSWER 是單一實例），任何一處都不能改到別處看到的內容
@@ -517,6 +518,20 @@ class LLMGateway:
                             agent_id, model_alias, model_info, primary_model, messages, temperature, kind
                         )
                 except Exception as e:
+                    if (kind == CallKind.HARDENING and is_model_timeout(e)
+                            and self.execution_mode == "live" and not self.cache_only):
+                        # 僅重送逾時的批次一次。額度不足或再次失敗時保留其他批次及證據缺口。
+                        # Retry only this batch once. Preserve siblings and record any unresolved gap.
+                        reason = bi("分類請求逾時", "Classification request timed out")
+                        retry = (not single_attempt and attempt == 0 and retries > 0
+                                 and (claim_retry is None or claim_retry(1)) and self._reserve_live_call())
+                        self._record(agent_id, model_alias, model_name, "retried" if retry else "invalid",
+                                     reason, prompt_sha256=prompt_hash, attempt=attempt, kind=kind)
+                        if retry:
+                            attempt += 1
+                            retries = attempt
+                            continue
+                        return ModelAnswer(mode="invalid", model=model_name, reason=reason, retries_used=attempt)
                     fallback_reason = f"{bi('線上呼叫失敗', 'live invocation failed')}: {self.safe_reason(str(e))}"
                     if self.execution_mode == "live":
                         raise LLMGatewayError(f"[{agent_id}] {model_name}: {fallback_reason}") from None
@@ -562,7 +577,7 @@ class LLMGateway:
                                  cost_usd=None if from_cache else call_cost)
                     if not json_output:
                         return ModelAnswer(mode="live", model=model_name, text=raw_text, cached=from_cache)
-                    return ModelAnswer(mode="live", model=model_name, data=result, cached=from_cache)
+                    return ModelAnswer(mode="live", model=model_name, data=result, cached=from_cache, retries_used=attempt)
                 reason = problem or REASON_NOT_VALID_JSON
                 if not raw_text.strip():
                     # 例如供應商的安全過濾器阻擋了攻擊測試程式碼；finish reason 會說明是哪一種
@@ -635,7 +650,7 @@ class LLMGateway:
                              completion_tokens=None if from_cache else completion_tokens,
                              reasoning_tokens=None if from_cache else reasoning_tokens,
                              cost_usd=None if from_cache else call_cost)
-                return ModelAnswer(mode="invalid", model=model_name, reason=booked)
+                return ModelAnswer(mode="invalid", model=model_name, reason=booked, retries_used=attempt)
         elif self.execution_mode == "live":
             raise LLMGatewayError(f"[{agent_id}] {bi(f'無法以 {model_name} 執行線上模式', f'cannot run live with {model_name}')}: {fallback_reason}")
 

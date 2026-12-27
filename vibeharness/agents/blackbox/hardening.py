@@ -297,7 +297,7 @@ class HardeningClassifier:
             # 先完成所有拆批，保留已取得的票。每批最多補缺票或重查引文一次。
             # After splitting, keep completed votes. Use at most one spare retry for missing votes or citations.
             for (agent, indices, batch), reply in zip(jobs, replies, strict=True):
-                if (reply.status != "live" and not reply.split_retry_available) or len(indices) < 2:
+                if (reply.status != "live" and not reply.split_retry_available) or reply.retries_used >= self.gateway.retry_invalid_output:
                     continue
                 limit = self.gateway.max_model_calls
                 if limit is not None and self.gateway.live_calls_attempted >= limit:
@@ -307,7 +307,7 @@ class HardeningClassifier:
                     # Require a fresh complete reply from the same model. Never parse fragments or erase invalid records.
                     received = {idx for idx, _ in reply.items}
                     missing = [i for i in indices if i not in received and reply.model_name not in seen[i]]
-                    if received and missing:
+                    if missing:
                         inp = self._prepare(agent, missing, results, tests_by_id, threats_by_id, symbols, root_dir,
                                             declarations, f"hardening classification {agent} batch {batch} missing votes")
                         prompt = [*inp.prompt, (
@@ -320,7 +320,6 @@ class HardeningClassifier:
                                 if fresh.model_name and fresh.model_name not in seen[idx]:
                                     validated[idx].append(checked_vote(fresh, sources))
                                     seen[idx].add(fresh.model_name)
-                    if missing:
                         continue
                 retry = []
                 for idx, vote in reply.items:
@@ -336,7 +335,8 @@ class HardeningClassifier:
                 prompt = [*inp.prompt, (
                     "\nThe previous citation could not be verified. Reassess independently from index 0. "
                     "For a boundary quote copy one exact sentence from the named source. Preserve Unicode "
-                    "punctuation. For a declaration, copy the document path from its heading, never the code path. "
+                    "punctuation, especially the right single quotation mark (U+2019) versus ASCII apostrophe (U+0027). "
+                    "For a declaration, copy the document path from its heading, never the code path. "
                     "If unsupported, vote unsure."
                 )]
                 repair = ask(self.gateway, _classification_call(len(retry)), agent, system=inp.system,

@@ -81,6 +81,13 @@ class ModelTransport(Protocol):
     def complete(self, request: ModelRequest) -> ModelReply: ...
 
 
+def is_model_timeout(error: Exception) -> bool:
+    """只依型別辨認逾時，避免誤判其他錯誤的訊息。
+    Identify timeouts by type without interpreting other exception messages."""
+    sdk_timeout = getattr(litellm, "Timeout", None)
+    return isinstance(error, TimeoutError) or (isinstance(sdk_timeout, type) and isinstance(error, sdk_timeout))
+
+
 class LiteLLMTransport:
     """預設轉接器：每次嘗試呼叫一次 `litellm.completion`（litellm 自己的重試在 `params["num_retries"]` 內）。
     The default adapter: one `litellm.completion` call per attempt (litellm's own retries are in

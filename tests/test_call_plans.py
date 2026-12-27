@@ -1078,3 +1078,196 @@ def test_three_item_batch_splits_the_remaining_pair_before_repeating_it(tmp_path
     assert attempts == [["BB-0", "BB-1", "BB-2"], ["BB-0"], ["BB-1", "BB-2"], ["BB-1"], ["BB-2"]]
     assert all(len(r.hardening_votes) == 2 and r.is_security_exploit_confirmed for r in out)
     assert gateway.live_calls_attempted == 6 and not gateway.invalid_calls
+
+
+def test_competing_truncations_fund_both_splits_before_deeper_retries(tmp_path, scripted):
+    """首批同時截斷時，兩批都先取得拆半額度。
+    Both truncated batches get their first split before either spends on deeper retries."""
+    import json
+    from threading import Lock
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["models"]["glm"]["classification_batch_size"] = 3
+    cfg["global"].update(max_output_tokens=8192, retry_invalid_output=5, max_model_calls=8, max_concurrent_calls=1)
+    attempts = []
+    lock = Lock()
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            if request.model_alias == "glm":
+                ids = re.findall(r"BB-\d+", request.messages[1]["content"])
+                with lock:
+                    attempts.append(ids)
+                if len(ids) == 3 or ids == ["BB-1", "BB-2"]:
+                    return ModelReply("{", "length")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(6)], [], [_threat(i) for i in range(6)], [], None)
+    assert [len(r.hardening_votes) for r in out] == [2, 1, 1, 2, 2, 2]
+    assert len(attempts) == 6 and gateway.live_calls_attempted == 8
+    assert len(gateway.invalid_calls) == 1 and all(r.is_security_exploit_confirmed for r in out)
+
+
+def test_singleton_boundary_recheck_requires_spare_retry_and_exact_unicode(tmp_path, scripted):
+    """單題引文錯誤可在剩餘次數內重查，仍要求標點逐字相符。
+    Recheck a singleton within its remaining retries and require exact punctuation."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(retry_invalid_output=5, max_model_calls=9, max_concurrent_calls=1)
+    quote = "Only the buyer’s own display receives the total."
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            cited = quote
+            if request.model_alias == "glm":
+                calls.append(request.messages[1]["content"])
+                if len(calls) <= failures:
+                    return ModelReply("{", "length")
+                if not correct or "U+2019" not in calls[-1]:
+                    cited = quote.replace("’", "'")
+            vote = dict(index=0, verdict="functional", basis="attacker_model", source="SECURITY.md", quote=cited)
+            return ModelReply(json.dumps({"verdicts": [vote]}), "stop")
+
+    for failures, correct in [(0, True), (0, False), (5, True)]:
+        calls = []
+        gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+        classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+        result, = classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None, Declarations(texts={"SECURITY.md": quote}))
+        assert len(calls) == min(6, failures + 2)
+        assert result.is_functional_failure == (correct and not failures)
+        assert result.is_security_exploit_confirmed != result.is_functional_failure
+
+
+def test_split_without_valid_children_can_still_recover_missing_votes(tmp_path, scripted):
+    """兩個單題均失敗時仍可用最後一格補票，保留無效紀錄。
+    With neither singleton recovered, spend the last slot on missing votes and retain invalid records."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(retry_invalid_output=5, max_model_calls=7, max_concurrent_calls=1)
+    calls = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            if request.model_alias == "glm":
+                calls.append(request.messages[1]["content"])
+                if len(calls) <= 5:
+                    return ModelReply("{", "length")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(2)], [], [_threat(i) for i in range(2)], [], None)
+    assert len(calls) == 6 and "Only missing votes remain" in calls[-1]
+    assert all(r.is_security_exploit_confirmed and len(r.hardening_votes) == 2 for r in out)
+    assert gateway.live_calls_attempted == 7 and len(gateway.invalid_calls) == 2
+
+
+@pytest.mark.parametrize("cap,permanent", [(3, False), (3, True), (2, True)])
+def test_classifier_timeout_is_local_and_bounded(tmp_path, scripted, cap, permanent):
+    """逾時只補問故障批次一次，無法復原須留下證據缺口。
+    Retry only the timed-out batch once and record an evidence gap if recovery fails."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(retry_invalid_output=5, max_model_calls=cap, max_concurrent_calls=1)
+    cfg["models"]["glm"].pop("fallback_model", None)
+    calls = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            calls.append(request.model_alias)
+            if request.model_alias == "glm" and (permanent or calls.count("glm") == 1):
+                raise TimeoutError("private timeout detail")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(3)], [], [_threat(i) for i in range(3)], [], None)
+    assert len(calls) == gateway.live_calls_attempted == cap and calls.count("glm") == cap - 1
+    assert len(gateway.retried_calls) == cap - 2 and len(gateway.invalid_calls) == int(permanent)
+    assert all(r.is_security_exploit_confirmed and len(r.hardening_votes) == 2 - int(permanent) for r in out)
+    assert "private timeout detail" not in str(gateway.snapshot_call_log())
+
+
+def test_split_timeout_and_truncation_share_the_parent_limit(tmp_path, scripted):
+    """子批逾時和另一半截斷共用同一首批的重試上限。
+    A child timeout and a truncated sibling must share the parent retry limit."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(retry_invalid_output=5, max_model_calls=10, max_concurrent_calls=1)
+    cfg["models"]["glm"].pop("fallback_model", None)
+    calls = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            if request.model_alias == "glm":
+                ids = re.findall(r"BB-\d+", request.messages[1]["content"])
+                calls.append(ids)
+                if len(calls) == 2:
+                    raise TimeoutError()
+                if len(ids) > 1 or len(calls) == 5:
+                    return ModelReply("{", "length")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(3)], [], [_threat(i) for i in range(3)], [], None)
+    assert 2 <= len(calls) <= 6 and gateway.live_calls_attempted == len(calls) + 1
+    assert len(out[0].hardening_votes) == 2 and all(row.is_security_exploit_confirmed for row in out)
+    assert bool(gateway.invalid_calls) == any(len(row.hardening_votes) < 2 for row in out)
+
+
+def test_sdk_timeout_retries_without_swallowing_other_live_errors(tmp_path, fake_live):
+    """辨識供應商的逾時型別，其他嚴格線上錯誤仍須中止。
+    Recognize the SDK timeout type while propagating other strict live failures."""
+    from vibeharness.core.llm_gateway import LLMGatewayError
+
+    class ProviderTimeout(Exception):
+        pass
+
+    def respond(system, user):
+        if len(fake.calls) == 1:
+            raise fault("timeout")
+        return '{"verdicts":[{"index":0,"verdict":"defect"}]}'
+
+    cfg = load_config()
+    cfg["global"].update(retry_invalid_output=5, max_model_calls=3, max_concurrent_calls=1)
+    for model in cfg["models"].values():
+        model.pop("fallback_model", None)
+    for fault in (ProviderTimeout, PermissionError):
+        fake = fake_live(respond)
+        fake.Timeout = ProviderTimeout
+        gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live")
+        classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+        if fault is PermissionError:
+            with pytest.raises(LLMGatewayError):
+                classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None)
+            assert len(fake.calls) == 1
+        else:
+            row, = classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None)
+            assert len(fake.calls) == 3 and len(row.hardening_votes) == 2 and row.is_security_exploit_confirmed
