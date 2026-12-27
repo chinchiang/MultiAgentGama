@@ -33,6 +33,12 @@
 4. 於揭盲前固定模型輸出，揭盲評分後另存證據摘要。執行 `python scripts/check_calibration.py PLAN PLAN_SHA256 EVIDENCE EVIDENCE_SHA256`。輸出 JSON，0 通過、1 未達標、2 拒收。工具核對已整理的資料，無法證明蒐集者身分、底層權重、專案獨立或未漏記重試。摘要須由受信管道取得。
 5. 非安全兩類判為突破算誤報。首批自然 length 後，同模型取回全部票才算復原。逐題與逐批另依專案彙總，專案任一誤報或任一未復原各算一次失敗。兩種尺度均須滿足單側 95% Clopper–Pearson 誤報上界低於 2%、復原下界至少 95%。零失敗時仍至少需 149 個獨立非安全專案與 59 個獨立自然截斷專案。假設專案獨立同分布，逐筆界限只作輔助。缺票、非全票降級、安全或衝突降級、控制題失敗及功能與強化互判皆阻擋通過。
 
+### 候選專案資格審查
+
+分組前執行 `python scripts/qualify_projects.py REGISTRY REGISTRY_SHA PINS PINS_SHA ARCHIVES OUTPUT`。沿用下方 CSV，每個指定版本準備一份 GitHub 封存檔 `PROJECT_GROUP.zip`。兩份輸入摘要均須獨立保存。PINS 以專案群組為鍵，值為 GitHub GraphQL 儲存庫紀錄，含 `nameWithOwner,isPrivate,isArchived,isDisabled,isTemplate,isFork,parent,templateRepository,licenseInfo{spdxId}` 與提交的 `object{oid tree{oid entries{name mode oid}}}`。範例見 `tests/test_qualify_projects.py`。
+預設只檢查原始碼。請在可拋棄的 Linux 主機加上 `--execute PYTHON_IMAGE_ID NODE_IMAGE_ID`，指定受信任的本機沙箱映像 SHA-256 識別碼。每種執行環境均斷網重跑兩次，不安裝相依套件。每個專案最多採用 40 個來自 Python 測試或 JavaScript、TypeScript 單行斷言的常值呼叫。須人工複核匯入、註解、測試前置設定、模擬物件與狀態。同一實作可能重複犯錯或偽造輸出。
+限制新建輸出目錄的存取權限。回傳 0 表示完成報告，2 表示命令失敗。請檢查 review.json 中的排除原因與覆蓋缺口。只有兩次吻合且該呼叫沒有相衝期望值的項目，才會在 references.json 暫列為通過。兩份檔案均不得傳給模型。納入前由兩名審查者確認權限、來源獨立性、過往曝光與標籤。結果分歧仍須查證。
+
 ### 盲測自動化（Trial automation）
 
 使用 `python scripts/calibration_trial.py` 加上下列子命令。每份輸入後緊接由獨立管道保存的 SHA-256。成功回傳 0，稽核未達標回傳 1，輸入或執行無效回傳 2。請在受限制的本機目錄保存紀錄，輸出目錄必須尚未存在。
