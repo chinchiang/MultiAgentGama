@@ -824,3 +824,69 @@ def test_classifier_retries_two_invalid_halves_with_impact_focused_instructions(
     for original, retry in zip(attempts[1:3], attempts[3:], strict=True):
         assert retry.startswith(original) and "Do not recompute" in retry[len(original):]
     assert all(len(r.hardening_votes) == 2 for r in out)
+
+
+def test_last_retry_keeps_impact_instructions_for_a_single_invalid_half(tmp_path, scripted):
+    """只剩一半未取回時，最後分批仍需聚焦安全影響並保持原始索引。
+    Both final subgroups of one failed half still need impact guidance and correct attribution."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(max_output_tokens=8192, max_model_calls=6, retry_invalid_output=4)
+    attempts = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            if request.model_alias == "glm":
+                attempts.append(request.messages[1]["content"])
+                if len(attempts) in (1, 3):
+                    return ModelReply("{", "length")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(5)], [], [_threat(i) for i in range(5)], [], None)
+    assert len(attempts) == 5 and gateway.live_calls_attempted == 6
+    for prompt in attempts[3:]:
+        assert "Do not recompute" in prompt and "security impact" in prompt
+        assert "Both groups" not in prompt
+        assert "Restart indices at 0" in prompt
+    assert all(len(r.hardening_votes) == 2 and r.is_security_exploit_confirmed for r in out)
+
+
+@pytest.mark.parametrize(("cap", "permanent", "expected"), [(7, False, 7), (6, False, 6), (7, True, 7), (None, True, 7)])
+def test_classification_fifth_retry_is_shared_between_last_subgroups(tmp_path, scripted, cap, permanent, expected):
+    """一個首批的兩個末批共用第五次重問，仍保留另一位驗證者的額度。
+    One fifth retry per parent batch, without displacing the other verifier's initial call."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(max_output_tokens=8192, max_model_calls=cap, retry_invalid_output=5, max_concurrent_calls=1)
+    attempts = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            if request.model_alias == "glm":
+                attempts.append(request.messages[1]["content"])
+                if permanent or len(attempts) in (1, 3, 4):
+                    return ModelReply("{", "length")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(5)], [], [_threat(i) for i in range(5)], [], None)
+    assert len(attempts) == expected - 1 and gateway.live_calls_attempted == expected
+    assert all(r.is_security_exploit_confirmed and r.hardening_votes for r in out)
+    assert not gateway.budget_exhausted_calls
+    if permanent or cap == 6:
+        assert gateway.invalid_calls and any(len(r.hardening_votes) == 1 for r in out)
+    else:
+        assert not gateway.invalid_calls and all(len(r.hardening_votes) == 2 for r in out)

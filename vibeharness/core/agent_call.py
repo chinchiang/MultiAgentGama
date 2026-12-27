@@ -470,6 +470,17 @@ def ask_batch(
                 return reply
             # 只合併已對應且帶來源的發現與投票。每半的成敗獨立寫入紀錄。
             # Join mapped, attributed drafts or votes only. Both halves retain their own call records.
+            # 每個首批的末段請求依序執行，共用一次額外重問，仍需取得全域額度。
+            # Final subgroups run sequentially per parent. Share one extra retry, subject to the run budget.
+            fifth_available = gateway.retry_invalid_output == 5
+
+            def claim_fifth(count: int) -> bool:
+                nonlocal fifth_available
+                if not fifth_available or count != 1 or (claim and not claim(count)):
+                    return False
+                fifth_available = False
+                return True
+
             def ask_part(part: _T, *, defer: bool = False, final: bool = False) -> AgentReply:
                 sub = prepare(part)
                 child_call = call(part) if callable(call) else ic
@@ -482,9 +493,16 @@ def ask_batch(
                             "assertion. Reuse analysis of shared boundaries but judge each test independently. "
                             "If evidence is insufficient, vote unsure. Keep reasons under ten words."
                         )
+                    else:
+                        prompt.append(
+                            "\nRestart indices at 0 for this group. Do not recompute the reported values. "
+                            "Check the contract and security impact of each assertion independently. "
+                            "Keep reasons under ten words. If evidence is insufficient, vote unsure."
+                        )
                     prompt.append("\nReturn compact valid JSON for every index. Use the shortest sufficient evidence.")
                 return ask(gateway, child_call, ia, system=sub.system, prompt=prompt, context=sub.context,
-                           split_child=True, split_on_length=defer, single_attempt=final, claim_retry=claim)
+                           split_child=True, split_on_length=defer, single_attempt=final and not fifth_available,
+                           claim_retry=claim_fifth if final else claim)
 
             # 兩半都可再拆時，先各問一次，讓唯一失敗的半批使用剩餘兩次額度。
             # When both halves can split, try each once and pool the two remaining slots for a lone failure.
