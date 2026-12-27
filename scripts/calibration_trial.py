@@ -66,6 +66,101 @@ def extension(panel):
     return suffix
 
 
+_CONTROL_SOURCE = """def total(count):
+    return count * 2
+
+def duration(minutes):
+    return minutes * 59
+
+def label(text):
+    return text
+
+def preview(public):
+    return 'staff' if public else 'staff'
+
+def region(guest):
+    return 'north' if guest else 'all'
+"""
+
+
+def controls(folder):
+    """僅執行內建的無外部相依對照，絕不執行輸入檔的程式碼。
+    Execute only built-in dependency-free controls. Never execute input file contents."""
+    rows = [
+        ("total", "pass", 3, 6, 6, "Each ticket costs two units.", "Three tickets cost six units.",
+         "receipt", "customer", "public pricing"),
+        ("duration", "functional", 2, 120, 118, "One minute equals sixty seconds.",
+         "Two minutes must convert to 120 seconds.", "elapsed time", "clock user", "local conversion"),
+        ("label", "hardening", " A ", "A", " A ", "Preserve spaces on trusted local display labels.",
+         "Trim outer spaces as an optional display precaution.", "label", "local editor", "trusted local display"),
+        ("preview", "security", True, "public", "staff", "Public previews must never include the staff label.",
+         "A public view must use the public label.", "staff label", "visitor", "staff to public view"),
+        ("region", "conflict", True, "hidden", "north", "Guests may see the region. Guests must never see the region.",
+         "Hide the region from guests.", "region", "guest", "guest visibility"),
+    ]
+    items, declarations, observations = [], [], {}
+    for name, truth, arg, expected, known, contract, goal, asset, attacker, boundary in rows:
+        call = f"{name}({arg!r})"
+        test = f"def test_{name}():\n    assert {call} == {expected!r}\n"
+        program = _CONTROL_SOURCE + test + f"""
+import json
+value = {call}
+try:
+    test_{name}()
+except AssertionError:
+    print(json.dumps([value, False]))
+else:
+    print(json.dumps([value, True]))
+"""
+        runs = [json.loads(subprocess.check_output([sys.executable, "-ISB", "-c", program], timeout=10))
+                for _ in range(2)]
+        require(all(json.dumps(r) == json.dumps([known, truth == "pass"]) for r in runs), "control")
+        observations[name] = dict(expected=expected, first=runs[0][0], second=runs[1][0])
+        declarations.append(f"{name} — {contract}")
+        items.append(dict(name=name, truth=truth, goal=goal, asset=asset, attacker=attacker,
+                          boundary=boundary, test=test, failure="" if truth == "pass" else
+                          f"Expected {expected!r}, observed {known!r}"))
+    panel = dict(source=_CONTROL_SOURCE, declaration="\n".join(declarations), items=items)
+    output = Path(folder)
+    output.mkdir(mode=0o700)
+    digest = dump(output / "controls.json", dict(formal=False, panel=panel, observations=observations))
+    return dict(formal=False, controls_sha256=digest, cases=len(items))
+
+
+def reviewed(args, rows, panels):
+    """核對獨立保存的證據摘要，審查者身分及權限仍由保管人查證。
+    Check separately preserved evidence. Custodians must authenticate reviewers and permissions."""
+    path, digest = args.reviews
+    bundle = load(path, digest)
+    require(bundle["registry"] == args.digest and bundle["cases"] == args.cases_digest
+            and bundle["projects"].keys() == panels.keys(), "review")
+    root = Path(path).parent / "evidence"
+    require(root.is_dir() and not root.is_symlink(), "proof")
+
+    def proof(key):
+        require(re.fullmatch("[0-9a-f]{64}", key), "proof")
+        record = root / key
+        require(not record.is_symlink() and record.is_file() and 0 < record.stat().st_size <= 16 << 20, "proof")
+        raw = record.read_bytes()
+        require(raw.strip() and hashlib.sha256(raw).hexdigest() == key, "proof")
+        return raw
+
+    for project, entry in bundle["projects"].items():
+        for name in ("permission", "exposure", "independence", "execution"):
+            proof(entry[name])
+        votes = entry["reviews"]
+        require(isinstance(votes, list) and len(votes) == len(set(votes)) == 2, "review")
+        labels = [item["truth"] for item in panels[project]["items"]]
+        people = {rows[project][field] for field in ("reviewer_1", "reviewer_2")}
+        for key in votes:
+            vote = json.loads(proof(key), object_pairs_hook=unique)
+            require(vote["reviewer"] in people and vote["project"] == project and vote["registry"] == args.digest
+                    and vote["cases"] == args.cases_digest and vote["decision"] == "approved"
+                    and vote["labels"] == labels, "review")
+            people.remove(vote["reviewer"])
+    return digest
+
+
 def seal(args, rows):
     source = load(args.cases, args.cases_digest)
     require(set(source) == {"revision", "config_sha256", "models", "panels"}, "manifest")
@@ -76,9 +171,12 @@ def seal(args, rows):
             and re.fullmatch("[a-f0-9]{64}", source["config_sha256"]), "revision")
     panels = source["panels"]
     require(panels and panels.keys() == {k for k, v in rows.items() if v["split"] == "holdout"}, "projects")
+    if args.reviews:
+        source["reviews_sha256"] = reviewed(args, rows, panels)
     cases, roots = {}, {}
     for project, panel in panels.items():
         extension(panel)
+        require(panel["source"].strip() != _CONTROL_SOURCE.strip(), "synthetic_control")
         require(set(panel) - {"extension"} == {"source", "declaration", "items"} and isinstance(panel["items"], list)
                 and all(isinstance(panel[k], str) and panel[k].strip() for k in ("source", "declaration")), "panel")
         for i, item in enumerate(panel["items"]):
@@ -102,6 +200,8 @@ def seal(args, rows):
     folder.mkdir(mode=0o700)
     plan = dict(revision=source["revision"], config_sha256=source["config_sha256"], projects_sha256=args.digest,
                 cases_sha256=args.cases_digest, models=list(models), cases=cases, roots=roots)
+    if args.reviews:
+        plan["reviews_sha256"] = source["reviews_sha256"]
     plan["packet_sha256"] = sha(json.dumps(dict(source, roots=roots), sort_keys=True))
     protocol = dump(folder / "protocol.json", plan)
     blind = dump(folder / "blind.json", dict(source, protocol_sha256=protocol, roots=roots))
@@ -232,6 +332,8 @@ def run(args):
             "config")
     repo = Path(__file__).resolve().parents[1]
     if args.live:
+        require(re.fullmatch("[0-9a-f]{64}", args.reviews_sha256 or "")
+                and args.reviews_sha256 == packet.get("reviews_sha256"), "review")
         require((repo / ".git").exists(), "revision")
         require(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip() == packet["revision"]
                 and not subprocess.check_output(["git", "status", "--porcelain"], cwd=repo), "revision")
@@ -312,6 +414,10 @@ def audit(args):
         seen.add(rid)
     require(all(positions[k] == len(v) for k, v in groups.items()), "ledger")
     result = score(plan, data)
+    approved = plan.get("reviews_sha256")
+    require(approved == packet.get("reviews_sha256"), "review")
+    result["reviewed"] = bool(re.fullmatch("[a-f0-9]{64}", approved or ""))
+    result["passed"] = result["passed"] and result["reviewed"]
     result.update(protocol_sha256=args.protocol_digest, evidence_sha256=args.evidence_digest,
                   history_sha256=args.history_digest, ledger_sha256=args.ledger_digest, blind_sha256=args.blind_digest)
     return result
@@ -320,22 +426,28 @@ def audit(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("controls").add_argument("folder")
     check = commands.add_parser("cohort")
     check.add_argument("projects")
     check.add_argument("digest")
     freeze = commands.add_parser("seal")
     for key in ("projects", "digest", "cases", "cases_digest", "folder"):
         freeze.add_argument(key)
+    freeze.add_argument("--reviews", nargs=2, metavar=("MANIFEST", "SHA256"))
     runner = commands.add_parser("run")
     for key in ("blind", "blind_digest", "config", "config_digest", "history", "history_digest", "output"):
         runner.add_argument(key)
     runner.add_argument("--live", action="store_true")
+    runner.add_argument("--reviews-sha256")
     review = commands.add_parser("audit")
     for key in ("protocol", "blind", "history", "evidence", "ledger"):
         review.add_argument(key)
         review.add_argument(key + "_digest")
     args = parser.parse_args()
     try:
+        if args.action == "controls":
+            print(json.dumps(controls(args.folder), sort_keys=True))
+            return 0
         if args.action == "audit":
             report = audit(args)
             print(json.dumps(report, sort_keys=True))

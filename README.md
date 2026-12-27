@@ -295,7 +295,7 @@ MultiAgentGama/
 ├── scripts/
 │   ├── check_all.py             # 開 PR 前的完整檢查（單一來源）：依序跑每一項，結束碼與關鍵行寫到 scratch/checks-<HEAD>.log
 │   ├── update_dependencies.py  # 同步工具、掛鉤與雜湊鎖檔
-│   ├── calibration_trial.py  # 盲測排程與稽核
+│   ├── calibration_trial.py  # 分類對照、盲測複核與稽核
 │   ├── check_calibration.py  # 盲測驗收
 │   ├── qualify_projects.py  # 候選專案與上游斷言核對
 │   ├── check_image_scan.py  # 容器公告與例外期限檢查
@@ -323,7 +323,7 @@ MultiAgentGama/
 │   ├── test_call_kinds.py              # 每筆呼叫紀錄、送出的請求與報告都帶著呼叫的種類（含修復與當掉的呼叫）
 │   ├── test_call_plans.py              # 每個代理的呼叫計畫（plan）等於它實際發出的呼叫
 │   ├── test_check_all.py               # check_all.py：摘要留下 TOTAL 覆蓋率、計數與 red-on-base 每一行，失敗、逾時與 --skip 都寫明，逾時的命令會被停掉
-│   ├── test_calibration_trial.py  # 盲測排程與稽核
+│   ├── test_calibration_trial.py  # 分類對照、盲測複核與稽核
 │   ├── test_qualify_projects.py  # 候選專案與斷言驗證
 │   ├── test_calibration.py  # 驗收門檻與證據
 │   ├── test_check_models.py            # --check-models：每個模型一行、失敗時 exit 5、錯誤的第一行與金鑰遮罩

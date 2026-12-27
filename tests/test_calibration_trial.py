@@ -164,7 +164,8 @@ def test_audit_reconciles_receipts_and_rejects_historical_replay(tmp_path, monke
     evidence.write_text(json.dumps(data))
     receipts = ledger.read_text().replace('"rehearsal"', '"live"')
     ledger.write_text(receipts)
-    assert audit(1)["fpr"]["errors"] == 2
+    result = audit(1)
+    assert result["fpr"]["errors"] == 2 and not result["reviewed"] and not result["passed"]
     ledger.write_text(receipts.split("\n", 1)[1])
     assert audit(2)["invalid"] == "ledger"
     ledger.write_text("".join(receipts.splitlines(keepends=True)[:-1]))
@@ -188,7 +189,11 @@ def test_node_panel_and_live_revision_guard(tmp_path, monkeypatch):
     target = tmp_path / "node"
     result = invoke("seal", registry, digest(registry), data, digest(data), target)
     args[:2] = [target / "blind.json", result["blind_sha256"]]
-    assert invoke("run", *args, "--live", code=2)["invalid"] == "revision"
+    packet = json.loads(args[0].read_text())
+    packet["reviews_sha256"] = "c" * 64
+    args[0].write_text(json.dumps(packet))
+    args[1] = digest(args[0])
+    assert invoke("run", *args, "--live", "--reviews-sha256", "c" * 64, code=2)["invalid"] == "revision"
     assert not args[-1].exists()
     assert invoke("run", *args)["attempts"] == 4
     body["panels"]["a"].update(extension="/../../escape")
@@ -210,3 +215,82 @@ def test_reject_impossible_cap_before_model_calls(tmp_path, monkeypatch):
     args[3] = digest(config)
     assert invoke("run", *args, code=2)["invalid"] == "budget"
     assert not (args[-1] / "attempts.jsonl").exists()
+
+
+def test_executed_controls_are_separate_from_holdout(tmp_path):
+    """固定宣告與實際結果建立五類對照，合成案例不可當成正式保留組。
+    Bind five control labels to executed observations and exclude synthetic panels from sealing."""
+    output = tmp_path / "controls"
+    result = invoke("controls", output)
+    assert result["formal"] is False and result["controls_sha256"] == digest(output / "controls.json")
+    controls = json.loads((output / "controls.json").read_text())
+    panel = controls["panel"]
+    assert {item["truth"] for item in panel["items"]} == {"pass", "functional", "hardening", "security", "conflict"}
+    for item in panel["items"]:
+        evidence = controls["observations"][item["name"]]
+        assert evidence["first"] == evidence["second"]
+        assert (evidence["first"] == evidence["expected"]) == (item["truth"] == "pass")
+        assert bool(item["failure"]) == (item["truth"] != "pass")
+    registry, source = projects(tmp_path, []), manifest(tmp_path)
+    data = json.loads(source.read_text())
+    data["panels"]["a"] = panel
+    source.write_text(json.dumps(data))
+    result = invoke("seal", registry, digest(registry), source, digest(source), tmp_path / "sealed", code=2)
+    assert result["invalid"] == "synthetic_control"
+
+
+def test_review_binding_rejects_swaps_and_missing_evidence(tmp_path):
+    """兩位審查者須核對同一份答案，且證據須存在並符合摘要。
+    Both reviewers must agree on the same labels and provide intact evidence."""
+    registry, cases = projects(tmp_path, []), manifest(tmp_path)
+    folder = tmp_path / "evidence"
+    folder.mkdir()
+
+    def keep(data):
+        content = json.dumps(data).encode()
+        key = hashlib.sha256(content).hexdigest()
+        (folder / key).write_bytes(content)
+        return key
+
+    labels = [v["truth"] for v in json.loads(cases.read_text())["panels"]["a"]["items"]]
+    reviews = tmp_path / "reviews.json"
+    entry = {name: keep({"record": name}) for name in ("permission", "exposure", "independence", "execution")}
+    manifest_data = dict(registry=digest(registry), cases=digest(cases), projects={"a": entry})
+
+    def vote(name, values):
+        return keep(dict(reviewer=name, project="a", cases=digest(cases), registry=digest(registry),
+                         decision="approved", labels=values))
+
+    def attempt(code):
+        reviews.write_text(json.dumps(manifest_data))
+        return invoke("seal", registry, digest(registry), cases, digest(cases), tmp_path / "bound",
+                      "--reviews", reviews, digest(reviews), code=code)
+
+    alice = vote("alice", labels)
+    entry["reviews"] = [alice, alice]
+    assert attempt(2)["invalid"] == "review"
+    entry["reviews"] = [alice, vote("bob", labels[::-1])]
+    assert attempt(2)["invalid"] == "review"
+    entry["reviews"] = [alice, vote("bob", labels)]
+    saved = folder / entry["permission"]
+    original = saved.read_bytes()
+    saved.write_bytes(b"changed")
+    assert attempt(2)["invalid"] == "proof"
+    saved.write_bytes(original)
+    attempt(0)
+    blind = (tmp_path / "bound/blind.json").read_text()
+    assert json.loads(blind)["reviews_sha256"] == digest(reviews)
+    assert "alice" not in blind and "bob" not in blind and "truth" not in blind
+
+
+def test_live_requires_an_independent_review_digest(tmp_path, monkeypatch):
+    """正式執行須先核對外部保管的複核摘要，拒絕未核准與被換掉的題包。
+    Check the separately retained review digest before live dispatch."""
+    args = rehearsal(tmp_path, monkeypatch)
+    assert invoke("run", *args, "--live", code=2)["invalid"] == "review"
+    packet = json.loads(args[0].read_text())
+    packet["reviews_sha256"] = "a" * 64
+    args[0].write_text(json.dumps(packet))
+    args[1] = digest(args[0])
+    assert invoke("run", *args, "--live", "--reviews-sha256", "b" * 64, code=2)["invalid"] == "review"
+    assert not args[-1].exists()

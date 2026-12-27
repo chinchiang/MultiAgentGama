@@ -201,3 +201,210 @@ def test_group_state_cannot_certify_a_reference(tmp_path):
     assert [c["status"] for c in report["assertions"]] == ["matched", "isolation_gap"]
     ref, = json.loads((tmp_path / "output/references.json").read_text()).values()
     assert ref["expected"] == 1 and ref["isolated_observations"] == ref["observations"]
+
+
+def test_literal_parametrization_preserves_row_identity(tmp_path):
+    """同一行的參數化測試按列區分，拒絕動態引數及被改寫的參數。
+    Preserve each parametrized row and reject computed or reassigned arguments."""
+    files = {
+        "answer.py": b"def ok(n): return n > 0",
+        "test_answer.py": b"""import pytest
+from answer import ok
+
+@pytest.mark.parametrize("n, expected", [(1, True), (0, False), (dynamic(), False)])
+def test_ok(n, expected):
+    assert ok(n) is expected
+
+@pytest.mark.parametrize("n", [2])
+def test_changed(n):
+    n = 0
+    assert ok(n) is False
+
+def test_direct():
+    assert True == ok(3)
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert sorted((c["args"][0], c["expected"]) for c in cases) == [(0, False), (1, True), (3, True)]
+    assert len({c["assertion_id"] for c in cases}) == 3
+
+
+def test_node_strict_import_and_aliases(tmp_path):
+    """辨識明確的嚴格斷言及匯入別名，排除註解與寬鬆比較。
+    Recognize strict imports and aliases without accepting comments or loose equality."""
+    files = {
+        "index.js": b"export function plus(n) { return n+1 }",
+        "index.test.js": b"""import assert from 'node:assert/strict';
+import {plus as add} from './index.js';
+assert.equal(add(1), 2);
+expect(add(2)).to.equal(3);
+expect(add(3)).toBe(true);
+/*
+expect(add(4)).toBe(5);
+*/
+""",
+        "unit.test.js": b"""const assert = require('assert');
+const {plus: add} = require('./index.js');
+assert.equal(add(5), 6);
+assert.strictEqual(add(6), 7);
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert sorted((c["args"][0], c["expected"]) for c in cases) == [(1, 2), (2, 3), (3, True), (6, 7)]
+
+
+def test_structured_literal_cases(tmp_path):
+    """接受簡單陣列和物件，拒絕指令運算式及同名鍵。
+    Accept literal arrays and objects without expressions or duplicate keys."""
+    files = {
+        "answer.py": b"def items(data): return data['items']",
+        "test_answer.py": b"""from answer import items
+def test_data():
+    assert items({'items': [0, True]}) == [0, True]
+    assert items({'items': [0], 'items': [1]}) == [1]
+    assert items({'items': unsafe()}) == []
+""",
+        "index.js": b"export function first(a) {return a[0]}",
+        "index.test.js": b"""import {first} from './index.js';
+expect(first([1,2])).toBe(1);
+assert.deepStrictEqual(first([{"id":1}]), {"id":1});
+expect(first([1+2])).toBe(3);
+expect(first([{"id":1,"id":2}])).toEqual({"id":2});
+expect(first([{"id":1}])).toBe({"id":1});
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert len(cases) == 3
+    assert [c["expected"] for c in cases] == [1, {"id": 1}, [0, True]]
+
+
+def replay_files(tmp_path, files):
+    import shutil
+
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
+        if info.returncode:
+            pytest.skip("Docker image unavailable")
+        images.append(info.stdout.strip())
+    table, pins = sample(tmp_path, files)
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "output"), "--execute", *images]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return json.loads((tmp_path / "output/review.json").read_text())["example"]
+
+
+def test_structured_replay_compares_nested_types(tmp_path):
+    """巢狀值也要分辨布林與整數，禁止替換成序列化後的近似值。
+    Nested booleans must not match integers or lossy serialization."""
+    report = replay_files(tmp_path, {
+        "answer.py": b"def items(data): return [data]",
+        "test_answer.py": b"""from answer import items
+def test_data():
+    assert items(True) == [1]
+    assert items({'a': 2}) == [{'a': 2}]
+""",
+        "index.js": b"export function first(a) {return a[0]}",
+        "index.test.js": b"""import {first} from './index.js';
+assert.deepStrictEqual(first([{"id":1}]), {"id":1});
+""",
+    })
+    assert sorted(c["status"] for c in report["assertions"]) == ["disagreement", "matched", "matched"]
+
+
+def test_typescript_local_dependency_and_missing_package(tmp_path):
+    """唯讀沙箱解析本地型別模組，缺失的外部套件須保留缺口。
+    Resolve local TypeScript dependencies and retain missing package gaps."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "helper.ts": b"export enum Offset { ONE = 1 }",
+        "math.ts": b"import {Offset} from './helper.js'; export function plus(n:number) {return n+Offset.ONE}",
+        "missing.ts": b"import 'absent-package'; export function other() {return 2}",
+        "index.test.ts": b"""import {plus} from './math.ts';
+import {other} from './missing.ts';
+expect(plus(1)).toBe(2);
+expect(other()).toBe(2);
+""",
+    })
+    good, bad = report["assertions"]
+    assert good["status"] == "matched"
+    assert bad["status"] == "unavailable" and bad["reason"] == "missing_module"
+    assert not report["eligible"]
+
+
+def test_param_rows_do_not_displace_direct_checks(tmp_path):
+    """重複參數不占用多個名額，保留後面的直接斷言。
+    Duplicate parameters must not consume the budget and hide later checks."""
+    files = {
+        "answer.py": b"def plus(n): return n + 1",
+        "test_answer.py": (b"import pytest\nfrom answer import plus\n"
+                           b"@pytest.mark.parametrize('x', [" + b"1," * 40 +
+                           b"])\ndef test_rows(x):\n    assert plus(x) == 2\n"
+                           b"def test_direct():\n    assert plus(9) == 10\n"),
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [c["expected"] for c in cases] == [2, 10]
+
+
+def test_package_json_resource_is_data_only(tmp_path):
+    """只讀取已核實的套件資源，測試資料仍不得掛載。
+    Read verified package resources while keeping fixtures outside the sandbox."""
+    report = replay_files(tmp_path, {
+        "catalog.py": (b"import json, pathlib\ndef lookup():\n"
+                       b"    assert not pathlib.Path('test_data.json').exists()\n"
+                       b"    return json.loads(pathlib.Path('catalog.json').read_text())['count']"),
+        "catalog.json": b'{"count": 2}',
+        "test_data.json": b'{"count": 9}',
+        "test_catalog.py": b"from catalog import lookup\ndef test_data():\n    assert lookup() == 2\n",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_shared_sources_block_both_projects(tmp_path):
+    """不同提交與擁有者若共用完整原始檔，兩案都須回到來源複核。
+    Flag both owners when distinct revisions share production files."""
+    table, pins = sample(tmp_path, {"answer.py": b"data = '" + b"a"*512 + b"'",
+                                   "test_answer.py": b"def test_it(): pass"})
+    rows = list(csv.reader(table.open()))
+    row = rows[-1].copy()
+    row[:4] = ["second", "https://github.com/other/second", "b"*40, "other/second"]
+    with table.open("a", newline="") as f:
+        csv.writer(f).writerow(row)
+    records = json.loads(pins.read_text())
+    second = json.loads(json.dumps(records["example"]))
+    second["object"]["oid"] = row[2]
+    second["nameWithOwner"] = row[3]
+    pins.write_text(json.dumps(dict(records, second=second)))
+    with zipfile.ZipFile(tmp_path / "example.zip") as src, zipfile.ZipFile(tmp_path / "second.zip", "w") as dest:
+        dest.comment = row[2].encode()
+        for path in src.namelist():
+            dest.writestr("second-" + row[2] + "/" + path.partition("/")[2], src.read(path))
+    run(tmp_path, (table, pins))
+    reports = json.loads((tmp_path / "review/review.json").read_text())
+    for item in reports.values():
+        assert item["tree_match"] and "shared_source" in item["blockers"]
+        assert item["shared_source_files"] == 1
+
+
+def test_predicate_semantics_do_not_create_scalar_conflicts(tmp_path):
+    """真值與等值比較分開，保留各語言對空陣列的判定。
+    Separate truth tests from equality and honor runtime-specific empty array truth."""
+    result = replay_files(tmp_path, {
+        "values.py": b"def values(): return []",
+        "test_values.py": b"""from values import values
+def test_value():
+    assert not values()
+    assert values() == []
+""",
+        "index.js": b"export function values() {return []}",
+        "index.test.js": b"""import {values} from './index';
+expect(values()).toBeTruthy();
+expect(values()).toEqual([]);
+""",
+    })
+    assert len(result["assertions"]) == 4
+    assert all(c["status"] == "matched" for c in result["assertions"])
+    assert "conflicting_reference" not in result["blockers"]

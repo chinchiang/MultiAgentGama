@@ -295,7 +295,7 @@ MultiAgentGama/
 ├── scripts/
 │   ├── check_all.py             # The full check before a PR (single source): runs each step in order, exit codes and key lines to scratch/checks-<HEAD>.log
 │   ├── update_dependencies.py  # Synchronize tool, hook and hash pins
-│   ├── calibration_trial.py  # Blind trial execution and audit
+│   ├── calibration_trial.py  # Controls, reviewed trials and audit
 │   ├── check_calibration.py  # Blind trial acceptance
 │   ├── qualify_projects.py  # Candidate and upstream assertion checks
 │   ├── check_image_scan.py  # Container finding and review expiry checks
@@ -323,7 +323,7 @@ MultiAgentGama/
 │   ├── test_call_kinds.py              # Every call record, request sent and report carries its call's kind (heals and crashed calls included)
 │   ├── test_call_plans.py              # Each agent's call plan (plan) equals the calls it actually makes
 │   ├── test_check_all.py               # check_all.py: the summary keeps the TOTAL coverage, the counts and every red-on-base line, names failures, timeouts and --skip; a timed-out command is stopped
-│   ├── test_calibration_trial.py  # Blind trial execution and audit
+│   ├── test_calibration_trial.py  # Controls, reviewed trials and audit
 │   ├── test_qualify_projects.py  # Candidate and assertion tests
 │   ├── test_calibration.py  # Quality gates and evidence
 │   ├── test_check_models.py            # --check-models: one line per model, exit 5 on a failure, the error's first line with the key redacted

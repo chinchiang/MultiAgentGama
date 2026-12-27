@@ -17,7 +17,7 @@ import threading
 import zipfile
 
 from calibration_trial import COLUMNS, canonical, dump
-from check_calibration import load, require
+from check_calibration import load, require, unique
 
 
 def object_id(kind, raw):
@@ -81,7 +81,19 @@ def inspect_tree(archive, revision, tree):
     return dirs[""] == roots, verified, checks
 
 
-def scalar(node):
+def literal(node, depth=0):
+    require(depth <= 5, "depth")
+    if isinstance(node, ast.List):
+        require(len(node.elts) <= 32, "array")
+        return [literal(item, depth + 1) for item in node.elts]
+    if isinstance(node, ast.Dict):
+        require(len(node.keys) <= 32, "object")
+        pairs = []
+        for key, item in zip(node.keys, node.values, strict=True):
+            require(isinstance(key, ast.Constant) and isinstance(key.value, str), "key")
+            pairs.append((literal(key, depth + 1), literal(item, depth + 1)))
+        return unique(pairs)
+    require(isinstance(node, (ast.Constant, ast.UnaryOp)), "scalar")
     value = ast.literal_eval(node)
     require(type(value) in (int, str, bool, type(None)) and len(str(value)) <= 256, "literal")
     if type(value) is int:
@@ -89,6 +101,37 @@ def scalar(node):
     if isinstance(value, str):
         value.encode("utf-8")
     return value
+
+
+def bindings(fn):
+    """僅解析單一靜態參數表，拒絕間接夾具及參數重寫。
+    Accept one literal parameter table without indirect fixtures or rebinding."""
+    yield {}
+    if len(fn.decorator_list) != 1:
+        return
+    dec = fn.decorator_list[0]
+    if not (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
+            and dec.func.attr == "parametrize" and isinstance(dec.func.value, ast.Attribute)
+            and dec.func.value.attr == "mark" and isinstance(dec.func.value.value, ast.Name)
+            and dec.func.value.value.id == "pytest" and len(dec.args) == 2 and not dec.keywords
+            and isinstance(dec.args[1], (ast.List, ast.Tuple))):
+        return
+    fields, table = dec.args
+    if isinstance(fields, ast.Constant) and isinstance(fields.value, str):
+        names = [n.strip() for n in fields.value.split(",")]
+    elif isinstance(fields, (ast.List, ast.Tuple)) and all(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) for n in fields.elts):
+        names = [n.value for n in fields.elts]
+    else:
+        return
+    if not names or len(set(names)) != len(names) or not set(names) <= {a.arg for a in fn.args.args}:
+        return
+    if any(isinstance(n, ast.Name) and n.id in names and not isinstance(n.ctx, ast.Load) for n in ast.walk(fn)):
+        return
+    for row in table.elts[:40]:
+        values = [row] if len(names) == 1 else row.elts if isinstance(row, (ast.List, ast.Tuple)) else []
+        if len(values) == len(names):
+            yield dict(zip(names, values, strict=True))
 
 
 def python_cases(text, paths):
@@ -115,15 +158,26 @@ def python_cases(text, paths):
         if not isinstance(fn, ast.FunctionDef) or not fn.name.startswith("test"):
             continue
         for stmt in fn.body:
+            predicate = identity = False
             if (isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.Compare)
-                    and len(stmt.test.ops) == 1 and isinstance(stmt.test.ops[0], ast.Eq)):
+                    and len(stmt.test.ops) == 1 and isinstance(stmt.test.ops[0], (ast.Eq, ast.Is))):
+                identity = isinstance(stmt.test.ops[0], ast.Is)
                 target, expected = stmt.test.left, stmt.test.comparators[0]
+            elif isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.Call):
+                predicate = True
+                target, expected = stmt.test, ast.Constant(True)
+            elif (isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.UnaryOp)
+                  and isinstance(stmt.test.op, ast.Not)):
+                predicate = True
+                target, expected = stmt.test.operand, ast.Constant(False)
             elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
                   and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "assertEqual"
                   and len(stmt.value.args) == 2):
                 target, expected = stmt.value.args
             else:
                 continue
+            if not isinstance(target, ast.Call) and isinstance(expected, ast.Call):
+                target, expected = expected, target
             if not isinstance(target, ast.Call) or target.keywords:
                 continue
             callee = target.func
@@ -135,32 +189,95 @@ def python_cases(text, paths):
                 name = callee.attr
             else:
                 continue
-            try:
-                args = [scalar(a) for a in target.args]
-                value = scalar(expected)
-            except (ValueError, TypeError, SyntaxError):
-                continue
-            yield dict(source=source, root=parent, module=package, name=name, args=args,
-                       expected=value, line=stmt.lineno, runtime="python")
+            nodes = [*target.args, expected]
+            if any(isinstance(n, ast.Name) for n in nodes):
+                rows = bindings(fn)
+            else:
+                rows = [{}]
+            for row in rows:
+                try:
+                    *args, value = [literal(row.get(n.id, n) if isinstance(n, ast.Name) else n) for n in nodes]
+                except (ValueError, TypeError, SyntaxError):
+                    continue
+                if len(json.dumps([args, value])) > 1024:
+                    continue
+                if identity and value is not None and type(value) is not bool:
+                    continue
+                yield dict(source=source, root=parent, module=package, name=name, args=args,
+                           expected=value, line=stmt.lineno, runtime="python", predicate=predicate)
 
 
 _JS = (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")
 _ID = r"[a-zA-Z_$][a-zA-Z0-9_$]*"
 _VALUE = r"""(?:true|false|null|-?(?:0|[1-9][0-9]{0,14})|'[^'\\\r\n]{0,256}'|"[^"\\\r\n]{0,256}")"""
 _CALL = rf"({_ID}(?:\.{_ID})?)\(\s*((?:{_VALUE}(?:\s*,\s*{_VALUE})*)?)\s*\)"
-_CHECK = re.compile(rf"(?:expect\({_CALL}\)\.(?:toBe|toEqual|toStrictEqual)\(\s*({_VALUE})\s*\)|"
+_CHECK = re.compile(rf"(?:expect\({_CALL}\)\.(?:toBe|toEqual|toStrictEqual|to\.equal|to\.be\.equal)\(\s*({_VALUE})\s*\)|"
                     rf"(?:assert|t)\.(?:strictEqual|deepStrictEqual|is)\(\s*{_CALL}\s*,\s*({_VALUE})\s*\))\s*;?")
+
+
+_STRUCTURED = re.compile(rf"(?:expect\(({_ID}(?:\.{_ID})?)\((.*)\)\)\.(toEqual|toStrictEqual|toBe)\((.*)\)|"
+                         rf"assert\.(deepStrictEqual|strictEqual)\(({_ID}(?:\.{_ID})?)\((.*)\),\s*(.*)\))\s*;?")
+
+
+def structured(line):
+    if not ("[" in line or "{" in line) or len(line) > 1024:
+        return None
+    match = _STRUCTURED.fullmatch(line)
+    if not match:
+        return None
+    alias, params, kind, expected, other, name, args, value = match.groups()
+    if other:
+        alias, params, kind, expected = name, args, other, value
+    try:
+        data = json.loads("[" + params + "]", object_pairs_hook=unique)
+        result = json.loads(expected, object_pairs_hook=unique)
+        if kind in ("toBe", "strictEqual") and isinstance(result, (list, dict)):
+            return None
+        if "__proto__" in json.dumps([data, result]):
+            return None
+        for item in (data, result):
+            literal(ast.parse(repr(item), mode="eval").body)
+        return alias, data, result
+    except (ValueError, TypeError, SyntaxError, RecursionError):
+        return None
 
 
 def js_literal(token):
     return ast.literal_eval(token) if token.startswith("'") else json.loads(token)
 
 
+_STRICT = re.compile(r"""(?:import\s+assert\s+from\s+['"](?:node:)?assert/strict['"]|"""
+                     r"""const\s+assert\s*=\s*require\(['"](?:node:)?assert/strict['"]\));?""")
+
+
+def js_lines(text):
+    """略過跨行註解與樣板字串。保留原始行號。
+    Skip block comments and template strings without shifting locations."""
+    end = None
+    for number, line in enumerate(text.splitlines(), 1):
+        if end:
+            if end in line:
+                end = None
+            continue
+        if "/*" in line:
+            if "*/" not in line.partition("/*")[2]:
+                end = "*/"
+            continue
+        if chr(96) in line:
+            if line.count(chr(96)) % 2:
+                end = chr(96)
+            continue
+        if len(line) <= 4096:
+            yield number, line.strip()
+
+
 def node_cases(path, text, files):
     """尋找本地匯入與單行純量測試。只輸出供實跑確認的候選。
     Locate relative imports and single-line scalar checks. Emit candidates for execution only."""
     imports, modules = {}, {}
-    for line in text.splitlines():
+    lines = list(js_lines(text))
+    strict = any(_STRICT.fullmatch(line) for _, line in lines)
+    for _, line in lines:
         match = re.fullmatch(r"""\s*import\s+(.{1,200}?)\s+from\s*['"](\.[^'"]*)['"];?\s*""", line)
         if not match:
             match = re.fullmatch(r"""\s*(?:const|let|var)\s+(.{1,200}?)\s*=\s*require\(['"](\.[^'"]*)['"]\);?\s*""",
@@ -185,13 +302,26 @@ def node_cases(path, text, files):
             modules[names[5:]] = found[0]
         elif names.startswith("{") and names.endswith("}"):
             for name in names[1:-1].split(","):
-                if re.fullmatch(_ID, name.strip()):
-                    imports[name.strip()] = (found[0], name.strip())
-    for number, line in enumerate(text.splitlines(), 1):
-        check = _CHECK.fullmatch(line.strip())
-        if not check:
-            continue
-        alias, params, expected = [v for v in check.groups() if v is not None]
+                parts = re.split(r"\s*:\s*" if "require(" in line else r"\s+as\s+", name.strip())
+                if len(parts) <= 2 and all(re.fullmatch(_ID, part) for part in parts):
+                    imports[parts[-1]] = (found[0], parts[0])
+    for number, line in lines:
+        if strict and line.startswith("assert.equal("):
+            line = "assert.strictEqual(" + line[len("assert.equal("):]
+        predicate = re.fullmatch(r"expect[(](.*)[)][.]toBe(Truthy|Falsy)[(][)];?", line)
+        if predicate:
+            token = "true" if predicate[2] == "Truthy" else "false"
+            line = f"expect({predicate[1]}).toBe({token})"
+        check = _CHECK.fullmatch(line)
+        if check:
+            alias, params, token = [v for v in check.groups() if v is not None]
+            args = [js_literal(v) for v in re.findall(_VALUE, params)]
+            expected = js_literal(token)
+        else:
+            parsed = structured(line)
+            if not parsed:
+                continue
+            alias, args, expected = parsed
         obj, _, method = alias.partition(".")
         if alias in imports:
             source, name = imports[alias]
@@ -199,8 +329,8 @@ def node_cases(path, text, files):
             source, name = modules[obj], method
         else:
             continue
-        yield dict(source=source, name=name, args=[js_literal(v) for v in re.findall(_VALUE, params)],
-                   expected=js_literal(expected), line=number, runtime="node")
+        yield dict(source=source, name=name, args=args, expected=expected, line=number, runtime="node",
+                   predicate=bool(predicate))
 
 
 _TEST_PATH = re.compile(r"(?i)(?:^|[/_.-])(?:tests?|spec|__tests__)(?:[/_.-]|$)")
@@ -208,6 +338,7 @@ _TEST_PATH = re.compile(r"(?i)(?:^|[/_.-])(?:tests?|spec|__tests__)(?:[/_.-]|$)"
 
 def mine(archive, files):
     cases = []
+    seen = set()
     for path in sorted(files):
         info = files[path]
         if info.file_size > 256000 or not _TEST_PATH.search(path):
@@ -217,9 +348,11 @@ def mine(archive, files):
         try:
             text = archive.read(info).decode("utf-8")
             for case in (python_cases(text, files) if path.endswith(".py") else node_cases(path, text, files)):
-                if not _TEST_PATH.search(case["source"]):
+                key = (path, fingerprint(case))
+                if key not in seen and not _TEST_PATH.search(case["source"]):
+                    seen.add(key)
                     cases.append(dict(case, test=path, status="unexecuted"))
-                if len(cases) >= 40:
+                if len(cases) >= 80:
                     return cases
         except (ValueError, SyntaxError, RecursionError, OverflowError):
             continue
@@ -253,6 +386,15 @@ def reasons(row, pin, duplicates):
 _PYTHON = """
 import importlib, json, sys, pathlib
 cases = json.loads(pathlib.Path('/trial/inputs.json').read_text())
+def valid(x, depth=0):
+    if depth > 5:
+        return False
+    if type(x) is list:
+        return len(x) <= 32 and all(valid(v, depth+1) for v in x)
+    if type(x) is dict:
+        return len(x) <= 32 and all(type(k) is str and valid(v, depth+1) for k,v in x.items())
+    return type(x) in (str, int, bool, type(None))
+
 sys.path[:0] = ['/trial/src', '/trial']
 values = []
 for c in cases:
@@ -261,16 +403,52 @@ for c in cases:
         if pathlib.Path(m.__file__).resolve() != pathlib.Path('/trial', c['source']):
             raise ValueError()
         value = getattr(m, c['name'])(*c['args'])
-        if type(value) not in (str, int, bool, type(None)) or len(str(value)) > 1024:
+        if c["predicate"] and valid(value):
+            value = bool(value)
+        if not valid(value) or len(json.dumps(value)) > 1024:
             raise ValueError()
         values.append([value])
+    except (ModuleNotFoundError, ImportError):
+        values.append("missing_module")
+    except FileNotFoundError:
+        values.append("missing_file")
     except Exception:
-        values.append([])
+        values.append("runtime_error")
 print(json.dumps(values))
 """
 
 _NODE = """
 const fs = require('node:fs');
+const {registerHooks} = require('node:module');
+if (registerHooks) registerHooks({
+    resolve(spec, context, next) {
+        try { return next(spec, context); }
+        catch (err) {
+            if (!['ERR_MODULE_NOT_FOUND','ERR_UNSUPPORTED_DIR_IMPORT'].includes(err.code) ||
+                !(spec.startsWith('./') || spec.startsWith('../')) ||
+                !context.parentURL?.endsWith('.ts')) throw err;
+            const base = new URL(spec, context.parentURL);
+            if (!base.href.startsWith('file:///trial/') || base.search || base.hash) throw err;
+            const options = spec.endsWith('.js') ? [base.href.slice(0,-3)+'.ts'] :
+                [base.href+'.ts', base.href+'/index.ts'];
+            const found = options.filter(u => fs.statSync(new URL(u), {throwIfNoEntry:false})?.isFile());
+            if (found.length !== 1) throw err;
+            return next(found[0], context);
+        }
+    }
+});
+function valid(x, depth=0) {
+    if (depth > 5) return false;
+    if (x === null || typeof x === 'boolean' || Number.isSafeInteger(x) || typeof x === 'string') return true;
+    if (typeof x !== 'object' || 'toJSON' in x) return false;
+    if (Array.isArray(x)) {
+        return x.length <= 32 && Object.keys(x).length === x.length &&
+            Array.from(x).every(v => valid(v, depth+1));
+    }
+    return Object.getPrototypeOf(x) === Object.prototype && Reflect.ownKeys(x).length <= 32 &&
+        Reflect.ownKeys(x).every(k => typeof k === 'string' && Object.hasOwn(x,k) &&
+            Object.getOwnPropertyDescriptor(x,k).enumerable && valid(x[k], depth+1));
+}
 const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
 (async () => {
     const values = [];
@@ -278,11 +456,12 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
         try {
             const mod = await import('/trial/' + c.source);
             const value = (0, mod[c.name])(...c.args);
-            if (!(value === null || typeof value === 'boolean' || Number.isSafeInteger(value)
-                  || (typeof value === 'string' && value.length <= 1024))) throw Error();
-            values.push([value]);
-        } catch {
-            values.push([]);
+            if (!valid(value) || JSON.stringify(value).length > 1024) throw Error();
+            values.push([c.predicate ? Boolean(value) : value]);
+        } catch (err) {
+            const code = err?.code;
+            values.push(['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND'].includes(code) ? 'missing_module' :
+                code === 'ENOENT' ? 'missing_file' : 'runtime_error');
         }
     }
     process.stdout.write(JSON.stringify(values));
@@ -294,7 +473,7 @@ def observe(root, image, runtime, count):
     """容器只讀掛載原始碼和引數。期望值留在主機，程序輸出限量且不寫入報告。
     Mount only sources and arguments read-only. Keep expectations outside and never report raw process output."""
     worker = ["python", "-IB", "-c", _PYTHON] if runtime == "python" else [
-        "node", "--experimental-strip-types", "-e", _NODE]
+        "node", "--experimental-transform-types", "-e", _NODE]
     command = ["docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
                "--security-opt=no-new-privileges", "--user=65534:65534", "--tmpfs=/tmp:rw,noexec,nosuid,size=32m",
                "--memory=384m", "--memory-swap=384m", "--cpus=1", "--pids-limit=32", "--log-driver=none",
@@ -313,11 +492,15 @@ def observe(root, image, runtime, count):
         finally:
             timer.cancel()
     try:
-        values = json.loads(raw)
+        values = json.loads(raw, object_pairs_hook=unique)
         require(isinstance(values, list) and len(values) == count, "count")
         for v in values:
-            require(isinstance(v, list) and len(v) <= 1 and
-                    (not v or type(v[0]) in (int, str, bool, type(None))), "value")
+            if v in ("missing_module", "missing_file", "runtime_error"):
+                continue
+            require(isinstance(v, list) and len(v) == 1, "value")
+            if v:
+                require(len(json.dumps(v[0])) <= 8192, "size")
+                json.dumps(v[0], allow_nan=False)
         return values
     except (ValueError, RecursionError):
         return None
@@ -333,7 +516,7 @@ def replay(archive, files, cases, images):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             require("," not in directory, "mount")
-            inputs = [{k: c[k] for k in ("name", "source", "args")} for c in selected]
+            inputs = [{k: c[k] for k in ("name", "source", "args", "predicate")} for c in selected]
             if runtime == "python":
                 for item, case in zip(inputs, selected, strict=True):
                     item["module"] = case["module"]
@@ -350,7 +533,13 @@ def replay(archive, files, cases, images):
                 if not re.fullmatch(r"[a-zA-Z0-9_./@+-]+", path):
                     continue
                 if runtime == "python" and not path.endswith(".py"):
-                    continue
+                    if not (path.endswith(".json") and path != "inputs.json" and info.file_size <= 2 << 20
+                            and any(path == item["source"][:-3] + ".json" or
+                                    ("/" in path and posixpath.dirname(path) == posixpath.dirname(item["source"]))
+                                    for item in inputs)):
+                        continue
+                    if re.search(r"(?i)(?:^|[/_.-])(?:fixtures?|answers?|expected|snapshots?)(?:[/_.-]|$)", path):
+                        continue
                 if runtime == "node" and (not path.startswith(tuple(packages)) or
                         not (path.endswith(_JS) or posixpath.basename(path) == "package.json")):
                     continue
@@ -374,14 +563,15 @@ def replay(archive, files, cases, images):
             for i, case in enumerate(selected):
                 if first is None or second is None:
                     case["status"] = "execution_gap"
-                elif not first[i] or not second[i]:
+                elif isinstance(first[i], str) or isinstance(second[i], str):
                     case["status"] = "unavailable"
+                    case["reason"] = first[i] if first[i] == second[i] else "inconsistent_execution"
                 else:
                     a, b = first[i][0], second[i][0]
                     case["observations"] = [fingerprint(a), fingerprint(b)]
-                    if type(a) is not type(b) or a != b:
+                    if fingerprint(a) != fingerprint(b):
                         case["status"] = "unstable"
-                    elif type(a) is type(case["expected"]) and a == case["expected"]:
+                    elif fingerprint(a) == fingerprint(case["expected"]):
                         case["status"] = "matched"
                     else:
                         case["status"] = "disagreement"
@@ -411,7 +601,10 @@ def index_cases(row, result, references):
     Quarantine contradictory expectations for a call. Index stable results for review only."""
     answers = {}
     for case in result["assertions"]:
-        call = fingerprint([case["source"], case["name"], case["args"]])
+        parts = [case["source"], case["name"], case["args"]]
+        if case["predicate"]:
+            parts.append("truth")
+        call = fingerprint(parts)
         answers.setdefault(call, set()).add(fingerprint(case["expected"]))
         case["call_id"] = call
     if any(len(values) > 1 for values in answers.values()):
@@ -424,6 +617,16 @@ def index_cases(row, result, references):
                 and len(answers[case["call_id"]]) == 1):
             references[case["assertion_id"]] = dict(case, project_group=row["project_group"],
                 repository=row["repository"], commit=row["commit_sha"], answer="pass", pending_review=True)
+
+
+def source_fingerprints(archive, files):
+    """標出跨專案相同的程式檔，交由審查者判斷是否共用上游。
+    Flag identical code for review of shared upstreams."""
+    for path, info in files.items():
+        if (path.endswith((".py", *_JS)) and 512 <= info.file_size <= 256000
+                and not re.search(r"(?i)(?:^|/)(?:tests?|fixtures?|dist|examples?|node_modules|vendor|docs|__tests__)/",
+                                  path)):
+            yield hashlib.sha256(archive.read(info)).digest()
 
 
 def review(args):
@@ -442,6 +645,7 @@ def review(args):
     folder.mkdir(mode=0o700)
     reports = {}
     references = {}
+    owners = {}
     for row in rows:
         key = row["project_group"]
         require(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]*", key), "id")
@@ -457,7 +661,10 @@ def review(args):
                 result.update(tree_match=exact, tree_assertions=checks, verified_files=len(files))
                 if not exact or not files:
                     blockers.append("tree")
-                elif not {"origin", "repository", "revision", "license"}.intersection(blockers):
+                else:
+                    for code in source_fingerprints(archive, files):
+                        owners.setdefault(code, set()).add(key)
+                if exact and files and not {"origin", "repository", "revision", "license"}.intersection(blockers):
                     result["assertions"] = mine(archive, files)
                     if args.execute:
                         try:
@@ -472,7 +679,12 @@ def review(args):
         elif any(c["status"] != "matched" for c in result["assertions"]):
             blockers.append("reference")
         index_cases(row, result, references)
-        result["eligible"] = not blockers
+    shared = Counter(key for members in owners.values() if len(members) > 1 for key in members)
+    for key, result in reports.items():
+        result["shared_source_files"] = shared[key]
+        if shared[key]:
+            result["blockers"].append("shared_source")
+        result["eligible"] = not result["blockers"]
     digest = dump(folder / "review.json", reports)
     refs = dump(folder / "references.json", references)
     return dict(images=args.execute, references=refs, reference_count=len(references),

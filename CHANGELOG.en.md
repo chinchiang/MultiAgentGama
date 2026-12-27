@@ -23,8 +23,9 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
-- Add `scripts/qualify_projects.py` to check registered projects against Git trees and replay upstream scalar assertions twice per batch and each match twice in its own isolated containers before human review.
-- Add `scripts/calibration_trial.py` with `cohort` for registry checks, `seal` for label separation, `run` for offline rehearsal or strict `--live` execution, and `audit` for reconciling historical IDs and receipts before scoring. Exit 0 means step success, 1 unmet gates, 2 rejection.
+- Expand candidate checks to structured literals, truth assertions, parameter tables and shared code. Add synthetic controls and require bound dual reviews before live calibration.
+- Add `scripts/qualify_projects.py` to check registered projects against Git trees and replay upstream assertions twice per batch and each match twice in its own isolated containers before human review.
+- Add `scripts/calibration_trial.py` with `cohort` for registry checks, `seal` for label separation, `run` for offline rehearsal or strict `--live --reviews-sha256 SHA256` execution, and `audit` for reconciling historical IDs and receipts before scoring. Exit 0 means step success, 1 unmet gates, 2 rejection.
 - Add `scripts/check_calibration.py` to audit a protocol and evidence file against their SHA-256 digests offline. It emits JSON and exits 0 for pass, 1 for unmet gates or 2 for invalid evidence.
 - Before upload, CI and publication audit the exact dependencies in the wheel smoke environment's SBOM, including pip. Findings, incomplete coverage and audit errors block upload.
 
