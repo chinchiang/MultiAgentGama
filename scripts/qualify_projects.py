@@ -876,6 +876,26 @@ def node_cases(path, text, files, entries):
                 parts = re.split(r"\s*:\s*" if "require(" in line else r"\s+as\s+", name.strip())
                 if len(parts) <= 2 and all(re.fullmatch(_ID, part) for part in parts):
                     imports[parts[-1]] = (found[0], parts[0])
+    registrations = set()
+    extensions = {}
+    for _, text_line in lines:
+        if not text_line:
+            continue
+        if text_line.startswith("import "):
+            side = re.fullmatch(r"""import\s+['"](\.[^'"]+)['"];?""", text_line)
+            if side:
+                local = posixpath.normpath(posixpath.join(posixpath.dirname(path), side[1]))
+                resolved = [p for p in (local, local + ".js") if p in files]
+                if len(resolved) == 1:
+                    registrations.add(resolved[0])
+            continue
+        enable = re.fullmatch(rf"({_ID})((?:\.extend\({_ID}\)){{1,4}});?", text_line)
+        if not enable:
+            break
+        plugins = [imports.get(alias) for alias in re.findall(rf"\.extend\(({_ID})\)", enable[2])]
+        if all(plugin and plugin[1] == "default" and re.fullmatch(r"src/plugin/[\w-]+/index[.]js", plugin[0])
+               for plugin in plugins):
+            extensions.setdefault(enable[1], []).extend(plugin[0] for plugin in plugins)
     for number, line in chain(lines, each_checks(by_line), loop_checks(by_line)):
         if tape and line.startswith(("t.equal(", "t.deepEqual(", "t.same(")):
             line = line.replace("t.equal(", "t.strictEqual(", 1) if line.startswith("t.equal(") else line
@@ -912,6 +932,15 @@ def node_cases(path, text, files, entries):
         else:
             continue
         context = access
+        if name == "default" and source == "src/index.js" and "package.json" in files:
+            for step in access.get("steps", []):
+                if (step[:2] == ["method", "locale"] and len(step[2]) == 1 and type(step[2][0]) is str
+                        and re.fullmatch(r"[a-zA-Z-]{1,32}", step[2][0])):
+                    locale = f"src/locale/{step[2][0]}.js"
+                    if (locale, "default") in imports.values() or locale in registrations:
+                        plugins = extensions.get(obj, [])
+                        if len(plugins) <= 4:
+                            context["locale"] = {"path": locale, "plugins": plugins}
         fixture = proxy_fixture(by_line, start)
         if fixture:
             context["fixture"] = fixture
@@ -1177,6 +1206,7 @@ _NODE = """
 const fs = require('node:fs');
 const {registerHooks} = require('node:module');
 const aliases = JSON.parse(fs.readFileSync('/trial/workspace.json', 'utf8'));
+const registrations = new Map();
 const compiler = '/node_modules/typescript/lib/typescript.js';
 if (registerHooks) registerHooks({
     load(url, context, next) {
@@ -1197,6 +1227,9 @@ if (registerHooks) registerHooks({
         return {format:'module', source:outputText, shortCircuit:true};
     },
     resolve(spec, context, nextResolve) {
+        const registration = registrations.get(context.parentURL);
+        if (registration && registration.name === spec)
+            return nextResolve(registration.source, context);
         const next = (path, ctx) => {
             const result = nextResolve(path, ctx);
             if (context.parentURL?.endsWith('.ts?compile') && result.url.startsWith('file:///trial/') &&
@@ -1225,11 +1258,15 @@ if (registerHooks) registerHooks({
             }
             if (!['ERR_MODULE_NOT_FOUND','ERR_UNSUPPORTED_DIR_IMPORT'].includes(err.code) ||
                 !(spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../')) ||
-                !context.parentURL?.split('?')[0].endsWith('.ts')) throw err;
+                !context.parentURL?.startsWith('file:///trial/')) throw err;
+            const parent = context.parentURL.split('?')[0];
+            const ts = parent.endsWith('.ts');
+            if (!ts && (!parent.endsWith('.js') || spec.split('/').at(-1).includes('.'))) throw err;
             const base = new URL(spec, context.parentURL);
             if (!base.href.startsWith('file:///trial/') || base.search || base.hash) throw err;
-            const options = spec.endsWith('.js') ? [base.href.slice(0,-3)+'.ts'] :
-                [base.href+'.ts', base.href.replace(/[/]$/, '')+'/index.ts'];
+            const ext = ts ? '.ts' : '.js';
+            const options = ts && spec.endsWith('.js') ? [base.href.slice(0,-3)+'.ts'] :
+                [base.href+ext, base.href.replace(/[/]$/, '')+'/index'+ext];
             const found = options.filter(u => fs.statSync(new URL(u), {throwIfNoEntry:false})?.isFile());
             if (found.length !== 1) throw err;
             return next(found[0], context);
@@ -1267,6 +1304,16 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                     !registerHooks || !fs.existsSync(compiler)) throw err;
                 mod = await import('/trial/' + c.source + '?compile');
             }
+            if (c.locale) {
+                const name = JSON.parse(fs.readFileSync('/trial/package.json', 'utf8')).name;
+                const url = 'file:///trial/'+c.locale.path;
+                registrations.set(url, {name, source:'file:///trial/'+c.source});
+                await import(url);
+                for (const path of c.locale.plugins) {
+                    const plugin = await import('file:///trial/'+path);
+                    mod.default.extend(plugin.default);
+                }
+            }
             for (const [key, value] of Object.entries(c.fixture.env ?? {})) {
                 saved.set(key, process.env[key]);
                 process.env[key] = value;
@@ -1287,8 +1334,15 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                 if (kind === 'method') value = value[key](...args);
                 else {
                     const prop = Object.getOwnPropertyDescriptor(value, key);
-                    if (!prop || !Object.hasOwn(prop, 'value')) throw Error();
-                    value = prop.value;
+                    if (prop && Object.hasOwn(prop, 'value')) value = prop.value;
+                    else if (!prop && c.construct && kind === 'attribute' &&
+                        Object.getPrototypeOf(raw) === mod[c.name].prototype) {
+                        const proto = Object.getPrototypeOf(value);
+                        if (!proto || proto === Object.prototype) throw Error();
+                        const getter = Object.getOwnPropertyDescriptor(proto, key)?.get;
+                        if (!getter) throw Error();
+                        value = getter.call(value);
+                    } else throw Error();
                 }
             }
             if (!valid(value) || JSON.stringify(value).length > 1024) throw Error();
@@ -1363,9 +1417,15 @@ def distribution(archive, files, pin=None):
         if pin is not None:
             require(pin["name"] == name and version is None and "version" in project["dynamic"], "metadata")
             version = pin["version"]
-            generated = config.get("tool", {}).get("setuptools_scm", {}).get("version_file")
-            if generated:
-                require(re.fullmatch(r"(?:[A-Za-z_]\w*/)+_version[.]py", generated)
+            tools = config.get("tool", {})
+            scm = tools.get("setuptools_scm", {})
+            hooks = tools.get("hatch", {}).get("build", {}).get("hooks", {})
+            declarations = [x for x in (scm.get("version_file"), scm.get("write_to"),
+                                         hooks.get("vcs", {}).get("version-file")) if x is not None]
+            require(len(declarations) <= 1, "metadata")
+            generated = declarations[0] if declarations else None
+            if generated is not None:
+                require(re.fullmatch(r"(?:[A-Za-z_]\w*/)+_?version[.]py", generated)
                         and generated not in files and generated.rpartition("/")[0] + "/__init__.py" in files,
                         "metadata")
         if version is None:
@@ -1385,7 +1445,7 @@ def stage_distribution(root, metadata):
     (folder / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="ascii")
     if metadata["generated"]:
         with (root / metadata["generated"]).open("x", encoding="ascii") as stream:
-            stream.write(f"__version__ = {version!r}\n")
+            stream.write(f"__version__ = version = {version!r}\n")
 
 
 def replay(archive, files, cases, images):
@@ -1393,14 +1453,14 @@ def replay(archive, files, cases, images):
     Retry staging failures and invalid batch output by source and function without increasing resource limits."""
     groups = {}
     for case in cases:
-        groups.setdefault(fingerprint(case.get("fixture")), []).append(case)
+        groups.setdefault(fingerprint([case.get("fixture"), case.get("locale")]), []).append(case)
     for group in groups.values():
         replay_batch(archive, files, group, images)
     failed = {}
     for case in cases:
         if case["status"] in ("staging_gap", "execution_gap"):
             key = (case["source"], case["name"] if case["status"] == "execution_gap" else None,
-                   fingerprint(case.get("fixture")))
+                   fingerprint([case.get("fixture"), case.get("locale")]))
             failed.setdefault(key, []).append(case)
     if len(failed) > 1:
         for group in failed.values():
@@ -1507,6 +1567,7 @@ def replay_batch(archive, files, cases, images):
             inputs = [{k: c[k] for k in ("name", "source", "args", "predicate")} for c in selected]
             for item, case in zip(inputs, selected, strict=True):
                 item["fixture"] = case.get("fixture", {})
+                item["locale"] = case.get("locale")
                 item["steps"] = case.get("steps", [])
                 item["construct"] = case.get("construct", False)
                 item["awaited"] = case.get("awaited", False)
@@ -1613,6 +1674,8 @@ def index_cases(row, result, references):
     answers = {}
     for case in result["assertions"]:
         parts = [case["source"], case["name"], case["args"]]
+        if "locale" in case:
+            parts.append({"locale": case["locale"]})
         if "fixture" in case:
             parts.append({"fixture": case["fixture"]})
         if "steps" in case:

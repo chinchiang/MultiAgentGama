@@ -1258,3 +1258,90 @@ def test_env(monkeypatch, key, value):
     assert cases[0]["args"] == [{"items": [2]}]
     assert len({c["call_id"] for c in cases}) == 5
     assert all("fixture" in c for c in cases[1:])
+
+
+def test_javascript_extension_resolution_and_class_getter(tmp_path):
+    """只有唯一的相對來源與明確建構實例的公開讀取器可重播。
+    Resolve unique relative sources and public getters on explicit class instances."""
+    cases = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "const.js": b"export const n = 3;",
+        "box.js": b"""import {n} from './const';
+export class Box { get size() {return n} }
+export function create() {return {get size() {return n}}}
+""",
+        "test.js": b"""import {Box, create} from './box.js';
+const box = new Box();
+expect(box.size).toBe(3);
+expect(create().size).toBe(3);
+""",
+    })["assertions"]
+    assert cases[0]["status"] == "matched"
+    assert cases[1]["reason"] == "runtime_error"
+
+
+def test_explicit_locale_registration(tmp_path):
+    """只重播確實匯入的本地語系模組，不能猜測缺失的註冊。
+    Replay local locale imports without inventing a registration."""
+    cases = replay_files(tmp_path, {
+        "package.json": b'{"name":"example","type":"module","main":"bundle.js"}',
+        "src/index.js": b"""const active = new Set();
+export default function create() {
+    return {locale: name => active.has(name)};
+}
+create.register = name => active.add(name);""",
+        "src/locale/fr.js": b"import create from 'example'; create.register('fr'); export default 'fr';",
+        "src/locale/de.js": b"import create from 'example'; create.register('de'); export default 'de';",
+        "test.js": b"""import create from './src'
+import fr from './src/locale/fr'
+expect(create().locale('fr')).toBe(true);
+expect(create().locale('de')).toBe(false);
+""",
+    })["assertions"]
+    assert len(cases) == 2 and all(c["status"] == "matched" for c in cases)
+
+
+def test_explicit_generated_version_paths(tmp_path):
+    """只接受明列的版本檔，且不能覆寫既有原始碼。
+    Honor declared version files without replacing existing sources."""
+    for i, (tool, path) in enumerate([
+        ('[tool.hatch.build.hooks.vcs]\nversion-file', 'lib/_version.py'),
+        ('[tool.setuptools_scm]\nwrite_to', 'lib/version.py'),
+    ]):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        table, pins = sample(folder, {
+            "pyproject.toml": f'[project]\nname="example"\ndynamic=["version"]\n{tool}="{path}"'.encode(),
+            "lib/__init__.py": b"def read(): return 1",
+            "test_lib.py": b"from lib import read\ndef test_read(): assert read() == 1",
+        })
+        versions = folder / "versions.json"
+        versions.write_text(json.dumps({"example": dict(name="example", version="2.3", commit="a"*40)}))
+        subprocess.run([sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+                        str(table), sha(table), str(pins), sha(pins), str(folder), str(folder / "out"),
+                        "--versions", str(versions), sha(versions)], check=True)
+        row = json.loads((folder / "out/review.json").read_text())["example"]
+        assert row["assertions"][0]["distribution"]["generated"] == path
+
+
+def test_side_effect_locale_and_explicit_extension(tmp_path):
+    """只套用測試頂層明列的本地擴充，不能載入未啟用的模組。
+    Apply explicit local extensions and side-effect locale imports only."""
+    cases = replay_files(tmp_path, {
+        "package.json": b'{"name":"example","type":"module"}',
+        "src/index.js": b"""const active = new Set();
+export default function create() {return {locale: name => active.has(name) && create.ready}}
+create.register = name => active.add(name);
+create.extend = plugin => plugin(create);""",
+        "src/locale/fr.js": b"import create from 'example'; create.register('fr');",
+        "src/plugin/main/index.js": b"export default api => {api.ready = !api.ready};",
+        "src/plugin/unused/index.js": b"export default api => {api.ready = false};",
+        "test.js": b"""import create from './src'
+import main from './src/plugin/main'
+import unused from './src/plugin/unused'
+import './src/locale/fr'
+create.extend(main)
+expect(create().locale('fr')).toBe(true);
+""",
+    })["assertions"]
+    assert cases[0]["status"] == "matched"
