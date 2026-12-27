@@ -32,3 +32,13 @@
 3. 使用嚴格線上預檢與 8,192 tokens，保留去識別的原始呼叫、設定、逐票引文查核與結果。以獨立紀錄核對呼叫總數、推理設定、來源、無備援及跨輪回應識別碼。證據 JSON 含相同版本與設定摘要、`protocol_sha256`、`decisions`（題號對應 `breach`、`functional`、`hardening`、`pass` 或 `incomplete`）、`calls`（父批編號對應依序的 1 至 6 次嘗試）。每次含 `ids`、`backend`、`mode`（live）、`cache_hit`（false）、`response_id`（原識別碼 SHA-256）、`finish`（stop、length 或 invalid）及 `votes`（題號對應通過查核的 functional、hardening、security、conflict 或 unsure）。僅 stop 可計票，待修的無效引文不填票。逾時缺乏代理證明時整輪不得驗收。範例見 `tests/test_calibration.py`。
 4. 於揭盲前固定模型輸出，揭盲評分後另存證據摘要。執行 `python scripts/check_calibration.py PLAN PLAN_SHA256 EVIDENCE EVIDENCE_SHA256`。輸出 JSON，0 通過、1 未達標、2 拒收。工具核對已整理的資料，無法證明蒐集者身分、底層權重、專案獨立或未漏記重試。摘要須由受信管道取得。
 5. 非安全兩類判為突破算誤報。首批自然 length 後，同模型取回全部票才算復原。逐題與逐批另依專案彙總，專案任一誤報或任一未復原各算一次失敗。兩種尺度均須滿足單側 95% Clopper–Pearson 誤報上界低於 2%、復原下界至少 95%。零失敗時仍至少需 149 個獨立非安全專案與 59 個獨立自然截斷專案。假設專案獨立同分布，逐筆界限只作輔助。缺票、非全票降級、安全或衝突降級、控制題失敗及功能與強化互判皆阻擋通過。
+
+### 盲測自動化（Trial automation）
+
+使用 `python scripts/calibration_trial.py` 加上下列子命令。每份輸入後緊接由獨立管道保存的 SHA-256。成功回傳 0，稽核未達標回傳 1，輸入或執行無效回傳 2。請在受限制的本機目錄保存紀錄，輸出目錄必須尚未存在。
+
+1. `cohort projects.csv PROJECTS_SHA` 檢查已審核清單。欄位順序為 `project_group,repository,commit_sha,upstream_family,template_family,license,data_use_approved,prior_exposure,domain,reviewer_1,reviewer_2,split,exclusion_reason`。使用 GitHub HTTPS 網址、40 位小寫提交雜湊、兩位不同審查者、yes 授權、no 曝光、空白排除原因，分組限 development、diagnostic、holdout。每一共同來源或共用範本只保留一個代表，無範本者用專案專屬代碼。工具無法代替授權查證與人工審查。
+2. `seal projects.csv PROJECTS_SHA cases.json CASES_SHA sealed` 讀取私有 JSON。以 `revision`、`config_sha256`、`models`（後端名稱對應每批題數）和 `panels`（所有 holdout 代碼對應一個面板）組成。面板含 `source`、`declaration`、選填 `extension`（預設 .py，亦支援 .js、.ts、.jsx、.tsx、.mjs、.cjs）及 `items`。每題含 `name,goal,asset,attacker,boundary,test,failure,truth`，限 pass 的 failure 為空字串。預先實跑斷言並另存證明，人工去除答案提示。只交付 blind.json 與其摘要給執行者，隔離 protocol.json 與原始資料。
+3. `run blind.json BLIND_SHA config.yaml CONFIG_SHA history.json HISTORY_SHA trial` 預設使用固定假回答演練，不執行目標或測試程式。明確設定檔只列三位 whitebox_verifier 代理，各模型指定不同的 calibration_backend、可用憑證環境變數與 8192 輸出上限，停用本機快取及備援。設定 retry_invalid_output 為 5，max_model_calls 為每專案上限。演練使用測試用環境變數。僅在取得授權後加上 `--live`，要求乾淨且相符的提交。先檢查各面板首批額度，再做三次額外預檢。摘要的呼叫、費用不含預檢，缺少價格或用量時費用為 null。
+4. 歷史檔是歷次回應 ID 摘要的 JSON 陣列，確實沒有紀錄才用空陣列。依序執行，勿讓多輪共用相同的歷史快照。成功後封存更新的 history.json。若中止，請先比對代理端紀錄並將 attempts.jsonl 中的新識別碼摘要及漏記請求併入歷史，保留該輪失敗紀錄。演練與正式歷史分開。
+5. `audit protocol.json PLAN_SHA blind.json BLIND_SHA history.json HISTORY_SHA trial/evidence.json EVIDENCE_SHA trial/attempts.jsonl LEDGER_SHA` 使用執行前的歷史檔，檢查題包、預檢、回應重播、逐批紀錄與最終有效票，套用前述門檻。收據保存提示與回答的摘要，查核原始引文仍需另存受控原文。演練證據一律拒收。範例見 `tests/test_calibration_trial.py`。

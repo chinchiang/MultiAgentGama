@@ -1714,3 +1714,40 @@ def test_singleton_invalid_envelope_cannot_loop_on_identical_prompt(tmp_path, sc
     rows = classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None)
     assert len(set(prompts)) == 3 and '{"verdicts":[' in prompts[-1]
     assert len(rows[0].hardening_votes) == 2 and gateway.live_calls_attempted == 4
+
+
+@pytest.mark.parametrize("parallel", [1, 4])
+def test_competing_triples_use_last_slot_to_avoid_repeating_a_pair(tmp_path, scripted, parallel):
+    """兩個三題父批共用五格，至少一批能逐題復原，另一批保有拆半機會。
+    Five slots for two triples guarantee one singleton sweep and a split for the other batch."""
+    import json
+    from collections import defaultdict
+    from threading import Lock
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["models"]["glm"]["classification_batch_size"] = 3
+    cfg["global"].update(max_output_tokens=8192, retry_invalid_output=5, max_model_calls=9, max_concurrent_calls=parallel)
+    calls = defaultdict(list)
+    lock = Lock()
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            votes = _defect_votes(request)
+            if request.model_alias == "glm":
+                ids = re.findall(r"BB-(\d+)", request.messages[1]["content"])
+                with lock:
+                    calls[int(ids[0]) // 3].append(len(ids))
+                if len(ids) > 1:
+                    return ModelReply("{", "length")
+            return ModelReply(json.dumps(votes), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    rows = classifier.classify([_failure(i, f"T{i}") for i in range(6)], [], [_threat(i) for i in range(6)], [], None)
+    assert sorted(calls.values()) == [[3, 1, 1, 1], [3, 1, 2]]
+    assert sum(len(row.hardening_votes) == 2 for row in rows) == 4
+    assert gateway.live_calls_attempted == 9 and gateway.invalid_calls and not gateway.budget_exhausted_calls

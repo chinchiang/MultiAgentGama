@@ -171,6 +171,7 @@ class ModelAnswer:
     reason: Optional[str] = None
     cached: bool = False
     retries_used: int = 0
+    truncated: bool = False
 
     def __post_init__(self) -> None:
         # `data` 是淺層唯讀的：回答在呼叫端之間共用（NO_ANSWER 是單一實例），任何一處都不能改到別處看到的內容
@@ -693,7 +694,7 @@ class LLMGateway:
                                  completion_tokens=None if from_cache else completion_tokens,
                                  reasoning_tokens=None if from_cache else reasoning_tokens,
                                  cost_usd=None if from_cache else call_cost)
-                    return ModelAnswer(mode="split", model=model_name, reason=booked)
+                    return ModelAnswer(mode="split", model=model_name, reason=booked, truncated=finish_reason == "length")
                 if (not single_attempt and not self.cache_only and json_output and attempt < retries
                         and (claim_retry is None or claim_retry(1))):
                     if self._reserve_live_call():

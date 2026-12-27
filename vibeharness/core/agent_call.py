@@ -144,6 +144,7 @@ class AgentReply:
     dropped: int = 0
     split_retry_available: bool = False
     retries_used: int = 0
+    truncated: bool = False
 
     @property
     def simulated(self) -> bool:
@@ -214,7 +215,8 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
     if not answer.usable and answer.mode != "partial":
         # 重問後仍無法使用：閘道已經記成 invalid 呼叫，這裡沒有 items 可對應
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
-        return AgentReply(status=answer.mode, model_name=answer.model or None, retries_used=answer.retries_used)
+        return AgentReply(status=answer.mode, model_name=answer.model or None, retries_used=answer.retries_used,
+                          truncated=answer.truncated)
     ctx = CallContext(context, simulated=answer.simulated, model_name=None if answer.simulated else answer.model)
     try:
         items, dropped = _usable_items(call, answer.data, ctx)
@@ -465,8 +467,11 @@ def ask_batch(
     defer_splits = gateway.retry_invalid_output >= 4 and (surplus >= 4 or (surplus == 3 and len(items) > 2))
     splits: List[Optional[Callable[[], AgentReply]]] = [None] * len(items)
 
+    triples: List[Optional[Tuple[_T, _T, _T]]] = [None] * len(items)
+    sweeps: set[int] = set()
+
     def finish_split(ic: AgentCall, ia: str, halves: Tuple[_T, _T], reply: AgentReply,
-                     claim: Optional[Callable[[int], bool]]) -> AgentReply:
+                     claim: Optional[Callable[[int], bool]], pos: int) -> AgentReply:
         # 只合併已對應且帶來源的發現與投票。每半的成敗獨立寫入紀錄。
         # Join mapped, attributed drafts or votes only. Both halves retain their own call records.
         # 每個首批的末段請求依序執行，共用一次額外重問，仍需取得全域額度。
@@ -502,6 +507,13 @@ def ask_batch(
             return ask(gateway, child_call, ia, system=sub.system, prompt=prompt, context=sub.context,
                        split_child=True, split_on_length=defer, single_attempt=final and not fifth_available,
                        purpose="final" if final else "split", claim_retry=claim_fifth if final else claim)
+
+        triple = triples[pos]
+        if pos in sweeps and triple:
+            pending = 1
+            votes = tuple(vote for part in triple for vote in ask_part(part, final=True).items)
+            return AgentReply(status="split", items=votes, model_name=reply.model_name,
+                              split_retry_available=fifth_available)
 
         # 至少一半可再拆時，先各問一次，讓唯一失敗的半批使用剩餘兩次額度。
         # When either half can split, try each once and pool the two remaining slots for a lone failure.
@@ -542,9 +554,13 @@ def ask_batch(
             if reply.status != "split" or halves is None:
                 return reply
             if defer_splits and claim is not None:
-                splits[pos] = partial(finish_split, ic, ia, halves, reply, claim)
+                if reply.truncated and bisect and not bisect(halves[0]):
+                    pair = bisect(halves[1])
+                    if pair and not any(bisect(part) for part in pair):
+                        triples[pos] = (halves[0], *pair)
+                splits[pos] = partial(finish_split, ic, ia, halves, reply, claim, pos)
                 return reply
-            return finish_split(ic, ia, halves, reply, claim)
+            return finish_split(ic, ia, halves, reply, claim, pos)
 
         calls.append(Call(
             agent_id=item_agent,
@@ -555,6 +571,15 @@ def ask_batch(
     logger = batch_logger or logging.getLogger("VibeHarness.AgentCall")
     replies = fan_out(gateway, calls, fallback=NO_REPLY, logger=logger)
     pending = {i: replace(calls[i], run=run) for i, run in enumerate(splits) if run is not None}
+    # 同一模型多批截斷，額度不足以每批再拆一次時，依原順序加一格直接問三個單題。
+    # For competing triples on one model, spend one extra slot per sweep in input order if not all can split twice.
+    contenders = [i for i in pending if triples[i] and replies[i].model_name]
+    if contenders and len(contenders) == len(pending) and len({replies[i].model_name for i in contenders}) == 1:
+        if len(contenders) > 1 and 0 < surplus < 2 * len(contenders):
+            for i in contenders:
+                if not claim_retry(1):
+                    break
+                sweeps.add(i)
     if pending:
         recovered = fan_out(gateway, list(pending.values()), fallback=NO_REPLY, logger=logger)
         for i, result in zip(pending, recovered, strict=True):
