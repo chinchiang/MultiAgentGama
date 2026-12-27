@@ -34,7 +34,16 @@ def sample(folder, sources=None):
             z.writestr("example-" + "a" * 40 + "/" + name, raw)
             oid = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest()
             entries.append(dict(name=name, mode=33188, type="blob", oid=oid))
-    tree = b"".join(b"100644 " + e["name"].encode() + b"\0" + bytes.fromhex(e["oid"]) for e in entries)
+    while any("/" in e["name"] for e in entries):
+        prefix = max((e["name"] for e in entries), key=lambda name: name.count("/")).rsplit("/", 1)[0]
+        children = [e for e in entries if e["name"].startswith(prefix + "/")]
+        data = b"".join(f'{e["mode"]:o} '.encode() + e["name"].split("/")[-1].encode()
+                        + bytes([0]) + bytes.fromhex(e["oid"]) for e in children)
+        subtree = hashlib.sha1(f"tree {len(data)}".encode() + bytes([0]) + data, usedforsecurity=False)
+        entries = [e for e in entries if e not in children]
+        entries.append(dict(name=prefix, mode=16384, type="tree", oid=subtree.hexdigest()))
+        entries.sort(key=lambda e: e["name"] + ("/" if e["type"] == "tree" else ""))
+    tree = b"".join(f'{e["mode"]:o} '.encode() + e["name"].encode() + b"\0" + bytes.fromhex(e["oid"]) for e in entries)
     tree_id = hashlib.sha1(f"tree {len(tree)}\0".encode() + tree, usedforsecurity=False).hexdigest()
     record = dict(nameWithOwner="acme/example", isPrivate=False, isArchived=False, isDisabled=False,
                   isTemplate=False, isFork=False, parent=None, templateRepository=None, licenseInfo={"spdxId": "MIT"},
@@ -278,13 +287,13 @@ expect(first([{"id":1}])).toBe({"id":1});
     assert [c["expected"] for c in cases] == [1, {"id": 1}, [0, True]]
 
 
-def replay_files(tmp_path, files):
+def replay_files(tmp_path, files, node_image="vibeharness-sandbox-node:latest"):
     import shutil
 
     if not shutil.which("docker"):
         pytest.skip("Docker unavailable")
     images = []
-    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+    for tag in ("vibeharness-sandbox:latest", node_image):
         info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
         if info.returncode:
             pytest.skip("Docker image unavailable")
@@ -473,3 +482,307 @@ def test_template_url_does_not_open_a_comment(tmp_path):
                           b"https://example.test" + tick + b";\nassert.strictEqual(f(1), 1);\n"),
     }))
     assert [c["args"] for c in result["assertions"]] == [[1]]
+
+
+def test_multiline_test_frameworks_and_bound_results(tmp_path):
+    """支援跨行匯入與相鄰的常數結果，不接受動態計算及已改寫的變數。
+    Accept multiline imports and adjacent constant bindings without evaluating expressions."""
+    files = {
+        "math.js": b"export function inc(n) { return n+1 }",
+        "math.spec.js": b"""import {
+  inc as add,
+} from './math';
+expect(
+  add(1)
+).toBe(2);
+const result = add(3);
+expect(result).toEqual(4);
+t.same(add(4), 5);
+it('next', () => expect(add(6)).toBe(7));
+let changed = add(8);
+changed = 5;
+expect(changed).toBe(5);
+expect(
+  add(run())
+).toBe(100);
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [(c["line"], c["expected"]) for c in cases] == [(4, 2), (8, 4), (9, 5), (10, 7)]
+
+
+def test_python_local_imports_and_unittest_predicates(tmp_path):
+    """不同測試不可共用區域匯入，也不還原已變更的中間結果。
+    Keep local imports scoped and avoid replaying modified intermediate results."""
+    files = {"even.py": b"def even(n): return n % 2 == 0",
+             "test_even.py": b"""class TestEven:
+    def test_predicate(self):
+        from even import even as check
+        self.assertTrue(check(2))
+        self.assertFalse(check(3))
+        result = check(4)
+        self.assertEqual(result, True)
+        result = False
+        assert result == False
+    def test_other(self):
+        assert check(5) == False
+"""}
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [(c["args"], c["expected"], c["predicate"]) for c in cases] == [
+        ([2], True, True), ([3], False, True), ([4], True, False)]
+
+
+def test_async_framework_checks_await_only_explicit_promises(tmp_path):
+    """明確等待完成的測試可擷取，拒絕將未等待的承諾視為回傳值。
+    Await explicit asynchronous tests without treating promises as scalar values."""
+    report = replay_files(tmp_path, {
+        "math.js": b"export async function add(n) {return n+1}",
+        "test.js": b"""import {add} from './math.js';
+await expect(add(1)).resolves.toBe(2);
+expect(await add(2)).toEqual(3);
+assert.strictEqual(await add(3), 4);
+expect(add(4)).toBe(5);
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 3 + ["unavailable"]
+
+
+def test_same_module_setup_is_replayed_inside_each_container(tmp_path):
+    """重播同一模組明確的前置呼叫，保留獨立執行及無前置的對照。
+    Replay the explicit same-module setter in isolation and retain the plain control."""
+    report = replay_files(tmp_path, {
+        "prefix.ts": b"""let x = '';
+export function setInfo(data: unknown, value: string) {x = value}
+export function getPrefix() {return x}
+""",
+        "test.ts": b"""import { setInfo, getPrefix } from './prefix';
+expect(getPrefix()).toBe('');
+setInfo(null as any, 'abc');
+expect(getPrefix()).toBe('abc');
+""",
+    })
+    first, second = report["assertions"]
+    assert first["status"] == second["status"] == "matched"
+    assert second["isolated_status"] == "matched"
+    assert first["call_id"] != second["call_id"]
+    assert second["setup"] == {"name": "setInfo", "args": [None, "abc"]}
+
+
+def test_package_metadata_and_string_subclass(tmp_path):
+    """只採用已核實的版本宣告，純字串子類別須保留原始文字。
+    Use verified package metadata and preserve the text of string subclasses."""
+    report = replay_files(tmp_path, {
+        "pyproject.toml": b'[project]\nname = "counter-example"\nversion = "1.4.2"\n',
+        "counter.py": b"""from importlib.metadata import version
+class Label(str):
+    pass
+def label():
+    return Label(version("counter-example"))
+""",
+        "test_counter.py": b"from counter import label\ndef test_label():\n    assert label() == '1.4.2'\n",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_dynamic_versions_must_match_commit_and_distribution(tmp_path):
+    """拒收其他版本及套件的動態版本紀錄。
+    Reject version records for unrelated commits and distributions."""
+    table, pins = sample(tmp_path, {
+        "pyproject.toml": b'[project]\nname = "example"\ndynamic = ["version"]\n',
+        "answer.py": b"def example(): return 4",
+        "test_answer.py": b"from answer import example\ndef test_answer():\n    assert example() == 4\n",
+    })
+    versions = tmp_path / "versions.json"
+    for index, (name, rev, expected) in enumerate([("example", "a", 0), ("example", "b", 2), ("other", "a", 2)]):
+        versions.write_text(json.dumps({"example": dict(name=name, version="1.2.dev3", commit=rev*40)}))
+        folder = tmp_path / str(index)
+        cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+               str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(folder),
+               "--versions", str(versions), sha(versions)]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        assert result.returncode == expected, result.stderr
+        if not expected:
+            row = json.loads((folder / "review.json").read_text())["example"]
+            assert row["assertions"][0]["distribution"]["version"] == "1.2.dev3"
+
+
+def test_exact_integer_results_preserve_fractional_gaps(tmp_path):
+    """精確整數可比對，非整數不得截短成整數。
+    Match exact integer-valued real numbers without truncating fractions."""
+    report = replay_files(tmp_path, {
+        "numbers_demo.py": b"from fractions import Fraction\ndef half(n): return Fraction(n, 2)",
+        "test_demo.py": b"""from numbers_demo import half
+def test_values():
+    assert half(4) == 2
+    assert half(5) == 2
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "unavailable"]
+
+
+def test_typescript_type_only_import_with_pinned_compiler(tmp_path):
+    """受信任的映像內編譯器須移除僅用於型別的匯入。
+    The image-provided compiler must elide imports used only as types."""
+    import os
+
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    report = replay_files(tmp_path, {
+        "types.ts": b"export interface User { count: number }",
+        "math.ts": (b"import {User} from './types'; export function total(n:number) {"
+                    b"const u:User = {count:n}; return u.count}"),
+        "math.test.ts": b"import {total} from './math';\nexpect(total(2)).toBe(2);",
+    }, image)
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_local_workspace_does_not_need_an_installed_copy(tmp_path):
+    """套件可引用同一封存檔中明確宣告的相依套件，不安裝外部副本。
+    Resolve declared workspace dependencies from verified local sources."""
+    report = replay_files(tmp_path, {
+        "packages/ui/package.json": b'{"name":"@demo/ui","dependencies":{"@demo/value":"workspace:*"}}',
+        "packages/ui/index.ts": b"import {n} from '@demo/value'; export function next() {return n+1}",
+        "packages/value/package.json": b'{"name":"@demo/value","main":"./index.ts"}',
+        "packages/value/index.ts": b"export const n = 1;",
+        "packages/ui/test.ts": b"import {next} from './index';\nexpect(next()).toBe(2);",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_tape_and_javascript_object_literals(tmp_path):
+    """只接受固定的物件與串列，忽略套件的描述文字和動態屬性。
+    Parse literal Tape checks, without evaluating messages, getters or computed properties."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "index.js": b"module.exports = n => n",
+        "index.test.js": b"""const test = require('tape');
+const echo = require('./index');
+t.equal(echo('abc'), 'abc', 'label');
+t.equal(echo('def'), 'def');
+t.deepEqual(echo({tags: ['a', false, null]}), {tags: ['a', false, null]}, 'copy');
+expect(echo({foo: 1})).toEqual({foo: 1});
+expect(echo({foo: run()})).toEqual({foo: 1});
+expect(echo({['a']: 1})).toEqual({a: 1});
+expect(echo({foo: 1, foo: 2})).toEqual({foo: 2});
+expect(echo({__proto__: {}})).toEqual({});
+""",
+    }))["assertions"]
+    assert [c["expected"] for c in cases] == ["abc", "def", {"tags": ["a", False, None]}, {"foo": 1}]
+
+
+def test_typescript_package_metadata_and_declared_alias(tmp_path):
+    """TypeScript 可讀取套件資訊，只解析宣告的本地路徑別名。
+    Read package metadata and resolve the exact local alias declared by the project."""
+    report = replay_files(tmp_path, {
+        "packages/demo/package.json": b'{"name":"demo","version":"1.0.1","type":"module"}',
+        "packages/demo/tsconfig.json": b'{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',
+        "packages/demo/src/add.ts": b"export function add(n:number) {return n+1}",
+        "packages/demo/src/index.ts": (b"import pkg from '../package.json'; import {add} from '@/add';"
+                                       b"export function name(n:number) {return pkg.version + add(n)}"),
+        "packages/demo/test.ts": b"import {name} from './src/index';\nexpect(name(1)).toBe('1.0.12');",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_async_python_and_unittest_collections(tmp_path):
+    """只等待顯式 await，確認串列及空值斷言語意。
+    Resolve explicit awaits, list equality and None assertions."""
+    report = replay_files(tmp_path, {
+        "reading.py": (b"async def read(n): return [n]\n"
+                       b"def stop(): return None\n"),
+        "test_reading.py": b"""from reading import read, stop
+class TestReader:
+    async def test_read(self):
+        self.assertListEqual(await read(3), [3])
+        assert await read(4) == [4]
+        self.assertIsNone(stop())
+""",
+    })
+    assert len(report["assertions"]) == 3
+    assert all(c["status"] == "matched" for c in report["assertions"])
+
+
+def test_local_index_import_and_navigation_fixture(tmp_path):
+    """支援明確的瀏覽器模擬值，還原前置狀態，不改變其他斷言。
+    Bind a literal user agent to one assertion and restore the previous state."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "index.ts": b"export function isExample() {return navigator.userAgent === 'Example/1.0'}",
+        "caller.ts": b"import { isExample } from '.'; export function called() {return isExample()}",
+        "test.ts": b"""import {called} from './caller';
+const browser =
+    "Example/1.0";
+jest.spyOn(navigator, "userAgent", "get").mockReturnValue(
+  browser
+);
+expect(called()).toBe(true);
+expect(called()).toBe(false);
+""",
+    })
+    cases = report["assertions"]
+    assert len(cases) == 2 and all(c["status"] == "matched" for c in cases)
+    assert cases[0]["call_id"] != cases[1]["call_id"]
+
+
+def test_typescript_named_package_version(tmp_path):
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module","version":"2.0.0"}',
+        "index.ts": b"import {version} from './package.json'; export function read() {return version}",
+        "test.ts": b"import {read} from './index';\nexpect(read()).toBe('2.0.0');",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_temporary_path_fixture(tmp_path):
+    """只重建空白檔案與目錄連結，避免污染下一個測試。
+    Restore a temporary command search path after one call."""
+    report = replay_files(tmp_path, {
+        "lookup.py": b"""import os, shutil
+def found():
+    return bool(os.path.islink(os.environ['PATH']) and shutil.which('demo_cmd'))
+""",
+        "tests/conftest.py": b"""def make_exes(directory, names):
+    for name in names:
+        exe = directory / name
+        exe.touch()
+        exe.chmod(0o755)
+""",
+        "tests/test_lookup.py": b"""from lookup import found
+from .conftest import make_exes
+def test_search(tmp_path, monkeypatch):
+    real = tmp_path / 'bin'
+    real.mkdir()
+    make_exes(real, ['demo_cmd'])
+    link = tmp_path / 'link'
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.delenv('EDITOR', raising=False)
+    monkeypatch.setenv('PATH', str(link))
+    assert found() == True
+def test_plain():
+    assert found() == False
+""",
+    })
+    a, b = report["assertions"]
+    assert a["status"] == b["status"] == "matched"
+    assert a["call_id"] != b["call_id"]
+
+
+def test_chai_literals_and_end_of_line_comments(tmp_path):
+    """區分 Chai 的嚴格布林值和真值判斷，略過註解內容。
+    Separate Chai boolean checks from truthiness and ignore commented checks."""
+    files = {
+        "index.js": b"module.exports = v => v;",
+        "index.test.js": b"""const echo = require('./index'); // implementation
+expect(echo('https://example.org')).to.be.ok; // truthiness
+expect(echo(false)).to.be.false;
+expect(echo(true)).to.be.true;
+expect(echo(null)).to.be.null;
+expect(echo([1])).to.deep.equal([1]);
+// expect(echo('extra')).to.be.ok;
+expect(echo(1)).not.to.be.true;
+expect(echo([2])).to.equal([2]);
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [(c["expected"], c["predicate"]) for c in cases] == [
+        (True, True), (False, False), (True, False), (None, False), ([1], False)]

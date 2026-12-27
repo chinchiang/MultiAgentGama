@@ -14,6 +14,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import tomllib
 import zipfile
 
 from calibration_trial import COLUMNS, canonical, dump
@@ -139,7 +140,8 @@ def python_cases(text, paths):
     Accept explicit imports, positional arguments and one equality comparison."""
     module = ast.parse(text)
     imports, modules = {}, {}
-    for stmt in module.body:
+
+    def register(stmt, imports, modules):
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
                 base = alias.name.replace(".", "/")
@@ -154,16 +156,24 @@ def python_cases(text, paths):
             if len(options) == 1:
                 for alias in stmt.names:
                     imports[alias.asname or alias.name] = (*options[0], stmt.module, alias.name)
+
+    for stmt in module.body:
+        register(stmt, imports, modules)
+    globals_ = imports, modules
     for fn in ast.walk(module):
-        if not isinstance(fn, ast.FunctionDef) or not fn.name.startswith("test"):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not fn.name.startswith("test"):
             continue
-        for stmt in fn.body:
+        imports, modules = (table.copy() for table in globals_)
+        for index, stmt in enumerate(fn.body):
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                register(stmt, imports, modules)
+                continue
             predicate = identity = False
             if (isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.Compare)
                     and len(stmt.test.ops) == 1 and isinstance(stmt.test.ops[0], (ast.Eq, ast.Is))):
                 identity = isinstance(stmt.test.ops[0], ast.Is)
                 target, expected = stmt.test.left, stmt.test.comparators[0]
-            elif isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.Call):
+            elif isinstance(stmt, ast.Assert) and isinstance(stmt.test, (ast.Call, ast.Await)):
                 predicate = True
                 target, expected = stmt.test, ast.Constant(True)
             elif (isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.UnaryOp)
@@ -171,13 +181,35 @@ def python_cases(text, paths):
                 predicate = True
                 target, expected = stmt.test.operand, ast.Constant(False)
             elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
-                  and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "assertEqual"
+                  and isinstance(stmt.value.func, ast.Attribute)
+                  and stmt.value.func.attr in ("assertTrue", "assertFalse", "assertIsNone")
+                  and isinstance(stmt.value.func.value, ast.Name) and stmt.value.func.value.id == "self"
+                  and len(stmt.value.args) == 1 and not stmt.value.keywords):
+                predicate = stmt.value.func.attr != "assertIsNone"
+                target = stmt.value.args[0]
+                expected = ast.Constant(stmt.value.func.attr == "assertTrue" if predicate else None)
+            elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                  and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr in
+                  ("assertEqual", "assertListEqual", "assertDictEqual")
                   and len(stmt.value.args) == 2):
                 target, expected = stmt.value.args
+                if stmt.value.func.attr == "assertListEqual" and not isinstance(expected, ast.List):
+                    continue
+                if stmt.value.func.attr == "assertDictEqual" and not isinstance(expected, ast.Dict):
+                    continue
             else:
                 continue
+            if isinstance(target, ast.Name) and index:
+                previous = fn.body[index - 1]
+                if (isinstance(previous, ast.Assign) and len(previous.targets) == 1
+                        and isinstance(previous.targets[0], ast.Name) and previous.targets[0].id == target.id
+                        and isinstance(previous.value, ast.Call)):
+                    target = previous.value
             if not isinstance(target, ast.Call) and isinstance(expected, ast.Call):
                 target, expected = expected, target
+            awaited = isinstance(target, ast.Await)
+            if awaited:
+                target = target.value
             if not isinstance(target, ast.Call) or target.keywords:
                 continue
             callee = target.func
@@ -204,7 +236,7 @@ def python_cases(text, paths):
                 if identity and value is not None and type(value) is not bool:
                     continue
                 yield dict(source=source, root=parent, module=package, name=name, args=args,
-                           expected=value, line=stmt.lineno, runtime="python", predicate=predicate)
+                           expected=value, line=stmt.lineno, runtime="python", predicate=predicate, awaited=awaited)
 
 
 _JS = (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")
@@ -219,6 +251,29 @@ _STRUCTURED = re.compile(rf"(?:expect\(({_ID}(?:\.{_ID})?)\((.*)\)\)\.(toEqual|t
                          rf"assert\.(deepStrictEqual|strictEqual)\(({_ID}(?:\.{_ID})?)\((.*)\),\s*(.*)\))\s*;?")
 
 
+_JS_TOKEN = re.compile(rf"""({_VALUE})|({_ID})(?=\s*:)|([,:\[\]{{}}\s]+)""")
+_TAPE = re.compile(r"""(?:import\s+\w+\s+from\s+['"]tape['"]|(?:const|var|let)\s+\w+\s*=\s*require\(['"]tape['"]\));?""")
+
+
+def js_data(text):
+    try:
+        return json.loads(text, object_pairs_hook=unique)
+    except json.JSONDecodeError:
+        pass
+    tokens = []
+    offset = 0
+    while offset < len(text):
+        match = _JS_TOKEN.match(text, offset)
+        require(match is not None, "literal")
+        raw, name, punctuation = match.groups()
+        if raw:
+            tokens.append(json.dumps(js_literal(raw)))
+        else:
+            tokens.append(json.dumps(name) if name else punctuation)
+        offset = match.end()
+    return json.loads("".join(tokens), object_pairs_hook=unique)
+
+
 def structured(line):
     if not ("[" in line or "{" in line) or len(line) > 1024:
         return None
@@ -229,8 +284,8 @@ def structured(line):
     if other:
         alias, params, kind, expected = name, args, other, value
     try:
-        data = json.loads("[" + params + "]", object_pairs_hook=unique)
-        result = json.loads(expected, object_pairs_hook=unique)
+        data = js_data("[" + params + "]")
+        result = js_data(expected)
         if kind in ("toBe", "strictEqual") and isinstance(result, (list, dict)):
             return None
         if "__proto__" in json.dumps([data, result]):
@@ -269,6 +324,7 @@ def js_lines(text):
                     offset += 1
                 continue
             if line.startswith("//", offset):
+                line = line[:offset]
                 break
             if line.startswith("/*", offset):
                 end = "*/"
@@ -285,11 +341,70 @@ def js_lines(text):
             end = None
 
 
-def node_cases(path, text, files):
-    """尋找本地匯入與單行純量測試。只輸出供實跑確認的候選。
-    Locate relative imports and single-line scalar checks. Emit candidates for execution only."""
-    imports, modules = {}, {}
+def statements(text):
+    """只合併連續且有界的測試敘述，不跨越註解、區塊或缺行。
+    Join bounded test statements without crossing hidden lines or blocks."""
     lines = list(js_lines(text))
+    for i, (number, line) in enumerate(lines):
+        if line.startswith(("import {", "const {", "expect(", "assert.", "t.")):
+            for j in range(i + 1, min(len(lines), i + 16)):
+                row, part = lines[j]
+                if (row != number + j - i or len(line) + len(part) >= 4096 or
+                        not (line.endswith(("(", ",", "{", "[", ".")) or part.startswith((")", "]", ".")))):
+                    break
+                line += part if part.startswith(".") else " " + part
+        yield number, line
+
+
+def framework_check(line, previous):
+    """辨識常見框架的簡單比較，僅代入緊鄰斷言的常數呼叫。
+    Normalize framework checks and inline only an immediately preceding const call."""
+    inline = re.fullmatch(r"""(?:it|test)\((?:'[^']*'|"[^"]*"),\s*\(\)\s*=>\s*(expect\(.*\))\);?""", line)
+    if inline:
+        line = inline[1]
+    chai = re.fullmatch(r"(expect\(.*\))\.to\.be\.(true|false|null|ok);?", line)
+    if chai:
+        line = chai[1] + (".toBeTruthy()" if chai[2] == "ok" else f".toBe({chai[2]})")
+    line = re.sub(r"^(expect\(.*\))\.to\.deep\.equal\(", r"\1.toStrictEqual(", line)
+    binding = re.fullmatch(rf"const\s+({_ID})\s*=\s*({_CALL});?", previous)
+    if binding and line.startswith(f"expect({binding[1]})"):
+        line = f"expect({binding[2]})" + line[len(binding[1]) + 8:]
+    line = re.sub(r"^t\.(?:same|deepEqual)\(", "assert.deepStrictEqual(", line)
+    line = re.sub(r"^expect\(\s+", "expect(", line)
+    return re.sub(r"\)\s+\)\.(?=to\w+\([^()]*\);?$)", ")).", line)
+
+
+def navigation_fixtures(lines):
+    """只還原直接相鄰且來源唯一的 userAgent 常數模擬值。
+    Restore only immediately preceding userAgent mocks with a unique literal binding."""
+    values, fixtures = {}, {}
+    for number, text in lines.items():
+        if text.startswith("const "):
+            if text.endswith("="):
+                text += lines.get(number + 1, "")
+            item = re.fullmatch(rf"const\s+({_ID})\s*=\s*({_VALUE});?", text)
+            if item:
+                value = js_literal(item[2])
+                values[item[1]] = value if item[1] not in values else None
+        if text.startswith(("jest.spyOn(", "vi.spyOn(")):
+            for size in range(1, 4):
+                sample = "".join(lines.get(n, "") for n in range(number, number + size))
+                call = re.fullmatch(rf"""(?:vi|jest)\.spyOn\(navigator,\s*['"]userAgent['"],\s*['"]get['"]\)"""
+                                    rf"""\.mockReturnValue\(\s*({_ID})\s*\);?""", sample)
+                if call and isinstance(values.get(call[1]), str):
+                    fixtures[number + size] = values[call[1]]
+                    break
+    return fixtures
+
+
+def node_cases(path, text, files):
+    """尋找本地匯入與常值測試。只輸出供實跑確認的候選。
+    Locate relative imports and literal checks. Emit candidates for execution only."""
+    imports, modules = {}, {}
+    lines = list(statements(text))
+    by_line = dict(lines)
+    agents = navigation_fixtures(by_line)
+    tape = any(_TAPE.fullmatch(line) for _, line in lines)
     strict = any(_STRICT.fullmatch(line) for _, line in lines)
     for _, line in lines:
         match = re.fullmatch(r"""\s*import\s+(.{1,200}?)\s+from\s*['"](\.[^'"]*)['"];?\s*""", line)
@@ -320,6 +435,15 @@ def node_cases(path, text, files):
                 if len(parts) <= 2 and all(re.fullmatch(_ID, part) for part in parts):
                     imports[parts[-1]] = (found[0], parts[0])
     for number, line in lines:
+        if tape and line.startswith(("t.equal(", "t.deepEqual(", "t.same(")):
+            line = line.replace("t.equal(", "t.strictEqual(", 1) if line.startswith("t.equal(") else line
+        line = framework_check(line, by_line.get(number - 1, ""))
+        if tape and line.startswith(("t.strictEqual(", "assert.deepStrictEqual(")) and not _CHECK.fullmatch(line):
+            line = re.sub(r""",\s*(?:'[^'\\]*'|"[^"\\]*")\);?$""", ")", line)
+        resolved = re.fullmatch(r"await (expect[(].*[)])\.resolves(\.to\w+[(].*[)];?)", line)
+        if resolved:
+            line = resolved[1] + resolved[2]
+        line, awaited = re.subn(r"^((?:expect|assert\.strictEqual|t\.is)[(])await\s+", r"\1", line)
         if strict and line.startswith("assert.equal("):
             line = "assert.strictEqual(" + line[len("assert.equal("):]
         predicate = re.fullmatch(r"expect[(](.*)[)][.]toBe(Truthy|Falsy)[(][)];?", line)
@@ -343,8 +467,16 @@ def node_cases(path, text, files):
             source, name = modules[obj], method
         else:
             continue
-        yield dict(source=source, name=name, args=args, expected=expected, line=number, runtime="node",
-                   predicate=bool(predicate))
+        context = {"user_agent": agents[number]} if number in agents else {}
+        prior = by_line.get(number - 1, "").removesuffix(";")
+        prior = re.sub(r"^(\w+\()null as any(?=,|\))", r"\1null", prior)
+        setup = re.fullmatch(_CALL, prior)
+        if setup and setup[1] in imports:
+            other, setter = imports[setup[1]]
+            if other == source and re.fullmatch(r"set[A-Z]\w*", setter):
+                context["setup"] = dict(name=setter, args=[js_literal(v) for v in re.findall(_VALUE, setup[2])])
+        yield dict(source=source, name=name, args=args, expected=expected, line=number, runtime="node", **context,
+                   predicate=bool(predicate), awaited=bool(awaited or resolved))
 
 
 _TEST_PATH = re.compile(r"(?i)(?:^|[/_.-])(?:tests?|spec|__tests__)(?:[/_.-]|$)")
@@ -353,6 +485,39 @@ _TEST_PATH = re.compile(r"(?i)(?:^|[/_.-])(?:tests?|spec|__tests__)(?:[/_.-]|$)"
 def location(case):
     return fingerprint([case["test"], case["line"], case["source"], case["name"], case["args"],
                         case.get("predicate", False)])
+
+
+def command_fixture(archive, files, path, text, case):
+    """只重建可靜態驗證的 pytest 空執行檔與 PATH 目錄連結。
+    Recreate only verified empty command files and a temporary PATH symlink."""
+    helper = posixpath.join(posixpath.dirname(path), "conftest.py")
+    if "make_exes" not in text or helper not in files or files[helper].file_size > 256000:
+        return
+    module = ast.parse(text)
+    if not any(ast.unparse(s) == "from .conftest import make_exes" for s in module.body if isinstance(s, ast.ImportFrom)):
+        return
+    functions = [s for s in ast.parse(archive.read(files[helper])).body
+                 if isinstance(s, ast.FunctionDef) and s.name == "make_exes"]
+    if len(functions) != 1 or functions[0].decorator_list:
+        return
+    body = functions[0].body
+    if ast.get_docstring(functions[0]) is not None:
+        body = body[1:]
+    if len(body) != 1 or ast.unparse(body[0]) != (
+            "for name in names:\n    exe = directory / name\n    exe.touch()\n    exe.chmod(493)"):
+        return
+    for fn in module.body:
+        if not (isinstance(fn, ast.FunctionDef) and len(fn.body) == 8 and fn.body[-1].lineno == case["line"]):
+            continue
+        setup = "\n".join(map(ast.unparse, fn.body[:-1]))
+        match = re.fullmatch(
+            r"(?P<real>\w+) = tmp_path / '(?P<bin>[\w-]+)'\n(?P=real)\.mkdir\(\)\n"
+            r"make_exes\((?P=real), \['(?P<command>[a-zA-Z0-9_-]{1,48})'\]\)\n"
+            r"(?P<link>\w+) = tmp_path / '(?P<alias>[\w-]+)'\n"
+            r"(?P=link)\.symlink_to\((?P=real), target_is_directory=True\)\n"
+            r"monkeypatch\.delenv\('EDITOR', raising=False\)\nmonkeypatch\.setenv\('PATH', str\((?P=link)\)\)", setup)
+        if match and match["bin"] != match["alias"] and match["real"] != match["link"]:
+            case["command"] = match["command"]
 
 
 def mine(archive, files, previous):
@@ -376,6 +541,8 @@ def mine(archive, files, previous):
                 key = (path, fingerprint(case))
                 if key not in seen and not _TEST_PATH.search(case["source"]):
                     fresh = dict(case, test=path, status="unexecuted")
+                    if path.endswith(".py"):
+                        command_fixture(archive, files, path, text, fresh)
                     priority = location(fresh)
                     if priority in wanted:
                         retained.append(fresh)
@@ -416,7 +583,25 @@ def reasons(row, pin, duplicates):
 
 
 _PYTHON = """
-import importlib, json, sys, pathlib
+import importlib, json, sys, pathlib, numbers, os, tempfile
+from contextlib import contextmanager
+@contextmanager
+def environment(c):
+    if "bin" not in c:
+        yield
+        return
+    saved = os.environ.copy()
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        link = pathlib.Path(tmp, "link")
+        link.symlink_to(pathlib.Path("/trial", c["bin"]), target_is_directory=True)
+        try:
+            os.environ.pop("EDITOR", None)
+            os.environ["PATH"] = str(link)
+            yield
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
 cases = json.loads(pathlib.Path('/trial/inputs.json').read_text())
 def valid(x, depth=0):
     if depth > 5:
@@ -434,7 +619,16 @@ for c in cases:
         m = importlib.import_module(c['module'])
         if pathlib.Path(m.__file__).resolve() != pathlib.Path('/trial', c['source']):
             raise ValueError()
-        value = getattr(m, c['name'])(*c['args'])
+        with environment(c):
+            value = getattr(m, c['name'])(*c['args'])
+        if c["awaited"]:
+            import asyncio
+            value = asyncio.run(value)
+        if isinstance(value, str) and type(value).__eq__ is str.__eq__:
+            value = str.__str__(value)
+        if type(value) not in (int, bool, float) and isinstance(value, numbers.Real):
+            if -(2**53) < value < 2**53 and value == int(value):
+                value = int(value)
         if c["predicate"] and valid(value):
             value = bool(value)
         if not valid(value) or len(json.dumps(value)) > 1024:
@@ -452,17 +646,60 @@ print(json.dumps(values))
 _NODE = """
 const fs = require('node:fs');
 const {registerHooks} = require('node:module');
+const aliases = JSON.parse(fs.readFileSync('/trial/workspace.json', 'utf8'));
+const compiler = '/node_modules/typescript/lib/typescript.js';
 if (registerHooks) registerHooks({
-    resolve(spec, context, next) {
+    load(url, context, next) {
+        if (url.startsWith('file:///trial/') && url.endsWith('/package.json?metadata')) {
+            const raw = fs.readFileSync(new URL(url), 'utf8');
+            const data = JSON.parse(raw);
+            if (typeof data.version !== 'string') throw Error();
+            return {format:'module', shortCircuit:true, source:
+                'const pkg = JSON.parse('+JSON.stringify(raw)+'); export default pkg; export const version=pkg.version;'};
+        }
+        if (!url.startsWith('file:///trial/') || !url.endsWith('.ts?compile')) return next(url, context);
+        const ts = require(compiler);
+        const {outputText, diagnostics} = ts.transpileModule(fs.readFileSync(new URL(url), 'utf8'), {
+            reportDiagnostics: true,
+            compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext}
+        });
+        if (diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) throw Error();
+        return {format:'module', source:outputText, shortCircuit:true};
+    },
+    resolve(spec, context, nextResolve) {
+        const next = (path, ctx) => {
+            const result = nextResolve(path, ctx);
+            if (context.parentURL?.endsWith('.ts?compile') && result.url.startsWith('file:///trial/') &&
+                result.url.endsWith('.ts')) return {...result, url:result.url+'?compile'};
+            if (result.url.startsWith('file:///trial/') && result.url.endsWith('/package.json')
+                && context.parentURL?.split('?')[0].endsWith('.ts') && !context.importAttributes?.type)
+                return typeof JSON.parse(fs.readFileSync(new URL(result.url), 'utf8'))?.version === 'string'
+                    ? {...result, url:result.url+'?metadata'} : {...result, importAttributes:{type:'json'}};
+            return result;
+        };
         try { return next(spec, context); }
         catch (err) {
+            if (['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(err.code)
+                && context.parentURL?.startsWith('file:///trial/') && !spec.startsWith('.')
+                && !spec.includes('..') && /^[@a-zA-Z0-9_./-]+$/.test(spec)) {
+                const from = Object.keys(aliases).sort((a,b) => b.length-a.length).find(p => context.parentURL.startsWith('file:///trial/'+p));
+                const name = from && Object.keys(aliases[from]).find(n => spec === n || spec.startsWith(n+'/'));
+                if (name) {
+                    const [prefix, main] = aliases[from][name];
+                    const suffix = spec.slice(name.length+1).replace(/^lib[/]/,'');
+                    const options = suffix ? ['src/'+suffix+'.ts','src/index-'+suffix+'.ts','src/'+suffix+'/index.ts','src/submodules/'+suffix+'/index.ts']
+                        : [main];
+                    const files = options.map(p => '/trial/'+prefix+p).filter(p => fs.statSync(p, {throwIfNoEntry:false})?.isFile());
+                    if (files.length === 1) return next('file://'+files[0], context);
+                }
+            }
             if (!['ERR_MODULE_NOT_FOUND','ERR_UNSUPPORTED_DIR_IMPORT'].includes(err.code) ||
-                !(spec.startsWith('./') || spec.startsWith('../')) ||
-                !context.parentURL?.endsWith('.ts')) throw err;
+                !(spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../')) ||
+                !context.parentURL?.split('?')[0].endsWith('.ts')) throw err;
             const base = new URL(spec, context.parentURL);
             if (!base.href.startsWith('file:///trial/') || base.search || base.hash) throw err;
             const options = spec.endsWith('.js') ? [base.href.slice(0,-3)+'.ts'] :
-                [base.href+'.ts', base.href+'/index.ts'];
+                [base.href+'.ts', base.href.replace(/[/]$/, '')+'/index.ts'];
             const found = options.filter(u => fs.statSync(new URL(u), {throwIfNoEntry:false})?.isFile());
             if (found.length !== 1) throw err;
             return next(found[0], context);
@@ -485,15 +722,34 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
 (async () => {
     const values = [];
     for (const c of cases) {
+        let restore;
         try {
-            const mod = await import('/trial/' + c.source);
-            const value = (0, mod[c.name])(...c.args);
+            if (typeof c.userAgent === 'string') {
+                const original = Object.getOwnPropertyDescriptor(navigator,'userAgent');
+                Object.defineProperty(navigator,'userAgent',{configurable:true,value:c.userAgent});
+                restore = () => original ? Object.defineProperty(navigator,'userAgent',original) : delete navigator.userAgent;
+            }
+            let mod;
+            try { mod = await import('/trial/' + c.source); }
+            catch (err) {
+                if (!(err instanceof SyntaxError) || !c.source.endsWith('.ts') ||
+                    !registerHooks || !fs.existsSync(compiler)) throw err;
+                mod = await import('/trial/' + c.source + '?compile');
+            }
+            if (c.setup) {
+                const setup = (0, mod[c.setup.name])(...c.setup.args);
+                if (setup && typeof setup.then === 'function') throw Error();
+            }
+            const raw = (0, mod[c.name])(...c.args);
+            const value = c.awaited ? await raw : raw;
             if (!valid(value) || JSON.stringify(value).length > 1024) throw Error();
             values.push([c.predicate ? Boolean(value) : value]);
         } catch (err) {
             const code = err?.code;
             values.push(['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND'].includes(code) ? 'missing_module' :
                 code === 'ENOENT' ? 'missing_file' : 'runtime_error');
+        } finally {
+            if (restore) restore();
         }
     }
     process.stdout.write(JSON.stringify(values));
@@ -538,6 +794,47 @@ def observe(root, image, runtime, count):
         return None
 
 
+def distribution(archive, files, pin=None):
+    """只讀取小型套件宣告。動態版本須從另行核對的清單取得。
+    Read small distribution declarations. Dynamic versions require a separately pinned record."""
+    info = files.get("pyproject.toml")
+    if not info or info.file_size > 65536:
+        require(pin is None, "metadata")
+        return None
+    try:
+        config = tomllib.loads(archive.read(info).decode())
+        project = config["project"]
+        name = project["name"]
+        version = project.get("version")
+        generated = None
+        if pin is not None:
+            require(pin["name"] == name and version is None and "version" in project["dynamic"], "metadata")
+            version = pin["version"]
+            generated = config.get("tool", {}).get("setuptools_scm", {}).get("version_file")
+            if generated:
+                require(re.fullmatch(r"(?:[A-Za-z_]\w*/)+_version[.]py", generated)
+                        and generated not in files and generated.rpartition("/")[0] + "/__init__.py" in files,
+                        "metadata")
+        if version is None:
+            return None
+        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", name)
+                and re.fullmatch(r"[0-9][a-zA-Z0-9._+-]{0,95}", version), "metadata")
+        return dict(name=name, version=version, generated=generated)
+    except (ValueError, KeyError, AttributeError, TypeError, RecursionError):
+        require(pin is None, "metadata")
+        return None
+
+
+def stage_distribution(root, metadata):
+    name, version = metadata["name"], metadata["version"]
+    folder = root / (re.sub(r"[-_.]+", "_", name) + "-" + version + ".dist-info")
+    folder.mkdir()
+    (folder / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="ascii")
+    if metadata["generated"]:
+        with (root / metadata["generated"]).open("x", encoding="ascii") as stream:
+            stream.write(f"__version__ = {version!r}\n")
+
+
 def replay(archive, files, cases, images):
     """整批掛載失敗時按來源拆開，維持原有資源限制。
     Retry staging failures by source without increasing resource limits."""
@@ -551,6 +848,59 @@ def replay(archive, files, cases, images):
             replay_batch(archive, files, group, images)
 
 
+def workspaces(archive, files, packages):
+    """依套件宣告選取同一版本的直接相依，遇到重名就拒絕推斷。
+    Include declared direct dependencies from the same tree. Refuse ambiguous names."""
+    manifests = {}
+    names = {}
+    for path, info in files.items():
+        if (not path.endswith("/package.json") or path.count("/") > 5 or info.file_size > 65536
+                or _TEST_PATH.search(path) or "node_modules/" in path):
+            continue
+        try:
+            record = json.loads(archive.read(info), object_pairs_hook=unique)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(record, dict) or not isinstance(record.get("name"), str):
+            continue
+        prefix = path[:-12]
+        manifests[prefix] = record
+        names.setdefault(record["name"], []).append(prefix)
+    aliases = {}
+    for source in sorted(packages):
+        config = files.get(source + "tsconfig.json")
+        if config and source and config.file_size <= 65536:
+            try:
+                text = archive.read(config).decode()
+                text = re.sub(r"(?m)^\s*//[^\n]*", "", text)
+                settings = json.loads(re.sub(r",\s*([}\]])", r"\1", text), object_pairs_hook=unique)
+                paths = settings["compilerOptions"]["paths"]
+                if paths.get("@/*") in (["./src/*"], ["src/*"]):
+                    aliases.setdefault(source, {})["@"] = [source, "src/index.ts"]
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                pass
+        project = manifests.get(source, {})
+        deps = project.get("dependencies", {})
+        if not isinstance(deps, dict):
+            continue
+        for name in deps.keys() | {project.get("name")}:
+            if len(names.get(name, [])) != 1:
+                continue
+            target = names[name][0]
+            data = manifests[target]
+            main = data.get("main", "")
+            if not isinstance(main, str):
+                continue
+            entry = main.removeprefix("./")
+            if target + entry not in files:
+                entry = "src/index.ts"
+            if not re.fullmatch(r"[\w./-]+", entry) or ".." in entry or not entry.endswith(_JS):
+                continue
+            aliases.setdefault(source, {})[name] = [target, entry]
+    packages.update(pair[0] for deps in aliases.values() for pair in deps.values())
+    return aliases
+
+
 def replay_batch(archive, files, cases, images):
     """同一專案在兩個全新容器重跑，只有兩次型別及值均一致才能核對參考值。
     Replay each project in two fresh containers. Require stable types and values before checking references."""
@@ -562,10 +912,13 @@ def replay_batch(archive, files, cases, images):
             root = Path(directory)
             require("," not in directory, "mount")
             inputs = [{k: c[k] for k in ("name", "source", "args", "predicate")} for c in selected]
-            if runtime == "python":
-                for item, case in zip(inputs, selected, strict=True):
+            for item, case in zip(inputs, selected, strict=True):
+                item["awaited"] = case.get("awaited", False)
+                if runtime == "node":
+                    item["userAgent"] = case.get("user_agent")
+                    item["setup"] = case.get("setup")
+                else:
                     item["module"] = case["module"]
-            (root / "inputs.json").write_text(json.dumps(inputs), encoding="utf-8")
             packages = set()
             if runtime == "node":
                 for item in inputs:
@@ -573,6 +926,8 @@ def replay_batch(archive, files, cases, images):
                     while parent and parent + "/package.json" not in files:
                         parent = posixpath.dirname(parent)
                     packages.add(parent + "/" if parent else "")
+                aliases = workspaces(archive, files, packages)
+                (root / "workspace.json").write_text(json.dumps(aliases), encoding="utf-8")
             total = 0
             for path, info in files.items():
                 if not re.fullmatch(r"[a-zA-Z0-9_./@+-]+", path):
@@ -601,8 +956,20 @@ def replay_batch(archive, files, cases, images):
                 for case in selected:
                     case["status"] = "staging_gap"
                 continue
+            if runtime == "python" and selected[0].get("distribution"):
+                stage_distribution(root, selected[0]["distribution"])
             for child in root.rglob("*"):
                 child.chmod(0o755 if child.is_dir() else 0o444)
+            for item, case in zip(inputs, selected, strict=True):
+                if "command" in case:
+                    folder = Path(tempfile.mkdtemp(dir=root))
+                    folder.chmod(0o755)
+                    command = folder / case["command"]
+                    command.touch(exist_ok=False)
+                    command.chmod(0o555)
+                    item["bin"] = folder.name
+            (root / "inputs.json").write_text(json.dumps(inputs), encoding="utf-8")
+            (root / "inputs.json").chmod(0o444)
             root.chmod(0o755)
             first, second = (observe(root, image, runtime, len(inputs)) for _ in range(2))
             for i, case in enumerate(selected):
@@ -649,6 +1016,14 @@ def index_cases(row, result, references):
         parts = [case["source"], case["name"], case["args"]]
         if case["predicate"]:
             parts.append("truth")
+        if case.get("awaited"):
+            parts.append("await")
+        if "setup" in case:
+            parts.append(case["setup"])
+        if "user_agent" in case:
+            parts.append({"user_agent": case["user_agent"]})
+        if "command" in case:
+            parts.append({"command": case["command"]})
         call = fingerprint(parts)
         answers.setdefault(call, set()).add(fingerprint(case["expected"]))
         case["call_id"] = call
@@ -684,6 +1059,9 @@ def review(args):
     rows = list(records)
     require(all(None not in r and None not in r.values() for r in rows), "row")
     pins = load(args.pins, args.pins_sha)
+    versions = load(*args.versions) if args.versions else {}
+    require(isinstance(versions, dict) and versions.keys() <= pins.keys(), "versions")
+    applied = set()
     baseline = load(*args.baseline) if args.baseline else {}
     require(not args.baseline or baseline.keys() == pins.keys(), "baseline")
     require(rows and len(rows) == len(pins) and pins.keys() == {r["project_group"] for r in rows}, "coverage")
@@ -697,6 +1075,8 @@ def review(args):
         key = row["project_group"]
         require(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]*", key), "id")
         pin = pins[key]
+        if key in versions:
+            require(versions[key]["commit"] == row["commit_sha"], "versions")
         blockers = reasons(row, pin, duplicates)
         result = dict(blockers=blockers, eligible=False, assertions=[], verified_files=0, tree_match=False)
         reports[key] = result
@@ -714,6 +1094,13 @@ def review(args):
                 if exact and files and not {"origin", "repository", "revision", "license"}.intersection(blockers):
                     previous = baseline[key]["assertions"] if args.baseline else []
                     result["assertions"] = mine(archive, files, previous)
+                    metadata = distribution(archive, files, versions.get(key))
+                    if key in versions and metadata:
+                        applied.add(key)
+                    if metadata:
+                        for case in result["assertions"]:
+                            if case["runtime"] == "python":
+                                case["distribution"] = metadata
                     if args.execute:
                         try:
                             replay(archive, files, result["assertions"], args.execute)
@@ -727,6 +1114,7 @@ def review(args):
         elif any(c["status"] != "matched" for c in result["assertions"]):
             blockers.append("reference")
         index_cases(row, result, references)
+    require(applied == versions.keys(), "versions")
     shared = Counter(key for members in owners.values() if len(members) > 1 for key in members)
     for key, result in reports.items():
         result["shared_source_files"] = shared[key]
@@ -735,7 +1123,8 @@ def review(args):
         result["eligible"] = not result["blockers"]
     digest = dump(folder / "review.json", reports)
     refs = dump(folder / "references.json", references)
-    return dict(images=args.execute, baseline=args.baseline[1] if args.baseline else None,
+    return dict(images=args.execute, versions=args.versions[1] if args.versions else None,
+                baseline=args.baseline[1] if args.baseline else None,
                 references=refs, reference_count=len(references),
                 registry=args.registry_sha, pins=args.pins_sha, review=digest, rows=len(rows),
                 eligible=sum(r["eligible"] for r in reports.values()),
@@ -747,6 +1136,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("registry", "registry_sha", "pins", "pins_sha", "archives", "output"):
         parser.add_argument(name)
+    parser.add_argument("--versions", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--baseline", nargs=2, metavar=("REVIEW", "SHA256"))
     parser.add_argument("--execute", nargs=2, metavar=("PYTHON_IMAGE_ID", "NODE_IMAGE_ID"))
     try:
