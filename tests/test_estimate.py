@@ -275,3 +275,16 @@ def test_classification_forecast_rejects_fractional_tokens(tmp_path):
     cfg = _config(tmp_path, model_overrides={"glm": {"classification_tokens_per_test": 0.25}})
     with pytest.raises(ConfigError, match="classification_tokens_per_test"):
         LLMGateway(cfg, execution_mode="mock")
+
+
+def test_tail_budget_changes_classification_cost_and_repeated_context(tmp_path):
+    """高分位決定題數，平均值決定預估花費。
+    Tail usage sets the width while typical usage determines the cost."""
+    cfg = _config(tmp_path, {"max_output_tokens": 8192, "retry_invalid_output": 5},
+                  {"glm": {"classification_batch_size": 3, "classification_tokens_per_test": 1700,
+                           "classification_p95_tokens_per_test": 3100}})
+    est = estimate_run(VibeHarnessCommander(config_path=cfg, execution_mode="mock"), EXAMPLES,
+                       threats_per_batch=15, failed_share=1)
+    row, = [r for r in est.by_agent if r.model_alias == "glm" and r.kinds == {CallKind.HARDENING}]
+    assert (row.calls_typical, row.calls_max, row.output_tokens_typical) == (8, 48, 27200)
+    assert row.prompt_tokens_typical >= 8 * (8000 + 2 * 1800)

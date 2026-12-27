@@ -198,7 +198,8 @@ def _system_prompt(channels: Tuple[Channel, ...], system: Tuple[str, str], nonce
 
 def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, str], prompt: Sequence[Part],
         context: Any = None, *, split_on_length: bool = False, single_attempt: bool = False,
-        split_child: bool = False, claim_retry: Optional[Callable[[int], bool]] = None) -> AgentReply:
+        split_child: bool = False, purpose: str = "initial",
+        claim_retry: Optional[Callable[[int], bool]] = None) -> AgentReply:
     """依 `call` 的宣告為 `agent_id` 問一次模型，回傳對應好的 items。
     Asks the model once for `agent_id` as `call` declares it and returns the mapped items."""
     simulated = call.simulated
@@ -208,7 +209,7 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
                               schema=call.schema,
                               simulated=(lambda alias: simulated(agent_id, alias)) if simulated else None,
                               kind=call.kind, split_on_length=split_on_length, single_attempt=single_attempt,
-                              split_child=split_child, claim_retry=claim_retry)
+                              split_child=split_child, purpose=purpose, claim_retry=claim_retry)
     if not answer.usable:
         # 重問後仍無法使用：閘道已經記成 invalid 呼叫，這裡沒有 items 可對應
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
@@ -459,7 +460,7 @@ def ask_batch(
 
     # 先替各首批保留拆半額度，再讓子批競爭剩餘的重試次數。
     # Reserve first splits across batches before children compete for deeper retries.
-    defer_splits = surplus >= 4 and gateway.retry_invalid_output >= 4
+    defer_splits = gateway.retry_invalid_output >= 4 and (surplus >= 4 or (surplus == 3 and len(items) > 2))
     splits: List[Optional[Callable[[], AgentReply]]] = [None] * len(items)
 
     def finish_split(ic: AgentCall, ia: str, halves: Tuple[_T, _T], reply: AgentReply,

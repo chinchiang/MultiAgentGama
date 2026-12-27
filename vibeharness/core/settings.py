@@ -328,7 +328,8 @@ _DISCOVERED_ALLOWED_GLOBAL_VALUES: Dict[str, Any] = {
 # variable, the AWS profile / region, and extra_params, which is passed straight to litellm
 _DISCOVERED_SENSITIVE_MODEL_KEYS = frozenset({"api_base", "base_url", "api_key_env", "aws_profile_name", "aws_region_name",
                                               "extra_params", "verifier_json_schema", "classification_batch_size",
-                                              "classification_tokens_per_test"})
+                                              "classification_tokens_per_test", "classification_p95_tokens_per_test",
+                                              "classification_concurrency", "calibration_backend"})
 # models.<alias> 裡決定「送到哪個模型」的鍵：litellm 的模型字串本身就帶供應商路由（例如 openai/...），換掉它就能把
 # 套件內設定的金鑰送到另一家供應商，所以自動發現的設定檔只能沿用同一別名的內建值
 # Keys of models.<alias> that decide which model is called: a litellm model string carries the provider routing itself
@@ -587,6 +588,7 @@ KNOWN_MODEL_KEYS = frozenset({
     "model", "fallback_model", "provider", "api_key_env", "api_base", "base_url", "aws_profile_name", "aws_region_name",
     "extra_params", "max_output_tokens", "price_per_million_input", "price_per_million_output", "send_temperature",
     "verifier_json_schema", "classification_batch_size", "classification_tokens_per_test",
+    "classification_p95_tokens_per_test", "classification_concurrency", "calibration_backend",
 })
 KNOWN_AGENT_KEYS = frozenset({"model_alias", "name", "focus", "role", "temperature"})
 
@@ -941,6 +943,10 @@ def load_settings(path: str, *, origin: Origin, overrides: Optional[Overrides] =
         scope = replace(scope, changed_since=overrides.changed_since)
     if overrides.cache_dir:
         gateway = replace(gateway, cache_dir=os.path.abspath(overrides.cache_dir))
+    if any("calibration_backend" in info for info in gateway.models.values()):
+        if gateway.cache_dir or gateway.execution_mode != "live":
+            raise ConfigError(bi("後端校準需要線上模式並停用本機快取",
+                                 "calibration_backend requires live mode without local caching"))
     if prepare_cache and gateway.cache_dir:
         gateway = replace(gateway, cache_dir=prepare_cache_dir(gateway.cache_dir))
     if overrides.cache_only:
@@ -1105,9 +1111,20 @@ def _validate_models_and_agents(models: Dict[str, Any], agents: Dict[str, Any], 
         # extra_params is merged into the request after temperature is left out, so a temperature there would put it
         # back: the two settings contradict each other (#429 review)
         extra = info.get("extra_params")
+        if "calibration_backend" in info:
+            backend = info["calibration_backend"]
+            if fallback or not isinstance(backend, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,128}", backend):
+                raise ConfigError(bi("校準需要單一後端名稱且不得設定備援",
+                                     "calibration_backend requires one backend name and no fallback_model"))
         if "classification_batch_size" in info:
             number(info["classification_batch_size"], f"models.{alias}.classification_batch_size",
                    minimum=1, maximum=5, integer=True)
+        if "classification_concurrency" in info:
+            number(info["classification_concurrency"], f"models.{alias}.classification_concurrency",
+                   minimum=1, integer=True)
+        if "classification_p95_tokens_per_test" in info:
+            number(info["classification_p95_tokens_per_test"], f"models.{alias}.classification_p95_tokens_per_test",
+                   minimum=1, integer=True)
         if "classification_tokens_per_test" in info:
             number(info["classification_tokens_per_test"], f"models.{alias}.classification_tokens_per_test",
                    minimum=1, integer=True)

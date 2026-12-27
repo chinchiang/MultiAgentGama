@@ -665,3 +665,28 @@ def test_discovered_model_cannot_change_classification_volume_or_forecast(tmp_pa
         load_settings(path, origin="discovered")
     assert "models.glm.classification_batch_size" in str(info.value)
     assert "models.glm.classification_tokens_per_test" in str(info.value)
+
+
+def test_discovered_configuration_cannot_control_calibration(tmp_path):
+    """自動發現的設定不能改動校準身分、並行或高分位。
+    Discovered settings cannot control route checks, concurrency or output tail estimates."""
+    cfg = _config()
+    additions = dict(calibration_backend="GLM-5.4", classification_p95_tokens_per_test=3000,
+                     classification_concurrency=1)
+    cfg["models"]["glm"].update(additions)
+    with pytest.raises(ConfigError) as info:
+        load_settings(_write(tmp_path, cfg, "vibeharness.yaml"), origin="discovered")
+    for key in additions:
+        assert f"models.glm.{key}" in str(info.value)
+
+
+def test_calibration_refuses_cache_override_before_creating_directory(tmp_path):
+    """啟用校準時不得使用命令列指定的本機快取。
+    A command-line cache override cannot bypass calibration checks."""
+    cfg = _config()
+    cfg["models"]["glm"].update(calibration_backend="GLM-5.4", fallback_model=None)
+    cache = tmp_path / "must-not-exist"
+    with pytest.raises(ConfigError, match="calibration_backend"):
+        load_settings(_write(tmp_path, cfg, "custom.yaml"), origin="explicit",
+                      overrides=Overrides(execution_mode="live", cache_dir=str(cache)))
+    assert not cache.exists()

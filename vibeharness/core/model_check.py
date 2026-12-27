@@ -83,7 +83,7 @@ def _check_one(gateway: LLMGateway, alias: str, model: str, agents: Tuple[str, .
                params: Dict[str, Any]) -> ModelCheck:
     """對一個候選模型送一次短請求 ／ One short request to one candidate model."""
     try:
-        reply = gateway.transport.complete(ModelRequest(
+        reply = gateway.complete_request(ModelRequest(
             agent_id=agents[0], model_alias=alias, model=model, messages=_PING, params=dict(params)))
     except Exception as e:  # 供應商錯誤就是這次檢查要回報的結果 ／ a provider error is what this check reports
         # 先遮罩整段再取第一行：金鑰不會因為被截斷而漏掉遮罩 ／ redact the whole text before taking its first line, so

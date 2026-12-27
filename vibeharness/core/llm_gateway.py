@@ -1,4 +1,8 @@
 import datetime as _dt
+from contextlib import nullcontext
+from email.utils import parsedate_to_datetime
+import random
+import time
 import hashlib
 import json
 import logging
@@ -18,7 +22,7 @@ import yaml  # noqa: F401
 from vibeharness.core.models import AgentCallRecord, CallKind
 from vibeharness.core.untrusted_io import MAX_REPORT_BYTES, read_untrusted_bytes
 # 模型呼叫走 core/transport.py 的接縫；只有那裡知道 litellm ／ model calls go through the seam in core/transport.py; only it knows litellm
-from vibeharness.core.transport import LiteLLMTransport, ModelRequest, ModelTransport, is_model_timeout
+from vibeharness.core.transport import LiteLLMTransport, ModelReply, ModelRequest, ModelTransport, is_model_timeout
 # 回答的解析與形狀檢查在 core/model_output.py；REASON_NOT_VALID_JSON 以舊名稱重新匯出
 # Parsing and shape checking of answers live in core/model_output.py; REASON_NOT_VALID_JSON is re-exported under its old name
 from vibeharness.core.model_output import (  # noqa: F401
@@ -252,6 +256,46 @@ def _dropped_items(data: Mapping[str, Any], schema: Optional[OutputSchema]) -> i
     return len(malformed) + skipped
 
 
+_TRANSIENT_HTTP = (429, 502, 503, 504)
+
+
+def _retry_delay(error: Exception) -> Optional[float]:
+    """尊重服務端等待時間，超過三十秒或無法解析時放棄本次重試。
+    Honor the server delay. Skip this retry if the wait exceeds thirty seconds or cannot be parsed."""
+    headers = getattr(getattr(error, "response", None), "headers", {}) or {}
+    value = headers.get("Retry-After", headers.get("retry-after"))
+    if value is None:
+        return random.uniform(0.5, 1.5)
+    try:
+        text = str(value).strip()
+        if text.isascii() and text.isdigit():
+            delay = float(text)
+        else:
+            when = parsedate_to_datetime(text)
+            if when.tzinfo is None:
+                return None
+            delay = max(0.0, when.timestamp() - time.time())
+        return delay if delay <= 30 else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+@dataclass(frozen=True)
+class TransportAttempt:
+    """一次可觀測的轉接器請求，不含提示、金鑰或例外文字。
+    One observable adapter request without prompts, credentials or exception text."""
+    alias: str
+    model: str
+    kind: Optional[CallKind]
+    purpose: str
+    fallback: bool
+    failed: bool
+    prompt_tokens: Optional[int]
+    completion_tokens: Optional[int]
+    reasoning_tokens: Optional[int]
+    cost_usd: Optional[float]
+
+
 class LLMGateway:
     """
     統一閘道，負責協調對異質 LLM 的呼叫（預設為 Claude、GLM、DeepSeek 與 Gemini）。
@@ -295,6 +339,12 @@ class LLMGateway:
         self.live_calls_attempted = 0
         self._budget_lock = threading.Lock()
         self._log_lock = threading.Lock()
+        self._response_ids: set[bytes] = set()
+        self._transport_log: List[TransportAttempt] = []
+        self._classification_limits = {
+            alias: threading.BoundedSemaphore(min(info["classification_concurrency"], self.max_concurrent_calls))
+            for alias, info in self.models_config.items() if "classification_concurrency" in info
+        }
         self.retry_invalid_output = self.settings.retry_invalid_output
         # 以模型 + 提示為鍵、存放可用線上回答的磁碟快取：以相同設定重新執行相同目標
         # 不需任何花費，且得到相同的回答。None 表示停用。
@@ -310,6 +360,7 @@ class LLMGateway:
         Resets per-run call log and budget counters so one gateway / Commander instance is safely reentrant (#317)."""
         with self._log_lock:
             self.call_log.clear()
+            self._transport_log.clear()
         with self._budget_lock:
             self.live_calls_attempted = 0
 
@@ -413,6 +464,7 @@ class LLMGateway:
         split_on_length: bool = False,
         single_attempt: bool = False,
         split_child: bool = False,
+        purpose: str = "initial",
         claim_retry: Optional[Callable[[int], bool]] = None,
     ) -> ModelAnswer:
         """
@@ -515,19 +567,29 @@ class LLMGateway:
                     else:
                         (raw_text, model_name, finish_reason,
                          prompt_tokens, completion_tokens, reasoning_tokens) = self._complete(
-                            agent_id, model_alias, model_info, primary_model, messages, temperature, kind
+                            agent_id, model_alias, model_info, primary_model, messages, temperature, kind,
+                            "retry" if attempt else "split" if split_child else purpose,
                         )
                 except Exception as e:
-                    if (kind == CallKind.HARDENING and is_model_timeout(e)
+                    status = getattr(e, "status_code", None)
+                    if (kind == CallKind.HARDENING and (is_model_timeout(e) or status in _TRANSIENT_HTTP)
                             and self.execution_mode == "live" and not self.cache_only):
                         # 僅重送逾時的批次一次。額度不足或再次失敗時保留其他批次及證據缺口。
                         # Retry only this batch once. Preserve siblings and record any unresolved gap.
                         reason = bi("分類請求逾時", "Classification request timed out")
-                        retry = (not single_attempt and attempt == 0 and retries > 0
+                        delay = 0.0
+                        if status in _TRANSIENT_HTTP:
+                            reason = bi(f"分類服務暫時無法使用（HTTP {status}）",
+                                        f"Classification temporarily unavailable (HTTP {status})")
+                            wait = _retry_delay(e)
+                            delay = wait if wait is not None else -1.0
+                        retry = (delay >= 0 and not single_attempt and attempt == 0 and retries > 0
                                  and (claim_retry is None or claim_retry(1)) and self._reserve_live_call())
                         self._record(agent_id, model_alias, model_name, "retried" if retry else "invalid",
                                      reason, prompt_sha256=prompt_hash, attempt=attempt, kind=kind)
                         if retry:
+                            if delay:
+                                time.sleep(delay)
                             attempt += 1
                             retries = attempt
                             continue
@@ -666,8 +728,48 @@ class LLMGateway:
             result = {"status": "ok", "message": bi(f"{agent_id} 的模擬輸出", f"Simulated output for {agent_id}")}
         return ModelAnswer(mode="simulated", model=model_name, data=result, reason=fallback_reason)
 
+    def snapshot_transport_log(self) -> List[TransportAttempt]:
+        """逐次列出可觀測請求。SDK 內部重試不可見。
+        List observable requests. SDK-internal retries are not visible."""
+        with self._log_lock:
+            return list(self._transport_log)
+
+    def complete_request(self, request: ModelRequest, purpose: str = "probe") -> ModelReply:
+        """預檢與正式請求共用校準查核。識別碼只保留摘要。
+        Apply the same calibration checks to probes and live calls. Retain only ID digests."""
+        info = self.models_config[request.model_alias]
+        reply = None
+        try:
+            limiter = self._classification_limits.get(request.model_alias) if request.kind == CallKind.HARDENING else None
+            with limiter or nullcontext():
+                reply = self.transport.complete(request)
+        finally:
+            prompt = reply.prompt_tokens if reply else None
+            completion = reply.completion_tokens if reply else None
+            record = TransportAttempt(
+                request.model_alias, request.model, request.kind, purpose, request.model != info["model"],
+                reply is None, prompt, completion, reply.reasoning_tokens if reply else None,
+                self._call_cost_usd(info, request.model, prompt, completion),
+            )
+            with self._log_lock:
+                self._transport_log.append(record)
+        expected = info.get("calibration_backend")
+        if expected:
+            if reply.backend != expected or not reply.cache_miss:
+                raise LLMGatewayError(bi("無法核實校準後端或快取未命中",
+                                         "Unverified calibration backend or cache miss"))
+            if not isinstance(reply.response_id, str) or not reply.response_id.strip():
+                raise LLMGatewayError(bi("缺少校準回應識別碼", "Missing calibration response ID"))
+            digest = hashlib.sha256(reply.response_id.encode()).digest()
+            with self._log_lock:
+                if digest in self._response_ids:
+                    raise LLMGatewayError(bi("校準回應識別碼重複", "Repeated calibration response ID"))
+                self._response_ids.add(digest)
+        return reply
+
     def _complete(self, agent_id: str, model_alias: str, model_info: Dict[str, Any], model_name: str,
-                  messages: List[Dict[str, str]], temperature: float, kind: Optional[CallKind] = None):
+                  messages: List[Dict[str, str]], temperature: float, kind: Optional[CallKind] = None,
+                  purpose: str = "initial"):
         """
         呼叫主要模型（含 litellm 自身的重試），主要模型失敗時再呼叫一次 `fallback_model`。
         API 金鑰會明確傳入，因此 litellm 預設環境變數與 `api_key_env` 不同的供應商
@@ -684,16 +786,21 @@ class LLMGateway:
             raise LLMGatewayError(bi("--cache-only 模式下不允許網路呼叫", "network calls are not allowed in --cache-only mode"))
         kwargs = self.request_params(model_info, model_name, temperature)
 
+        if kind == CallKind.HARDENING and self.execution_mode == "live":
+            kwargs["num_retries"] = 0
         candidates = [model_name] + self.model_candidates(model_alias)[1:]
         last_error: Optional[Exception] = None
         for candidate in candidates:
             try:
-                reply = self.transport.complete(ModelRequest(
+                reply = self.complete_request(ModelRequest(
                     agent_id=agent_id, model_alias=model_alias, model=candidate, messages=messages, params=dict(kwargs),
-                    kind=kind))
+                    kind=kind), purpose)
                 return (reply.text, candidate, reply.finish_reason,
                         reply.prompt_tokens, reply.completion_tokens, reply.reasoning_tokens)
             except Exception as e:
+                if (kind == CallKind.HARDENING and self.execution_mode == "live"
+                        and (is_model_timeout(e) or getattr(e, "status_code", None) in (401, 403, *_TRANSIENT_HTTP))):
+                    raise
                 last_error = e
                 logger.warning(bi(f"模型 {candidate} 失敗：{self.safe_reason(str(e))}",
                                   f"Model {candidate} failed: {self.safe_reason(str(e))}"))
@@ -764,6 +871,9 @@ class LLMGateway:
         # Reserved parameters (endpoint, credentials, timeout, retries, request content) are rejected at
         # start-up; they are filtered again here as defense in depth
         kwargs.update({k: v for k, v in (model_info.get("extra_params") or {}).items() if not is_reserved_extra_param(k)})
+        if model_info.get("calibration_backend"):
+            kwargs["num_retries"] = 0
+            kwargs["extra_headers"] = {"Cache-Control": "no-cache, no-store"}
         return kwargs
 
     def output_limit(self, model_alias: str) -> int:

@@ -135,16 +135,16 @@ def _mark_declarations(parts: List[Part], documents: Mapping[str, str], names: S
     return refs
 
 
-def _classification_call(count: int) -> AgentCall:
+def _classification_call(count: int, *, repair: bool = False) -> AgentCall:
     """衝突引文只在本次呼叫的索引範圍內解析，投票仍走共用的驗證與歸屬。
     Resolve conflict references inside this call, retaining shared vote validation and attribution."""
     call = voting_call(count, _VOTES, _requirement, (Channel.TARGET_CODE, Channel.MODEL_OUTPUT), CallKind.HARDENING,
                        logger)
     return replace(call, mapper=lambda items, ctx: map_votes(
-        items, replace(ctx, context=ctx.context[:2]), lambda item: _vote_fields(item, ctx.context[2])))
+        items, replace(ctx, context=ctx.context[:2]), lambda item: _vote_fields(item, ctx.context[2], repair)))
 
 
-def _vote_fields(item: Mapping[str, Any], refs: _References) -> Dict[str, str]:
+def _vote_fields(item: Mapping[str, Any], refs: _References, repair: bool = False) -> Dict[str, str]:
     """一張票的依據、聲稱的出處與引文（#431）；依據轉成小寫，沒有的欄位是空字串。
     A vote's basis, claimed source and quote (#431); the basis is lower-cased, and a missing field is empty."""
     fields = {key: value if isinstance(value := item.get(key), str) else ""
@@ -161,6 +161,15 @@ def _vote_fields(item: Mapping[str, Any], refs: _References) -> Dict[str, str]:
             fields["opposing_source"], fields["opposing_quote"] = refs[pair[1]]
         else:
             fields["opposing_quote"] = ""
+    elif repair and "quote_ref" in item and fields["basis"] == ATTACKER_MODEL:
+        ref = item["quote_ref"]
+        prefix = f"{parse_index(item.get('index'))}."
+        if (isinstance(ref, str) and ref.startswith(prefix) and ref in refs
+                and fields["source"] == refs[ref][0] and "quote" not in item
+                and isinstance(item.get("reason"), str) and item["reason"].strip()):
+            fields["quote"] = refs[ref][1]
+        else:
+            fields["quote"] = ""
     return fields
 
 
@@ -213,10 +222,11 @@ class HardeningClassifier:
     def _batch_size(self, alias: str) -> int:
         """低輸出額度下，保留推理與引用兩段宣告所需的空間。
         Leave room for reasoning and paired citations under smaller output limits."""
-        cap = self.gateway.models_config[alias].get("classification_batch_size")
-        if cap is not None:
-            return int(cap)
-        return 5 if self.gateway.output_limit(alias) <= 8192 else TESTS_PER_CALL
+        info = self.gateway.models_config[alias]
+        limit = self.gateway.output_limit(alias)
+        cap = int(info.get("classification_batch_size", 5 if limit <= 8192 else TESTS_PER_CALL))
+        tail = info.get("classification_p95_tokens_per_test")
+        return min(cap, max(1, limit // int(tail))) if tail else cap
 
     def plan(self, failures: float, declaration_tokens: int = 0) -> List[PlannedCalls]:
         """依各驗證者的輸出上限分批。情境失敗數已排除不能分類的底線測試，末批按整批估算。
@@ -296,7 +306,11 @@ class HardeningClassifier:
                 and asked >= FLOOR_MIN_VERIFIERS):
             # 先完成所有拆批，保留已取得的票。每批最多補缺票或重查引文一次。
             # After splitting, keep completed votes. Use at most one spare retry for missing votes or citations.
-            for (agent, indices, batch), reply in zip(jobs, replies, strict=True):
+            # 額度不足時先補最多缺票，再重查引文。同分維持原順序。
+            # Recover the largest missing groups before citation checks. Preserve order on ties.
+            ordered = sorted(zip(jobs, replies, strict=True),
+                             key=lambda pair: len(pair[1].items) - len(pair[0][1]) if pair[1].split_retry_available else 0)
+            for (agent, indices, batch), reply in ordered:
                 if (reply.status != "live" and not reply.split_retry_available) or reply.retries_used >= self.gateway.retry_invalid_output:
                     continue
                 limit = self.gateway.max_model_calls
@@ -314,7 +328,7 @@ class HardeningClassifier:
                             "\nOnly missing votes remain. Restart indices at 0. Check impact without recomputing values."
                         )]
                         extra = ask(self.gateway, _classification_call(len(missing)), agent, system=inp.system,
-                                    prompt=prompt, context=inp.context, single_attempt=True)
+                                    prompt=prompt, context=inp.context, single_attempt=True, purpose="missing")
                         if extra.status == "live" and extra.model_name == reply.model_name:
                             for idx, fresh in extra.items:
                                 if fresh.model_name and fresh.model_name not in seen[idx]:
@@ -337,10 +351,12 @@ class HardeningClassifier:
                     "For a boundary quote copy one exact sentence from the named source. Preserve Unicode "
                     "punctuation, especially the right single quotation mark (U+2019) versus ASCII apostrophe (U+0027). "
                     "For a declaration, copy the document path from its heading, never the code path. "
+                    "For a tagged declaration you may omit quote and supply quote_ref (e.g. \"0.1\" for "
+                    "index 0), exact source path and reason. Use only a line proving this operation’s boundary. "
                     "If unsupported, vote unsure."
                 )]
-                repair = ask(self.gateway, _classification_call(len(retry)), agent, system=inp.system,
-                             prompt=prompt, context=inp.context, single_attempt=True)
+                repair = ask(self.gateway, _classification_call(len(retry), repair=True), agent, system=inp.system,
+                             prompt=prompt, context=inp.context, single_attempt=True, purpose="citation")
                 if repair.status != "live" or repair.model_name != reply.model_name:
                     continue
                 for idx, replacement in repair.items:

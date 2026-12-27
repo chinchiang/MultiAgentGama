@@ -11,7 +11,7 @@ An adapter that fails raises, and the gateway tries the next candidate. This mod
 litellm exists."""
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol
 
 from vibeharness.core.i18n import bi
@@ -67,6 +67,9 @@ class ModelReply:
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
     reasoning_tokens: Optional[int] = None
+    backend: Optional[str] = None
+    cache_miss: bool = False
+    response_id: Optional[str] = field(default=None, repr=False)
 
 
 class ModelTransport(Protocol):
@@ -110,9 +113,15 @@ class LiteLLMTransport:
         completion_tokens = _int_or_none(getattr(usage, "completion_tokens", None)) if usage is not None else None
         details = getattr(usage, "completion_tokens_details", None) if usage is not None else None
         reasoning_tokens = _int_or_none(getattr(details, "reasoning_tokens", None)) if details is not None else None
+        hidden = getattr(response, "_hidden_params", None)
+        headers = hidden.get("additional_headers") if isinstance(hidden, dict) else None
+        headers = headers if isinstance(headers, dict) else {}
         return ModelReply(
-            choice.message.content or "",
-            finish_reason if isinstance(finish_reason, str) else None,
+            text=choice.message.content or "",
+            finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+            backend=headers.get("x-litellm-model-name"),
+            cache_miss=headers.get("x-litellm-cache-hit") == "false",
+            response_id=getattr(response, "id", None),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             reasoning_tokens=reasoning_tokens,
