@@ -408,3 +408,68 @@ expect(values()).toEqual([]);
     assert len(result["assertions"]) == 4
     assert all(c["status"] == "matched" for c in result["assertions"])
     assert "conflicting_reference" not in result["blockers"]
+
+
+def test_staging_gap_does_not_block_other_targets(tmp_path):
+    """個別目標不能掛載時，同批其他來源仍應執行。
+    An unstaged target must not suppress other verified modules."""
+    report = replay_files(tmp_path, {
+        "index.js": b"module.exports = n => n+1",
+        "odd name.js": b"module.exports = n => n",
+        "test.js": b"""const plus = require('./index.js');
+const other = require('./odd name.js');
+assert.strictEqual(plus(1), 2);
+assert.strictEqual(other(1), 1);
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "staging_gap"]
+
+
+def test_pinned_baseline_keeps_late_direct_assertions(tmp_path):
+    """前輪的斷言即使排序在後面也應保留，結果與答案不得沿用。
+    Reserve previously sampled assertions without carrying forward their status."""
+    files = {
+        "answer.py": b"def plus(n): return n + 1",
+        "test_answer.py": (b"from answer import plus\ndef test_direct():\n"
+                           + b"".join(f"    assert plus({n}) == {n+1}\n".encode() for n in range(100))),
+    }
+    table, pins = sample(tmp_path, files)
+    initial = run(tmp_path, (table, pins))
+    assert len(initial["assertions"]) == 80
+    baseline = tmp_path / "baseline.json"
+    previous = dict(initial["assertions"][0], line=102, args=[99], expected=999, status="matched")
+    baseline.write_text(json.dumps({"example": {"assertions": [previous]}}))
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "out"),
+           "--baseline", str(baseline), sha(baseline)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "out/review.json").read_text())["example"]
+    assert len(report["assertions"]) == 80
+    late, = [c for c in report["assertions"] if c["args"] == [99]]
+    assert late["status"] == "unexecuted" and late["expected"] == 100
+
+
+def test_backtick_in_string_does_not_hide_real_checks(tmp_path):
+    """引號內的反引號不應遮蔽真正的檢查，樣板字串內的假斷言仍須忽略。
+    A quoted backtick must not hide checks or expose template contents."""
+    tick = bytes([96])
+    result = run(tmp_path, sample(tmp_path, {
+        "index.js": b"module.exports = n => n",
+        "index.test.js": (b"const f = require('./index');\nconst quoted = '" + tick +
+                          b"';\nassert.strictEqual(f(1), 1);\nconst sample = " + tick +
+                          b"\nassert.strictEqual(f(2), 2);\n" + tick + b";\n"),
+    }))
+    assert [c["args"] for c in result["assertions"]] == [[1]]
+
+
+def test_template_url_does_not_open_a_comment(tmp_path):
+    """樣板字串的網址不會讓後續斷言被誤認為註解。
+    Slashes inside template URLs cannot hide subsequent checks."""
+    tick = bytes([96])
+    result = run(tmp_path, sample(tmp_path, {
+        "index.js": b"module.exports = n => n",
+        "index.test.js": (b"const f = require('./index');\nconst url = " + tick +
+                          b"https://example.test" + tick + b";\nassert.strictEqual(f(1), 1);\n"),
+    }))
+    assert [c["args"] for c in result["assertions"]] == [[1]]

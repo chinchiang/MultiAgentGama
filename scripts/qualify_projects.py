@@ -255,20 +255,34 @@ def js_lines(text):
     Skip block comments and template strings without shifting locations."""
     end = None
     for number, line in enumerate(text.splitlines(), 1):
-        if end:
-            if end in line:
-                end = None
-            continue
-        if "/*" in line:
-            if "*/" not in line.partition("/*")[2]:
+        hidden = end is not None
+        offset = 0
+        while offset < len(line):
+            char = line[offset]
+            if end:
+                if line.startswith(end, offset):
+                    offset += len(end)
+                    end = None
+                elif end != "*/" and char == chr(92):
+                    offset += 2
+                else:
+                    offset += 1
+                continue
+            if line.startswith("//", offset):
+                break
+            if line.startswith("/*", offset):
                 end = "*/"
-            continue
-        if chr(96) in line:
-            if line.count(chr(96)) % 2:
-                end = chr(96)
-            continue
-        if len(line) <= 4096:
+                hidden = True
+                offset += 2
+                continue
+            if char in ("'", '"', chr(96)):
+                end = char
+                hidden |= char == chr(96)
+            offset += 1
+        if not hidden and len(line) <= 4096:
             yield number, line.strip()
+        if end in ("'", '"') and not line.endswith(chr(92)):
+            end = None
 
 
 def node_cases(path, text, files):
@@ -336,10 +350,21 @@ def node_cases(path, text, files):
 _TEST_PATH = re.compile(r"(?i)(?:^|[/_.-])(?:tests?|spec|__tests__)(?:[/_.-]|$)")
 
 
-def mine(archive, files):
-    cases = []
+def location(case):
+    return fingerprint([case["test"], case["line"], case["source"], case["name"], case["args"],
+                        case.get("predicate", False)])
+
+
+def mine(archive, files, previous):
+    """優先保留舊樣本的位置和輸入，從本輪原始碼重新讀取答案。
+    Prioritize previous locations and inputs. Always read expectations from the current source."""
+    retained, cases = [], []
+    wanted = {location(c) for c in previous}
+    tests = {c["test"] for c in previous}
     seen = set()
     for path in sorted(files):
+        if len(retained) + len(cases) >= 80 and path not in tests:
+            continue
         info = files[path]
         if info.file_size > 256000 or not _TEST_PATH.search(path):
             continue
@@ -350,13 +375,20 @@ def mine(archive, files):
             for case in (python_cases(text, files) if path.endswith(".py") else node_cases(path, text, files)):
                 key = (path, fingerprint(case))
                 if key not in seen and not _TEST_PATH.search(case["source"]):
-                    seen.add(key)
-                    cases.append(dict(case, test=path, status="unexecuted"))
-                if len(cases) >= 80:
-                    return cases
+                    fresh = dict(case, test=path, status="unexecuted")
+                    priority = location(fresh)
+                    if priority in wanted:
+                        retained.append(fresh)
+                        wanted.remove(priority)
+                        seen.add(key)
+                    elif len(cases) < 80:
+                        cases.append(fresh)
+                        seen.add(key)
+                if len(retained) >= 80 or (not wanted and len(retained) + len(cases) >= 80):
+                    return (retained + cases)[:80]
         except (ValueError, SyntaxError, RecursionError, OverflowError):
             continue
-    return cases
+    return (retained + cases)[:80]
 
 
 def reasons(row, pin, duplicates):
@@ -507,6 +539,19 @@ def observe(root, image, runtime, count):
 
 
 def replay(archive, files, cases, images):
+    """整批掛載失敗時按來源拆開，維持原有資源限制。
+    Retry staging failures by source without increasing resource limits."""
+    replay_batch(archive, files, cases, images)
+    failed = {}
+    for case in cases:
+        if case["status"] == "staging_gap":
+            failed.setdefault(case["source"], []).append(case)
+    if len(failed) > 1:
+        for group in failed.values():
+            replay_batch(archive, files, group, images)
+
+
+def replay_batch(archive, files, cases, images):
     """同一專案在兩個全新容器重跑，只有兩次型別及值均一致才能核對參考值。
     Replay each project in two fresh containers. Require stable types and values before checking references."""
     for runtime, image in zip(("python", "node"), images, strict=True):
@@ -639,6 +684,8 @@ def review(args):
     rows = list(records)
     require(all(None not in r and None not in r.values() for r in rows), "row")
     pins = load(args.pins, args.pins_sha)
+    baseline = load(*args.baseline) if args.baseline else {}
+    require(not args.baseline or baseline.keys() == pins.keys(), "baseline")
     require(rows and len(rows) == len(pins) and pins.keys() == {r["project_group"] for r in rows}, "coverage")
     duplicates = Counter((k, canonical(r[k])) for r in rows for k in COLUMNS[:5])
     folder = Path(args.output)
@@ -665,7 +712,8 @@ def review(args):
                     for code in source_fingerprints(archive, files):
                         owners.setdefault(code, set()).add(key)
                 if exact and files and not {"origin", "repository", "revision", "license"}.intersection(blockers):
-                    result["assertions"] = mine(archive, files)
+                    previous = baseline[key]["assertions"] if args.baseline else []
+                    result["assertions"] = mine(archive, files, previous)
                     if args.execute:
                         try:
                             replay(archive, files, result["assertions"], args.execute)
@@ -687,7 +735,8 @@ def review(args):
         result["eligible"] = not result["blockers"]
     digest = dump(folder / "review.json", reports)
     refs = dump(folder / "references.json", references)
-    return dict(images=args.execute, references=refs, reference_count=len(references),
+    return dict(images=args.execute, baseline=args.baseline[1] if args.baseline else None,
+                references=refs, reference_count=len(references),
                 registry=args.registry_sha, pins=args.pins_sha, review=digest, rows=len(rows),
                 eligible=sum(r["eligible"] for r in reports.values()),
                 tree_matches=sum(r["tree_match"] for r in reports.values()),
@@ -698,6 +747,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("registry", "registry_sha", "pins", "pins_sha", "archives", "output"):
         parser.add_argument(name)
+    parser.add_argument("--baseline", nargs=2, metavar=("REVIEW", "SHA256"))
     parser.add_argument("--execute", nargs=2, metavar=("PYTHON_IMAGE_ID", "NODE_IMAGE_ID"))
     try:
         print(json.dumps(review(parser.parse_args()), sort_keys=True))

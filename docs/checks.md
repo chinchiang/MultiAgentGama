@@ -38,6 +38,7 @@
 分組前執行 `python scripts/qualify_projects.py REGISTRY REGISTRY_SHA PINS PINS_SHA ARCHIVES OUTPUT`。沿用下方 CSV，每個指定版本準備一份 GitHub 封存檔 `PROJECT_GROUP.zip`。兩份輸入摘要均須獨立保存。PINS 以專案群組為鍵，值為 GitHub GraphQL 儲存庫紀錄，含 `nameWithOwner,isPrivate,isArchived,isDisabled,isTemplate,isFork,parent,templateRepository,licenseInfo{spdxId}` 與提交的 `object{oid tree{oid entries{name mode oid}}}`。範例見 `tests/test_qualify_projects.py`。
 預設只檢查原始碼。請在可拋棄的 Linux 主機加上 `--execute PYTHON_IMAGE_ID NODE_IMAGE_ID`，指定受信任的本機沙箱映像 SHA-256 識別碼。每種執行環境均斷網整批重跑兩次，吻合的呼叫再各自單獨重跑兩次，不安裝相依套件。每個專案最多採用 80 個來自 Python 測試或 JavaScript、TypeScript 單行斷言的常值呼叫。須人工複核匯入、註解、測試前置設定、模擬物件與狀態。同一實作可能重複犯錯或偽造輸出。
 Python 另支援 pytest 常值參數表前 40 列、反向相等與布林身分比較。兩種環境皆支援有大小限制的串列、字串鍵物件與真值測試，等值比較會檢查巢狀型別。JavaScript 支援匯入別名和嚴格斷言模組。TypeScript 使用 Node 型別轉換，從 .ts 檔案匯入的相對路徑若缺失，僅在本地 .ts 目標唯一時重試。Python 可讀取與套件模組同目錄或與模組同名的小型 JSON 資源。請檢查資源是否洩漏答案。相依套件須另行建入受信任的映像。缺少模組、檔案與執行錯誤仍記為缺口。
+重跑時可加上 `--baseline REVIEW SHA256`，傳入相同專案識別碼的前次 review.json 與獨立保存的摘要。在每案 80 題限制內優先保留測試路徑、行號、函式、比較方式與輸入相符的項目，重新擷取期望值並實測。多個來源整批掛載失敗時，以相同限制按來源分開重試。
 共用來源標記會列出相同程式檔的雙方，範圍為 512 至 256000 位元組的指定 Python 與 JS/TS 副檔名，排除常見測試及發行目錄。分組前須查明重複原因。此篩檢無法證明來源獨立性或授權。
 限制新建輸出目錄的存取權限。回傳 0 表示完成報告，2 表示命令失敗。請檢查 review.json 中的排除原因與覆蓋缺口。只有四次吻合且該呼叫沒有相衝期望值的項目，才會在 references.json 暫列為通過。兩份檔案均不得傳給模型。納入前由兩名審查者確認權限、來源獨立性、過往曝光與標籤。結果分歧仍須查證。
 
