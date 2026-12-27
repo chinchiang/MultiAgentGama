@@ -245,6 +245,9 @@ def estimate_run(
             f"Hardening classification: {en_count} / {plan.per_call} per call"))
         # 五題混合契約首答平均約四千 token，包含推理，單次不得超過模型上限。
         # Five-item mixed contracts averaged about 4k output tokens including reasoning, bounded by the model cap.
+        per_test = gateway.models_config[plan.model_alias].get("classification_tokens_per_test")
+        if per_test is not None and plan.per_call is not None:
+            classification.output_tokens_typical = classification.calls_typical * plan.per_call * per_test
         output_cap = classification.calls_typical * gateway.output_limit(plan.model_alias)
         classification.output_tokens_typical = min(classification.output_tokens_typical, output_cap)
         est.by_agent.append(classification)

@@ -934,3 +934,116 @@ def test_only_recheck_a_failed_functional_citation_with_one_spare_call(tmp_path,
         assert a.is_functional_failure == (correct and cap == 3)
         assert a.is_security_exploit_confirmed != a.is_functional_failure
         assert b.is_security_exploit_confirmed and len(a.hardening_votes) == len(b.hardening_votes) == 2
+
+
+def test_glm_classification_batch_override_matches_plan(tmp_path, scripted):
+    """三題上限只套用於指定模型，包含末批並保留其他模型的五題批次。
+    Apply the three-item cap only to the selected model, including the short final batch."""
+    cfg = load_config()
+    cfg["global"].update(max_output_tokens=8192, max_model_calls=5)
+    cfg["models"]["glm"]["classification_batch_size"] = 3
+    transport = scripted({"whitebox_verifier_*": _defect_votes})
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=transport)
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    assert {p.model_alias: (p.calls, p.per_call) for p in classifier.plan(8)} == {"glm": (3, 3), "gemini": (2, 5)}
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(8)], [], [_threat(i) for i in range(8)], [], None)
+    assert all(len(r.hardening_votes) == 2 for r in out)
+    assert sorted((r.model_alias, len(_LISTED_RE.findall(r.messages[1]["content"]))) for r in transport.requests) == [
+        ("gemini", 3), ("gemini", 5), ("glm", 2), ("glm", 3), ("glm", 3)]
+
+
+@pytest.mark.parametrize("bad", [None, False, 0, -1, 6, 2.5, "3"])
+def test_invalid_classification_cap_is_rejected(tmp_path, bad):
+    from vibeharness.core.settings import ConfigError
+
+    cfg = load_config()
+    cfg["models"]["glm"]["classification_batch_size"] = bad
+    with pytest.raises(ConfigError, match="classification_batch_size"):
+        LLMGateway(write_config(tmp_path, cfg), execution_mode="mock")
+
+
+def test_split_classifier_recovers_only_missing_votes_without_replacing_dissent(tmp_path, scripted):
+    """截斷後保留已完成的反對票，只取回缺票，無效紀錄仍可稽核。
+    Keep completed dissent and invalid records while recovering only missing votes."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(max_output_tokens=8192, retry_invalid_output=5, max_model_calls=6)
+    attempts = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            user = request.messages[1]["content"]
+            data = _defect_votes(request)
+            if request.model_alias == "glm":
+                attempts.append(re.findall(r"BB-\d+", user))
+                if len(attempts) in (1, 3, 4):
+                    return ModelReply("{", "length")
+                for v in data["verdicts"]:
+                    v["reason"] = str(len(attempts))
+            return ModelReply(json.dumps(data), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(3)], [], [_threat(i) for i in range(3)], [], None)
+    assert len(attempts) == 5 and attempts[-1] == ["BB-1", "BB-2"]
+    assert [v.reason for r in out for v in r.hardening_votes if v.model_alias == "glm"] == ["2", "5", "5"]
+    assert all(r.is_security_exploit_confirmed and len(r.hardening_votes) == 2 for r in out)
+    assert gateway.invalid_calls and gateway.live_calls_attempted == 6
+
+
+def test_split_citation_check_preserves_the_original_boundary_and_model(tmp_path, scripted):
+    """拆批後仍可由同一模型逐字更正一份引文，維持全票門檻。
+    Allow the same model to correct one citation after a split without relaxing unanimity."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(max_output_tokens=8192, retry_invalid_output=5, max_model_calls=5)
+    quote = "Only the current member’s screen displays this result."
+    calls = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            user = request.messages[1]["content"]
+            source = "SECURITY.md"
+            if request.model_alias == "glm":
+                calls.append(user)
+                if len(calls) == 1:
+                    return ModelReply("{", "length")
+                if len(calls) == 2:
+                    source = "display.py"
+            votes = [dict(index=int(i), verdict="functional", basis="attacker_model", source=source, quote=quote)
+                     for i in _LISTED_RE.findall(user)]
+            return ModelReply(json.dumps({"verdicts": votes}), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(3)], [], [_threat(i) for i in range(3)], [], None,
+                              Declarations(texts={"SECURITY.md": quote}))
+    assert len(calls) == 4 and "BB-0" in calls[-1] and "BB-1" not in calls[-1]
+    assert "Declaration document SECURITY.md" in calls[-1] and "copy the document path" in calls[-1]
+    assert all(r.is_functional_failure and len(r.hardening_votes) == 2 for r in out)
+
+
+def test_unpromised_rejection_is_not_a_broken_behavior_or_declaration_conflict(scripted):
+    """只有測試要求拒絕時，不能把正常接受誤判為功能失敗或宣告衝突。
+    A test-only demand for rejection does not establish a broken promise or opposing declarations."""
+    quote = "The preview accepts all positive counts without a limit."
+    vote = dict(index=0, verdict="hardening", basis="never_promised", source="SECURITY.md", quote=quote)
+    transport = scripted({"*": {"verdicts": [vote]}})
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    result, = classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None, Declarations(texts={"SECURITY.md": quote}))
+    assert result.is_hardening_recommendation and not result.is_functional_failure
+    for system, _ in transport.prompts():
+        assert "A test expectation is not a declaration" in system
+        assert "acceptance is documented and the test alone demands rejection" in system
+        assert '"verdict":"hardening","basis":"never_promised"' in system

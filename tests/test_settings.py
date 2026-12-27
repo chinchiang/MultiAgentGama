@@ -653,3 +653,15 @@ def test_response_cache_lookup_refuses_symlinks_and_invalid_keys(tmp_path):
     cache = ResponseCache(str(cache_dir))
     assert cache.lookup("../secret") is None
     assert cache.lookup(valid_key) is None
+
+
+def test_discovered_model_cannot_change_classification_volume_or_forecast(tmp_path):
+    """目標專案不得縮小批次增加請求，或調低輸出預估。
+    Discovered model settings cannot increase call volume or understate estimated output."""
+    cfg = _config()
+    cfg["models"]["glm"].update(classification_batch_size=3, classification_tokens_per_test=100)
+    path = _write(tmp_path, cfg, "vibeharness.yaml")
+    with pytest.raises(ConfigError) as info:
+        load_settings(path, origin="discovered")
+    assert "models.glm.classification_batch_size" in str(info.value)
+    assert "models.glm.classification_tokens_per_test" in str(info.value)

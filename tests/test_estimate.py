@@ -257,3 +257,21 @@ def test_small_classifier_batches_price_repeated_context_and_warn_on_retry_budge
     assert model["cost_usd"] == round((model["prompt_tokens"] + 2 * model["output_tokens"]) / 1e6, 4)
     assert est.calls_typical <= 200 < est.calls_max
     assert any("max_model_calls=200" in w for w in est.warnings)
+
+
+@pytest.mark.parametrize(("per_test", "expected"), [(100, 1500), (4000, 40960)])
+def test_calibrated_classification_output_respects_per_model_cap(tmp_path, per_test, expected):
+    """依三題批次及每題預測計價，每次仍以模型輸出上限封頂。
+    Price three-item batches by calibrated output per test, bounded by each request's model cap."""
+    cfg = _config(tmp_path, {"max_output_tokens": 8192, "retry_invalid_output": 5},
+                  {"glm": {"classification_batch_size": 3, "classification_tokens_per_test": per_test}})
+    est = estimate_run(VibeHarnessCommander(config_path=cfg, execution_mode="mock"), EXAMPLES,
+                       threats_per_batch=15, failed_share=1)
+    row, = [r for r in est.by_agent if r.model_alias == "glm" and r.kinds == {CallKind.HARDENING}]
+    assert (row.calls_typical, row.calls_max, row.output_tokens_typical) == (5, 30, expected)
+
+
+def test_classification_forecast_rejects_fractional_tokens(tmp_path):
+    cfg = _config(tmp_path, model_overrides={"glm": {"classification_tokens_per_test": 0.25}})
+    with pytest.raises(ConfigError, match="classification_tokens_per_test"):
+        LLMGateway(cfg, execution_mode="mock")

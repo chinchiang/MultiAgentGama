@@ -140,6 +140,7 @@ class AgentReply:
     # How many items of the answer's list were dropped as unusable (those that are not objects plus objects that do not
     # fit the schema); the same count the gateway writes into the call record, which the gate reads (#406)
     dropped: int = 0
+    split_retry_available: bool = False
 
     @property
     def simulated(self) -> bool:
@@ -522,7 +523,8 @@ def ask_batch(
                         drafts.extend(ask_part(part, final=True).items)
                 else:
                     drafts.extend(child.items)
-            return AgentReply(status="split", items=tuple(drafts))
+            return AgentReply(status="split", items=tuple(drafts), model_name=reply.model_name,
+                              split_retry_available=fifth_available and ic.kind == CallKind.HARDENING)
 
         calls.append(Call(
             agent_id=item_agent,
