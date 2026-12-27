@@ -6,7 +6,7 @@ from collections import Counter
 import csv
 import hashlib
 import io
-from itertools import chain
+from itertools import chain, islice, product
 import json
 from pathlib import Path
 import re
@@ -83,17 +83,19 @@ def inspect_tree(archive, revision, tree):
     return dirs[""] == roots, verified, checks
 
 
-def literal(node, depth=0):
+def literal(node, depth=0, scope=None):
+    if scope and isinstance(node, ast.Name) and node.id in scope:
+        return literal(scope[node.id], depth)
     require(depth <= 5, "depth")
     if isinstance(node, ast.List):
         require(len(node.elts) <= 32, "array")
-        return [literal(item, depth + 1) for item in node.elts]
+        return [literal(item, depth + 1, scope) for item in node.elts]
     if isinstance(node, ast.Dict):
         require(len(node.keys) <= 32, "object")
         pairs = []
         for key, item in zip(node.keys, node.values, strict=True):
             require(isinstance(key, ast.Constant) and isinstance(key.value, str), "key")
-            pairs.append((literal(key, depth + 1), literal(item, depth + 1)))
+            pairs.append((literal(key, depth + 1), literal(item, depth + 1, scope)))
         return unique(pairs)
     require(isinstance(node, (ast.Constant, ast.UnaryOp)), "scalar")
     value = ast.literal_eval(node)
@@ -106,12 +108,19 @@ def literal(node, depth=0):
 
 
 def bindings(fn):
-    """僅解析單一靜態參數表，拒絕間接夾具及參數重寫。
-    Accept one literal parameter table without indirect fixtures or rebinding."""
+    """最多組合三張無重名的靜態表，總計四十列。
+    Combine up to three disjoint literal tables and cap the product at forty rows."""
     yield {}
-    if len(fn.decorator_list) != 1:
+    if not 1 <= len(fn.decorator_list) <= 3:
         return
-    dec = fn.decorator_list[0]
+    tables = [list(parameter_rows(fn, dec)) for dec in reversed(fn.decorator_list)]
+    for parts in islice(product(*tables), 40):
+        row = {k: v for part in parts for k, v in part.items()}
+        if len(row) == sum(map(len, parts)):
+            yield row
+
+
+def parameter_rows(fn, dec):
     if not (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
             and dec.func.attr == "parametrize" and isinstance(dec.func.value, ast.Attribute)
             and dec.func.value.attr == "mark" and isinstance(dec.func.value.value, ast.Name)
@@ -162,6 +171,128 @@ def local_literals(fn, index):
     return values
 
 
+def test_statements(fn):
+    """只展開單一斷言與固定列數的迴圈。
+    Expand only single-assertion loops over literal rows."""
+    for index, stmt in enumerate(fn.body):
+        if not isinstance(stmt, ast.For):
+            yield index, stmt, None
+            continue
+        if (stmt.orelse or len(stmt.body) != 1 or not isinstance(stmt.body[0], ast.Assert)
+                or not isinstance(stmt.iter, (ast.List, ast.Tuple))):
+            continue
+        single = isinstance(stmt.target, ast.Name)
+        fields = [stmt.target] if single else getattr(stmt.target, "elts", [])
+        names = [x.id for x in fields if isinstance(x, ast.Name)]
+        if not names or len(names) > 32 or len(set(names)) != len(fields):
+            continue
+        for row in stmt.iter.elts[:40]:
+            values = [row] if single else getattr(row, "elts", []) if isinstance(row, (ast.List, ast.Tuple)) else []
+            if len(values) != len(fields):
+                continue
+            try:
+                for value in values:
+                    literal(value)
+            except (ValueError, TypeError, SyntaxError):
+                continue
+            yield index, stmt.body[0], dict(zip(names, values, strict=True))
+
+
+def python_result(target, fn, start, modules):
+    """回溯相鄰指派與公開成員，僅記錄可在容器重播的步驟。
+    Trace adjacent bindings and public result operations for container replay."""
+    steps = []
+    for _ in range(8):
+        if isinstance(target, ast.Name) and start:
+            stmt = fn.body[start - 1]
+            if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == target.id):
+                break
+            target = stmt.value
+            start -= 1
+        elif isinstance(target, ast.Subscript):
+            key = literal(target.slice)
+            require((type(key) is int and 0 <= key <= 1024) or isinstance(key, str), "index")
+            steps.append(["index", key])
+            target = target.value
+        elif isinstance(target, ast.Attribute):
+            require(not target.attr.startswith("_"), "attribute")
+            steps.append(["attribute", target.attr])
+            target = target.value
+        elif isinstance(target, ast.Call) and isinstance(target.func, ast.Attribute):
+            callee = target.func
+            if isinstance(callee.value, ast.Name) and callee.value.id in modules:
+                break
+            require(not callee.attr.startswith("_") and not target.keywords and len(target.args) <= 8, "method")
+            steps.append(["method", callee.attr, [literal(arg) for arg in target.args]])
+            target = callee.value
+        else:
+            break
+    require(len(steps) <= 5 and len(json.dumps(steps)) <= 1024, "steps")
+    return target, start, steps[::-1]
+
+
+def terminal_fixture(fn, start, scope):
+    """只接受完整的終端機模擬或明列的色彩環境變數。
+    Recognize complete terminal mocks or literal color control variables."""
+    if not any(a.arg == "monkeypatch" for a in fn.args.args):
+        return {}
+    prefix = fn.body[:start]
+    if ast.get_docstring(fn) is not None:
+        prefix = prefix[1:]
+    if not 1 <= len(prefix) <= 8:
+        return {}
+    if any(not isinstance(s, ast.Assert) for s in prefix[3:]):
+        return {}
+    if len(prefix) == 1:
+        expr = prefix[0]
+        if isinstance(expr, ast.Expr) and isinstance(expr.value, ast.Call):
+            call = expr.value
+            if ast.unparse(call.func) == "monkeypatch.setenv" and len(call.args) == 2 and not call.keywords:
+                key = literal(call.args[0], scope=scope)
+                if key not in ("NO_COLOR", "FORCE_COLOR", "ANSI_COLORS_DISABLED"):
+                    return {}
+                value = literal(call.args[1], scope=scope)
+                if type(value) is str and chr(0) not in value:
+                    return {"env": {key: value}}
+        return {}
+    if len(prefix) < 3:
+        return {}
+    patterns = (r"monkeypatch.setattr\(os, 'isatty', lambda fd: (\w+)\)",
+                r"monkeypatch.setattr\('sys.stdout.isatty', lambda: (\w+)\)",
+                r"monkeypatch.setattr\('sys.stdout.fileno', lambda: (1)\)")
+    matches = [re.fullmatch(pattern.replace(".", r"\."), ast.unparse(stmt))
+               for pattern, stmt in zip(patterns, prefix[:3], strict=True)]
+    if all(matches) and matches[0][1] == matches[1][1]:
+        name = matches[0][1]
+        value = literal(ast.parse(name, mode="eval").body, scope=scope)
+        if type(value) is bool:
+            return {"tty": value}
+    return {}
+
+
+def proxy_fixture(lines, start):
+    """僅允許同一測試內明列的代理設定，不傳遞其他環境值。
+    Accept only explicit proxy controls within one test."""
+    values = {}
+    for i in range(start - 1, max(0, start - 32), -1):
+        line = lines.get(i)
+        if line is None:
+            break
+        if not line or _CHECK.fullmatch(line):
+            continue
+        if re.fullmatch(rf"(?:it|test)\({_VALUE},\s*\(\)\s*=>\s*\{{", line):
+            return {"env": values} if values else {}
+        match = re.fullmatch(rf"process\.env\.([A-Za-z_]+)\s*=\s*({_VALUE});?", line)
+        if not match or match[1].lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+            break
+        value = js_literal(match[2])
+        if type(value) is not str or "@" in value or chr(0) in value:
+            break
+        values.setdefault(match[1], value)
+    return {}
+
+
 def python_cases(text, paths):
     """只採用明確匯入、常值引數與單一等值比較。
     Accept explicit imports, literal arguments and one equality comparison."""
@@ -191,7 +322,7 @@ def python_cases(text, paths):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not fn.name.startswith("test"):
             continue
         imports, modules = (table.copy() for table in globals_)
-        for index, stmt in enumerate(fn.body):
+        for index, stmt, loop in test_statements(fn):
             if isinstance(stmt, (ast.Import, ast.ImportFrom)):
                 register(stmt, imports, modules)
                 continue
@@ -226,16 +357,13 @@ def python_cases(text, paths):
                     continue
             else:
                 continue
-            start = index
-            while isinstance(target, ast.Name) and start > max(0, index - 8):
-                previous = fn.body[start - 1]
-                if not (isinstance(previous, ast.Assign) and len(previous.targets) == 1
-                        and isinstance(previous.targets[0], ast.Name) and previous.targets[0].id == target.id
-                        and isinstance(previous.value, (ast.Call, ast.Name, ast.Await))):
-                    break
-                target = previous.value
-                start -= 1
-            if not isinstance(target, ast.Call) and isinstance(expected, ast.Call):
+            if isinstance(target, ast.Name) and isinstance(expected, ast.Call):
+                target, expected = expected, target
+            try:
+                target, start, steps = python_result(target, fn, index if loop is None else 0, modules)
+            except (TypeError, ValueError, SyntaxError):
+                continue
+            if not steps and not isinstance(target, ast.Call) and isinstance(expected, ast.Call):
                 target, expected = expected, target
             awaited = isinstance(target, ast.Await)
             if awaited:
@@ -256,7 +384,12 @@ def python_cases(text, paths):
                 continue
             nodes = [*target.args, *(kw.value for kw in target.keywords), expected]
             local = {}
-            if any(isinstance(n, ast.Name) for n in nodes):
+            if loop is not None:
+                if any(isinstance(x, ast.Name) and x.id in loop for x in ast.walk(callee)):
+                    continue
+                rows = [loop]
+            elif (any(isinstance(x, ast.Name) for n in nodes for x in ast.walk(n))
+                  or any(a.arg == "monkeypatch" for a in fn.args.args)):
                 local = local_literals(fn, start)
                 rows = bindings(fn)
             else:
@@ -264,7 +397,8 @@ def python_cases(text, paths):
             for row in rows:
                 try:
                     scope = {**row, **local}
-                    *inputs, value = [literal(scope.get(n.id, n) if isinstance(n, ast.Name) else n) for n in nodes]
+                    fixture = terminal_fixture(fn, start, scope)
+                    *inputs, value = [literal(n, scope=scope) for n in nodes]
                     args = inputs[:len(target.args)]
                     kwargs = dict(zip(names, inputs[len(args):], strict=True))
                 except (ValueError, TypeError, SyntaxError):
@@ -275,6 +409,8 @@ def python_cases(text, paths):
                     continue
                 yield dict(source=source, root=parent, module=package, name=name, args=args,
                            expected=value, line=stmt.lineno, runtime="python", predicate=predicate, awaited=awaited,
+                           **({"fixture": fixture} if fixture else {}),
+                           **({"steps": steps} if steps else {}),
                            **({"kwargs": kwargs} if kwargs else {}))
 
 
@@ -597,6 +733,39 @@ def each_checks(lines):
             continue
 
 
+def loop_checks(lines):
+    """只追蹤緊鄰的常值表，不呼叫迭代器或使用未驗證的回呼。
+    Reuse literal table parsing without executing iterators or callbacks."""
+    for number, line in lines.items():
+        if not line.startswith("for"):
+            continue
+        loop = re.fullmatch(r"for\s*\(const\s+\[([\w$, ]+)\]\s+of\s+(.+)\)\s*\{", line)
+        if not loop or lines.get(number + 2) != "}":
+            continue
+        table = loop[2]
+        if re.fullmatch(_ID, table):
+            header = re.compile(rf"const\s+{re.escape(table)}\s*=\s*(\[.*\]);?")
+            combined = ""
+            for i in range(number - 1, max(0, number - 49), -1):
+                if not lines.get(i) or len(combined) + len(lines[i]) > 8192:
+                    break
+                combined = lines[i] + " " + combined if combined else lines[i]
+                binding = header.fullmatch(combined)
+                if binding:
+                    table = binding[1]
+                    break
+        if not re.match(r"\[\s*\[", table) or not table.endswith("]"):
+            continue
+        try:
+            rows = js_data(re.sub(r",\s*\]$", "]", table))
+            if not isinstance(rows, list) or not all(isinstance(row, list) for row in rows):
+                continue
+        except (ValueError, TypeError, RecursionError):
+            continue
+        yield from each_checks({number: f"test.each({table})('loop', ({loop[1]}) => {{",
+                                number + 1: lines.get(number + 1, ""), number + 2: "});"})
+
+
 def receiver_setup(obj, start, lines):
     """還原同一物件的啟用呼叫及最多兩次陣列快照。
     Restore one enable call and up to two array snapshots on the same receiver."""
@@ -613,6 +782,48 @@ def receiver_setup(obj, start, lines):
                         receiver=True, snapshots=reads[::-1])
         break
     return None
+
+
+_JS_MEMBER = re.compile(rf"(?:\.({_ID})(?:\(([^()]*)\))?|\[(0|[1-9][0-9]{{0,2}})\])")
+_JS_RESULT = re.compile(rf"expect\((new )?({_ID}(?:\([^()]*\))?)"
+                        r"((?:\.|\[).*)\)\.(toBe|toStrictEqual|toEqual)\((.*)\);?")
+
+
+def js_result(line, previous):
+    """只解析固定索引、公開屬性及常值方法呼叫。
+    Accept static indices, public properties and literal method arguments only."""
+    result = _JS_RESULT.fullmatch(line)
+    if not result:
+        return line, {}
+    construct, base, tail, comparison, expected = result.groups()
+    if "(" not in base:
+        binding = re.fullmatch(rf"const\s+{re.escape(base)}\s*=\s*(new )?({_ID}\(.*\));?", previous)
+        if not binding or construct:
+            return line, {}
+        construct, base = binding.groups()
+    steps = []
+    while tail and len(steps) < 5:
+        member = _JS_MEMBER.match(tail)
+        if not member:
+            return line, {}
+        name, params, index = member.groups()
+        if index is not None:
+            steps.append(["index", int(index)])
+        elif name.startswith("_") or name in ("constructor", "prototype"):
+            return line, {}
+        elif params is None:
+            steps.append(["attribute", name])
+        else:
+            if not re.fullmatch(_CALL, "f(" + params + ")"):
+                return line, {}
+            args = [js_literal(v) for v in re.findall(_VALUE, params)]
+            if len(args) > 8:
+                return line, {}
+            steps.append(["method", name, args])
+        tail = tail[member.end():]
+    if tail or len(json.dumps(steps)) > 1024:
+        return line, {}
+    return f"expect({base}).{comparison}({expected})", dict(steps=steps, construct=bool(construct))
 
 
 def node_cases(path, text, files, entries):
@@ -665,10 +876,11 @@ def node_cases(path, text, files, entries):
                 parts = re.split(r"\s*:\s*" if "require(" in line else r"\s+as\s+", name.strip())
                 if len(parts) <= 2 and all(re.fullmatch(_ID, part) for part in parts):
                     imports[parts[-1]] = (found[0], parts[0])
-    for number, line in chain(lines, each_checks(by_line)):
+    for number, line in chain(lines, each_checks(by_line), loop_checks(by_line)):
         if tape and line.startswith(("t.equal(", "t.deepEqual(", "t.same(")):
             line = line.replace("t.equal(", "t.strictEqual(", 1) if line.startswith("t.equal(") else line
-        line, start = indirect_result(framework_check(positive_check(line, assume)), number, by_line)
+        line, access = js_result(framework_check(positive_check(line, assume)), by_line.get(number - 1, ""))
+        line, start = indirect_result(line, number, by_line)
         if tape and line.startswith(("t.strictEqual(", "assert.deepStrictEqual(")) and not _CHECK.fullmatch(line):
             line = re.sub(r""",\s*(?:'[^'\\]*'|"[^"\\]*")\);?$""", ")", line)
         line = bound_arguments(line, start, by_line)
@@ -699,7 +911,12 @@ def node_cases(path, text, files, entries):
             source, name = modules[obj], method
         else:
             continue
-        context = {"user_agent": agents[number]} if number in agents else {}
+        context = access
+        fixture = proxy_fixture(by_line, start)
+        if fixture:
+            context["fixture"] = fixture
+        if number in agents:
+            context["user_agent"] = agents[number]
         if method == "disable" and imports.get(obj) == (source, "default") and modules.get(obj) == source:
             state = receiver_setup(obj, start, by_line)
             if state:
@@ -720,7 +937,8 @@ _TEST_PATH = re.compile(r"(?i)(?:^|[/_.-])(?:tests?|spec|__tests__)(?:[/_.-]|$)"
 
 def location(case):
     return fingerprint([case["test"], case["line"], case["source"], case["name"], case["args"],
-                        case.get("predicate", False), list(case.get("kwargs", {}).items())])
+                        case.get("predicate", False), list(case.get("kwargs", {}).items()),
+                        case.get("steps"), case.get("construct")])
 
 
 def command_fixture(archive, files, path, text, case):
@@ -756,7 +974,37 @@ def command_fixture(archive, files, path, text, case):
             case["command"] = match["command"]
 
 
-def mine(archive, files, previous):
+def test_kind(path, text):
+    """依測試檔名、型別專用標記及執行期語法分類。無法確定時留待複核。
+    Classify test signals conservatively and retain ambiguous files for review."""
+    if path.endswith((".d.ts", ".d.cts", ".d.mts", ".test-d.ts", ".test-d.mts", ".test-d.cts")):
+        return "compile_only"
+    if not text.strip():
+        return "not_applicable"
+    if path.endswith(".py"):
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            return "unknown"
+        if any(isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and x.name.startswith("test")
+               for x in ast.walk(tree)):
+            return "runtime"
+        if all(isinstance(x, (ast.Import, ast.ImportFrom, ast.Pass)) for x in tree.body):
+            return "not_applicable"
+    else:
+        source = "\n".join(line for _, line in js_lines(text) if line)
+        if re.search(r"\b(?:test|it|expect|describe|assert|assume|tape|suite)(?:\.\w+)*\s*\(", source):
+            return "runtime"
+        if re.search(r"""\bfrom\s*['"](?:tsd|type-assertions)['"]""", source) or (
+                path.endswith((".type.test.ts", ".types.test.ts")) and "import type " in source):
+            return "compile_only"
+        if source and all(re.fullmatch(rf"export\s+const\s+{_ID}\s*=\s*(?:\(\)\s*=>\s*)?{_VALUE};?", line)
+                          for line in source.splitlines()):
+            return "not_applicable"
+    return "unknown"
+
+
+def mine(archive, files, previous, kinds=None):
     """優先保留舊樣本的位置和輸入，從本輪原始碼重新讀取答案。
     Prioritize previous locations and inputs. Always read expectations from the current source."""
     retained, cases = [], []
@@ -765,15 +1013,29 @@ def mine(archive, files, previous):
     tests = {c["test"] for c in previous}
     seen = set()
     for path in sorted(files):
-        if len(retained) + len(cases) >= 80 and path not in tests:
-            continue
         info = files[path]
-        if info.file_size > 256000 or not _TEST_PATH.search(path):
+        if not _TEST_PATH.search(path):
             continue
-        if not path.endswith((".py", *_JS)):
+        if not path.endswith((".py", *_JS, ".tsx", ".jsx")):
             continue
         try:
-            text = archive.read(info).decode("utf-8")
+            if info.file_size > 256000:
+                if kinds is not None:
+                    kinds["unknown"] += 1
+                continue
+            try:
+                text = archive.read(info).decode("utf-8")
+            except UnicodeDecodeError:
+                if kinds is not None:
+                    kinds["unknown"] += 1
+                continue
+            kind = test_kind(path, text)
+            if kinds is not None:
+                kinds[kind] += 1
+            if kind in ("compile_only", "not_applicable") or path.endswith((".tsx", ".jsx")):
+                continue
+            if len(retained) + len(cases) >= 80 and (path not in tests or not wanted):
+                continue
             for case in (python_cases(text, files) if path.endswith(".py") else node_cases(path, text, files, entries)):
                 key = (path, fingerprint(case))
                 if key not in seen and not _TEST_PATH.search(case["source"]):
@@ -791,7 +1053,7 @@ def mine(archive, files, previous):
                         cases.append(fresh)
                         seen.add(key)
                 if len(retained) >= 80 or (not wanted and len(retained) + len(cases) >= 80):
-                    return (retained + cases)[:80]
+                    break
         except (ValueError, SyntaxError, RecursionError, OverflowError):
             continue
     return (retained + cases)[:80]
@@ -826,6 +1088,18 @@ import importlib, json, sys, pathlib, numbers, os, tempfile
 from contextlib import contextmanager
 @contextmanager
 def environment(c):
+    fixture = c["fixture"]
+    if fixture:
+        from unittest.mock import patch
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "tty" in fixture:
+                stack.enter_context(patch.object(os, "isatty", lambda fd: fixture["tty"]))
+                stack.enter_context(patch.object(sys.stdout, "isatty", lambda: fixture["tty"]))
+                stack.enter_context(patch.object(sys.stdout, "fileno", lambda: 1))
+            yield
+        return
     if "bin" not in c:
         yield
         return
@@ -852,6 +1126,15 @@ def valid(x, depth=0):
     return type(x) in (str, int, bool, type(None))
 
 sys.path[:0] = ['/trial/src', '/trial']
+if cases[0].get("workspace"):
+    import importlib.util
+    class Members:
+        @staticmethod
+        def find_spec(fullname, path, target=None):
+            source = cases[0]["workspace"].get(fullname)
+            if source:
+                return importlib.util.spec_from_file_location(fullname, pathlib.Path('/trial', source))
+    sys.meta_path.insert(0, Members)
 values = []
 for c in cases:
     try:
@@ -860,9 +1143,17 @@ for c in cases:
             raise ValueError()
         with environment(c):
             value = getattr(m, c['name'])(*c['args'], **c['kwargs'])
-        if c["awaited"]:
-            import asyncio
-            value = asyncio.run(value)
+            if c["awaited"]:
+                import asyncio
+                value = asyncio.run(value)
+            for step in c["steps"]:
+                kind, key = step[:2]
+                if kind == "index":
+                    value = value[key]
+                elif kind == "attribute":
+                    value = getattr(value, key)
+                else:
+                    value = getattr(value, key)(*step[2])
         if isinstance(value, str) and type(value).__eq__ is str.__eq__:
             value = str.__str__(value)
         if type(value) not in (int, bool, float) and isinstance(value, numbers.Real):
@@ -962,6 +1253,7 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
     const values = [];
     for (const c of cases) {
         let restore;
+        const saved = new Map();
         try {
             if (typeof c.userAgent === 'string') {
                 const original = Object.getOwnPropertyDescriptor(navigator,'userAgent');
@@ -975,6 +1267,10 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                     !registerHooks || !fs.existsSync(compiler)) throw err;
                 mod = await import('/trial/' + c.source + '?compile');
             }
+            for (const [key, value] of Object.entries(c.fixture.env ?? {})) {
+                saved.set(key, process.env[key]);
+                process.env[key] = value;
+            }
             const receiver = c.setup?.receiver ? mod.default : undefined;
             if (c.setup) {
                 const setup = c.setup.receiver ? receiver[c.setup.name](...c.setup.args) :
@@ -985,8 +1281,16 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                 if (!Array.isArray(receiver[key])) throw Error();
                 [...receiver[key]];
             }
-            const raw = c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
-            const value = c.awaited ? await raw : raw;
+            const raw = c.construct ? new mod[c.name](...c.args) : c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
+            let value = c.awaited ? await raw : raw;
+            for (const [kind, key, args] of c.steps) {
+                if (kind === 'method') value = value[key](...args);
+                else {
+                    const prop = Object.getOwnPropertyDescriptor(value, key);
+                    if (!prop || !Object.hasOwn(prop, 'value')) throw Error();
+                    value = prop.value;
+                }
+            }
             if (!valid(value) || JSON.stringify(value).length > 1024) throw Error();
             values.push([c.predicate ? Boolean(value) : value]);
         } catch (err) {
@@ -994,6 +1298,10 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
             values.push(['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND'].includes(code) ? 'missing_module' :
                 code === 'ENOENT' ? 'missing_file' : 'runtime_error');
         } finally {
+            for (const [key, value] of saved) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
             if (restore) restore();
         }
     }
@@ -1083,11 +1391,16 @@ def stage_distribution(root, metadata):
 def replay(archive, files, cases, images):
     """整批掛載失敗或輸出無效時按來源與函式拆開，維持原有資源限制。
     Retry staging failures and invalid batch output by source and function without increasing resource limits."""
-    replay_batch(archive, files, cases, images)
+    groups = {}
+    for case in cases:
+        groups.setdefault(fingerprint(case.get("fixture")), []).append(case)
+    for group in groups.values():
+        replay_batch(archive, files, group, images)
     failed = {}
     for case in cases:
         if case["status"] in ("staging_gap", "execution_gap"):
-            key = (case["source"], case["name"] if case["status"] == "execution_gap" else None)
+            key = (case["source"], case["name"] if case["status"] == "execution_gap" else None,
+                   fingerprint(case.get("fixture")))
             failed.setdefault(key, []).append(case)
     if len(failed) > 1:
         for group in failed.values():
@@ -1147,6 +1460,40 @@ def workspaces(archive, files, packages):
     return aliases
 
 
+def python_workspace(archive, files):
+    """只公開根專案與成員都明確宣告的套件，不加入整個工作區目錄。
+    Expose only explicitly linked member packages without extending the search path."""
+    def manifest(path):
+        if path not in files or files[path].file_size > 65536:
+            return {}
+        return tomllib.loads(archive.read(files[path]).decode())
+
+    packages = {}
+    try:
+        uv = manifest("pyproject.toml")["tool"]["uv"]
+        members = uv["workspace"]["members"]
+        sources = uv["sources"]
+        if not isinstance(members, list) or len(members) > 128 or not isinstance(sources, dict):
+            return {}
+        for folder in members:
+            if not isinstance(folder, str) or not re.fullmatch(r"(?:[\w-]+/)*[\w-]+", folder):
+                continue
+            name = manifest(folder + "/pyproject.toml").get("project", {}).get("name")
+            if not isinstance(name, str) or sources.get(name) != {"workspace": True}:
+                continue
+            package = name.replace("-", "_")
+            path = f"{folder}/{package}/__init__.py"
+            if not package.isidentifier() or path not in files or _TEST_PATH.search(path):
+                continue
+            if package in packages or any(prefix + package + suffix in files
+                                          for prefix in ("", "src/") for suffix in (".py", "/__init__.py")):
+                return {}
+            packages[package] = path
+    except (KeyError, ValueError, AttributeError, TypeError, RecursionError):
+        return {}
+    return packages
+
+
 def replay_batch(archive, files, cases, images):
     """同一專案在兩個全新容器重跑，只有兩次型別及值均一致才能核對參考值。
     Replay each project in two fresh containers. Require stable types and values before checking references."""
@@ -1159,6 +1506,9 @@ def replay_batch(archive, files, cases, images):
             require("," not in directory, "mount")
             inputs = [{k: c[k] for k in ("name", "source", "args", "predicate")} for c in selected]
             for item, case in zip(inputs, selected, strict=True):
+                item["fixture"] = case.get("fixture", {})
+                item["steps"] = case.get("steps", [])
+                item["construct"] = case.get("construct", False)
                 item["awaited"] = case.get("awaited", False)
                 if runtime == "node":
                     item["userAgent"] = case.get("user_agent")
@@ -1166,6 +1516,8 @@ def replay_batch(archive, files, cases, images):
                 else:
                     item["module"] = case["module"]
                     item["kwargs"] = case.get("kwargs", {})
+            if runtime == "python":
+                inputs[0]["workspace"] = python_workspace(archive, files)
             packages = set()
             if runtime == "node":
                 for item in inputs:
@@ -1261,6 +1613,10 @@ def index_cases(row, result, references):
     answers = {}
     for case in result["assertions"]:
         parts = [case["source"], case["name"], case["args"]]
+        if "fixture" in case:
+            parts.append({"fixture": case["fixture"]})
+        if "steps" in case:
+            parts.append({"steps": case["steps"], "construct": case.get("construct", False)})
         if "kwargs" in case:
             parts.append({"kwargs": list(case["kwargs"].items())})
         if case["predicate"]:
@@ -1342,7 +1698,9 @@ def review(args):
                         owners.setdefault(code, set()).add(key)
                 if exact and files and not {"origin", "repository", "revision", "license"}.intersection(blockers):
                     previous = baseline[key]["assertions"] if args.baseline else []
-                    result["assertions"] = mine(archive, files, previous)
+                    kinds = dict(runtime=0, compile_only=0, not_applicable=0, unknown=0)
+                    result["assertions"] = mine(archive, files, previous, kinds)
+                    result["test_kinds"] = kinds
                     metadata = distribution(archive, files, versions.get(key))
                     if key in versions and metadata:
                         applied.add(key)

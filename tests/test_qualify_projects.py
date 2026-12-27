@@ -1058,3 +1058,203 @@ assert.deepStrictEqual(third, 'three');
     assert first["isolated_status"] == second["isolated_status"] == "matched"
     assert first["call_id"] != second["call_id"]
     assert "setup" not in third and third["status"] != "matched"
+
+
+def test_bounded_loop_rows_and_structured_arguments(tmp_path):
+    """只展開有界常值列與單一斷言，不執行產生器或改寫。
+    Expand bounded literal rows with one check and no generators or mutation."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.py": b"def read(data): return data['items'][0]",
+        "test_lib.py": b"""from lib import read
+def test_data():
+    for n, expected in [(1, 1), (2, 2), (source(), 3)]:
+        assert read({'items': [n]}) == expected
+    for n in factory():
+        assert read({'items': [n]}) == 9
+    for n in [3]:
+        n += 1
+        assert read({'items': [n]}) == 4
+""",
+        "lib.js": b"exports.read = data => data.x;",
+        "test.js": b"""const {read} = require('./lib');
+const rows = [[{x: 4}, 4], [{x: 5}, 5]];
+for (const [obj, expected] of rows) {
+  expect(read(obj)).toEqual(expected);
+}
+for (const [obj, expected] of factory()) {
+  expect(read(obj)).toEqual(expected);
+}
+""",
+    }))["assertions"]
+    assert sorted(c["expected"] for c in cases) == [1, 2, 4, 5]
+    assert next(c for c in cases if c["expected"] == 2)["args"] == [{"items": [2]}]
+
+
+def test_replay_member_paths_and_instances(tmp_path):
+    """保留索引與方法的呼叫身分，排除動態路徑、私有欄位和原型。
+    Include indices and methods in call identity and reject dynamic paths and prototypes."""
+    cases = replay_files(tmp_path, {
+        "lib.py": b"""class Box:
+    def __init__(self, n): self.n = n
+    def read(self, delta): return {'values': [self.n, self.n + delta]}
+""",
+        "test_lib.py": b"""from lib import Box
+def test_read():
+    item = Box(3)
+    assert item.read(2)['values'][1] == 5
+    assert Box(3).n == 3
+    assert Box(3).__dict__ == {}
+    assert Box(3).read(1)[key] == 2
+""",
+        "index.js": b"""exports.make = () => ({values: [4,5]});
+exports.Box = class { constructor(n) {this.n=n} read(d) {return [this.n+d]} };""",
+        "test.js": b"""const {make, Box} = require('./index');
+expect(make().values[0]).toBe(4);
+const result = make();
+expect(result.values[1]).toBe(5);
+expect(new Box(4).read(2)[0]).toBe(6);
+expect(make().values[key]).toBe(7);
+expect(make().__proto__).toEqual({});
+""",
+    })["assertions"]
+    assert sorted(c["expected"] for c in cases) == [3, 4, 5, 5, 6]
+    assert len({c["call_id"] for c in cases}) == 5
+    assert all(c["isolated_status"] == "matched" for c in cases)
+
+
+def test_scoped_terminal_and_proxy_fixtures(tmp_path):
+    """以不同呼叫身分隔離終端機模擬與代理變數，不能注入任意環境設定。
+    Isolate terminal mocks and proxy variables without forwarding arbitrary environment keys."""
+    cases = replay_files(tmp_path, {
+        "display.py": b"""import sys, os
+def flag(): return sys.stdout.isatty() or bool(os.environ.get('FORCE_COLOR'))
+""",
+        "test_display.py": b"""import os
+from display import flag
+def test_tty(monkeypatch):
+    monkeypatch.setattr(os, 'isatty', lambda fd: True)
+    monkeypatch.setattr('sys.stdout.isatty', lambda: True)
+    monkeypatch.setattr('sys.stdout.fileno', lambda: 1)
+    assert flag() is True
+def test_color(monkeypatch):
+    monkeypatch.setenv('FORCE_COLOR', 'yes')
+    assert flag() is True
+def test_plain():
+    assert flag() is False
+""",
+        "lib.js": b"exports.proxy = () => process.env.HTTP_PROXY || '';",
+        "test.js": b"""const {proxy} = require('./lib');
+it('one', () => {
+  process.env.HTTP_PROXY = 'http://example.invalid';
+  assert.strictEqual(proxy(), 'http://example.invalid');
+});
+it('two', () => {
+  assert.strictEqual(proxy(), '');
+});
+""",
+    })["assertions"]
+    assert len({c["call_id"] for c in cases}) == 5
+    assert all(c["isolated_status"] == "matched" for c in cases)
+
+
+def test_test_kind_inventory_excludes_type_checks_and_helpers(tmp_path):
+    """編譯期程式與輔助檔不可增加可重播樣本。
+    Exclude type tests and helper-only files from runtime coverage."""
+    report = run(tmp_path, sample(tmp_path, {
+        "lib.ts": b"export function inc(n: number) {return n+1}",
+        "tests/runtime.ts": b"import {inc} from '../lib';\nexpect(inc(1)).toBe(2);",
+        "index.test-d.ts": b"import {inc} from './lib';\nexpect(inc(2)).toBe(3);",
+        "lib.type.test.ts": b"import type {X} from './lib';\ntype Y = X;",
+        "tests/helper.ts": b"export const demo = () => 3;",
+        "test/__init__.py": b"",
+    }))
+    assert report["test_kinds"] == {"runtime": 1, "compile_only": 2, "not_applicable": 2, "unknown": 0}
+    assert [c["args"] for c in report["assertions"]] == [[1]]
+
+
+def test_declared_python_workspace_source(tmp_path):
+    """只啟用明確列出的工作區套件，其他目錄不得進入搜尋路徑。
+    Resolve explicit workspace members without exposing undeclared sibling packages."""
+    cases = replay_files(tmp_path, {
+        "pyproject.toml": b"""[tool.uv.workspace]
+members = ["src/local-types", "src/unused"]
+[tool.uv.sources]
+local-types = {workspace = true}
+""",
+        "src/local-types/pyproject.toml": b'[project]\nname="local-types"\nversion="1.0"',
+        "src/local-types/local_types/__init__.py": b"N = 6",
+        "src/unused/unused/__init__.py": b"N = 8",
+        "src/lib.py": b"""def run():
+    from local_types import N
+    return N
+def unknown():
+    from unused import N
+    return N
+""",
+        "test_lib.py": b"from lib import run, unknown\ndef test_data():\n    assert run() == 6\n    assert unknown() == 8",
+    })["assertions"]
+    assert cases[0]["status"] == "matched"
+    assert cases[1]["reason"] == "missing_module"
+
+
+def test_multiline_loop_and_structured_member_result(tmp_path):
+    """多行表與巢狀物件仍須以常值完整解析，不採用含函式的欄位。
+    Require literal multiline tables and nested inputs without computed fields."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.js": b"exports.echo = x => x;",
+        "test.js": b"""const {echo} = require('./lib');
+const rows = [
+  ['abc', 'abc'],
+  ['xyz', 'xyz'],
+];
+for (const [input, expected] of rows) {
+  expect(echo(input)).toBe(expected);
+}
+expect(echo({values: [3]}).values[0]).toBe(3);
+expect(echo({values: [unknown()]}).values[0]).toBe(8);
+""",
+    }))["assertions"]
+    assert [c["expected"] for c in cases] == [3, "abc", "xyz"]
+
+
+def test_fixture_covers_await_and_returned_method(tmp_path):
+    """等待及回傳物件的方法必須保留同一模擬環境。
+    Keep the fixture active across await and member invocation."""
+    cases = replay_files(tmp_path, {
+        "display.py": b"""import os
+async def flag(): return os.environ.get('NO_COLOR')
+class View:
+    def read(self): return os.environ.get('NO_COLOR')
+""",
+        "test_display.py": b"""from display import flag, View
+async def test_await(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', 'enabled')
+    assert await flag() == 'enabled'
+def test_method(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', 'enabled')
+    assert View().read() == 'enabled'
+""",
+    })["assertions"]
+    assert len(cases) == 2 and all(c["status"] == "matched" for c in cases)
+
+
+def test_stacked_rows_and_reversed_input_preserve_baseline(tmp_path):
+    """組合互異的純量參數表，反向比較仍可讀取原始輸入。
+    Combine distinct literal tables and retain reversed comparisons with local inputs."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.py": b"def echo(x): return x",
+        "test_lib.py": b"""import pytest
+from lib import echo
+def test_reverse():
+    data = {'items': [2]}
+    assert data == echo(data)
+@pytest.mark.parametrize('key', ['NO_COLOR', 'ANSI_COLORS_DISABLED'])
+@pytest.mark.parametrize('value', ['1', '0'])
+def test_env(monkeypatch, key, value):
+    monkeypatch.setenv(key, value)
+    assert echo(1) == 1
+""",
+    }))["assertions"]
+    assert cases[0]["args"] == [{"items": [2]}]
+    assert len({c["call_id"] for c in cases}) == 5
+    assert all("fixture" in c for c in cases[1:])
