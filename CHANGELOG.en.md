@@ -23,6 +23,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Trace bounded literal inputs and result aliases in candidate tests, support keyword arguments, table rows and package self imports, and preserve repeated baseline locations.
 - Expand candidate extraction for Python and JavaScript test frameworks and replay pinned Python versions, TypeScript workspace imports and selected fixtures in isolation. Retry invalid batch output by source and function.
 - Add `--baseline` to prioritize previously sampled calls, retry staging by source and keep template URLs from hiding JavaScript checks.
 - Expand candidate checks to structured literals, truth assertions, parameter tables and shared code. Add synthetic controls and require bound dual reviews before live calibration.

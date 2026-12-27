@@ -6,6 +6,7 @@ from collections import Counter
 import csv
 import hashlib
 import io
+from itertools import chain
 import json
 from pathlib import Path
 import re
@@ -130,14 +131,40 @@ def bindings(fn):
     if any(isinstance(n, ast.Name) and n.id in names and not isinstance(n.ctx, ast.Load) for n in ast.walk(fn)):
         return
     for row in table.elts[:40]:
-        values = [row] if len(names) == 1 else row.elts if isinstance(row, (ast.List, ast.Tuple)) else []
+        if isinstance(row, ast.Call):
+            if not (isinstance(row.func, ast.Attribute) and row.func.attr == "param"
+                    and isinstance(row.func.value, ast.Name) and row.func.value.id == "pytest"
+                    and len(row.keywords) <= 1 and all(kw.arg == "id" and isinstance(kw.value, ast.Constant)
+                        and isinstance(kw.value.value, str) for kw in row.keywords)):
+                continue
+            values = row.args
+        else:
+            values = [row] if len(names) == 1 else row.elts if isinstance(row, (ast.List, ast.Tuple)) else []
         if len(values) == len(names):
             yield dict(zip(names, values, strict=True))
 
 
+def local_literals(fn, index):
+    """只用斷言前連續、無重複指派的常值。
+    Read a bounded sequence of consecutive literal assignments."""
+    values = {}
+    for stmt in reversed(fn.body[max(0, index - 8):index]):
+        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
+            break
+        name = stmt.targets[0].id
+        if name in values or any(isinstance(arg, ast.arg) and arg.arg == name for arg in ast.walk(fn.args)):
+            return {}
+        try:
+            literal(stmt.value)
+        except (ValueError, TypeError, SyntaxError):
+            break
+        values[name] = stmt.value
+    return values
+
+
 def python_cases(text, paths):
-    """只採用明確匯入、位置引數與單一等值比較。
-    Accept explicit imports, positional arguments and one equality comparison."""
+    """只採用明確匯入、常值引數與單一等值比較。
+    Accept explicit imports, literal arguments and one equality comparison."""
     module = ast.parse(text)
     imports, modules = {}, {}
 
@@ -199,18 +226,24 @@ def python_cases(text, paths):
                     continue
             else:
                 continue
-            if isinstance(target, ast.Name) and index:
-                previous = fn.body[index - 1]
-                if (isinstance(previous, ast.Assign) and len(previous.targets) == 1
+            start = index
+            while isinstance(target, ast.Name) and start > max(0, index - 8):
+                previous = fn.body[start - 1]
+                if not (isinstance(previous, ast.Assign) and len(previous.targets) == 1
                         and isinstance(previous.targets[0], ast.Name) and previous.targets[0].id == target.id
-                        and isinstance(previous.value, ast.Call)):
-                    target = previous.value
+                        and isinstance(previous.value, (ast.Call, ast.Name, ast.Await))):
+                    break
+                target = previous.value
+                start -= 1
             if not isinstance(target, ast.Call) and isinstance(expected, ast.Call):
                 target, expected = expected, target
             awaited = isinstance(target, ast.Await)
             if awaited:
                 target = target.value
-            if not isinstance(target, ast.Call) or target.keywords:
+            if not isinstance(target, ast.Call):
+                continue
+            names = [kw.arg for kw in target.keywords]
+            if None in names or len(names) != len(set(names)) or len(names) > 32:
                 continue
             callee = target.func
             if isinstance(callee, ast.Name) and callee.id in imports:
@@ -221,27 +254,34 @@ def python_cases(text, paths):
                 name = callee.attr
             else:
                 continue
-            nodes = [*target.args, expected]
+            nodes = [*target.args, *(kw.value for kw in target.keywords), expected]
+            local = {}
             if any(isinstance(n, ast.Name) for n in nodes):
+                local = local_literals(fn, start)
                 rows = bindings(fn)
             else:
                 rows = [{}]
             for row in rows:
                 try:
-                    *args, value = [literal(row.get(n.id, n) if isinstance(n, ast.Name) else n) for n in nodes]
+                    scope = {**row, **local}
+                    *inputs, value = [literal(scope.get(n.id, n) if isinstance(n, ast.Name) else n) for n in nodes]
+                    args = inputs[:len(target.args)]
+                    kwargs = dict(zip(names, inputs[len(args):], strict=True))
                 except (ValueError, TypeError, SyntaxError):
                     continue
-                if len(json.dumps([args, value])) > 1024:
+                if len(json.dumps([args, value, kwargs] if kwargs else [args, value])) > 1024:
                     continue
                 if identity and value is not None and type(value) is not bool:
                     continue
                 yield dict(source=source, root=parent, module=package, name=name, args=args,
-                           expected=value, line=stmt.lineno, runtime="python", predicate=predicate, awaited=awaited)
+                           expected=value, line=stmt.lineno, runtime="python", predicate=predicate, awaited=awaited,
+                           **({"kwargs": kwargs} if kwargs else {}))
 
 
 _JS = (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")
 _ID = r"[a-zA-Z_$][a-zA-Z0-9_$]*"
-_VALUE = r"""(?:true|false|null|-?(?:0|[1-9][0-9]{0,14})|'[^'\\\r\n]{0,256}'|"[^"\\\r\n]{0,256}")"""
+_VALUE = (r"""(?:true|false|null|-?(?:0|[1-9][0-9]{0,14})|"""
+          r"""'(?:[^'\\\r\n]|\\['"\\nrtbf]){0,256}'|"(?:[^"\\\r\n]|\\["\\nrtbf]){0,256}")""")
 _CALL = rf"({_ID}(?:\.{_ID})?)\(\s*((?:{_VALUE}(?:\s*,\s*{_VALUE})*)?)\s*\)"
 _CHECK = re.compile(rf"(?:expect\({_CALL}\)\.(?:toBe|toEqual|toStrictEqual|to\.equal|to\.be\.equal)\(\s*({_VALUE})\s*\)|"
                     rf"(?:assert|t)\.(?:strictEqual|deepStrictEqual|is)\(\s*{_CALL}\s*,\s*({_VALUE})\s*\))\s*;?")
@@ -356,9 +396,59 @@ def statements(text):
         yield number, line
 
 
-def framework_check(line, previous):
-    """辨識常見框架的簡單比較，僅代入緊鄰斷言的常數呼叫。
-    Normalize framework checks and inline only an immediately preceding const call."""
+_ARGUMENT = rf"(?:{_ID}|{_VALUE})"
+_BOUND_CALL = re.compile(rf"((?:expect|assert[.]\w+|t[.]\w+|assume)\(\s*(?:await\s+)?{_ID}(?:\.{_ID})?\()"
+                         rf"\s*({_ARGUMENT}(?:\s*,\s*{_ARGUMENT}){{0,31}})\s*(\).*)")
+_DECLARATION = re.compile(rf"(?:const|var)\s+({_ID})\s*=\s*({_VALUE});?")
+
+
+def bound_arguments(line, number, lines):
+    """僅展開相鄰的純量宣告，遇到其他敘述或不明名稱便停止。
+    Substitute adjacent scalar declarations without evaluating expressions."""
+    if not _DECLARATION.fullmatch(lines.get(number - 1, "")):
+        return line
+    call = _BOUND_CALL.fullmatch(line)
+    if not call:
+        return line
+    values = {}
+    for i in range(number - 1, number - 9, -1):
+        assignment = _DECLARATION.fullmatch(lines.get(i, ""))
+        if not assignment:
+            break
+        if assignment[1] in values or assignment[1] in ("true", "false", "null"):
+            return line
+        values[assignment[1]] = assignment[2]
+    args = [values.get(token, token) for token in re.findall(_ARGUMENT, call[2])]
+    return call[1] + ", ".join(args) + call[3]
+
+
+_RESULT = re.compile(rf"((?:expect|assert[.](?:deepStrictEqual|strictEqual)|t[.](?:is|same|deepEqual))\(\s*)"
+                     rf"({_ID})(\s*[,)].*)")
+_RESULT_BINDING = re.compile(rf"(?:const|var)\s+({_ID})\s*=\s*({_ID}|{_ID}(?:\.{_ID})?\(.{{0,1024}}\));?")
+
+
+def indirect_result(line, number, lines):
+    """僅追蹤同一段連續宣告，拒絕循環別名。
+    Trace only adjacent result declarations and reject cycles."""
+    match = _RESULT.fullmatch(line)
+    if not match:
+        return line, number
+    name = match[2]
+    visited = set()
+    for i in range(number - 1, number - 9, -1):
+        binding = _RESULT_BINDING.fullmatch(lines.get(i, ""))
+        if not binding or binding[1] != name or name in visited:
+            break
+        visited.add(name)
+        name = binding[2]
+        if "(" in name:
+            return match[1] + name + match[3], i
+    return line, number
+
+
+def framework_check(line):
+    """辨識常見框架的簡單比較。
+    Normalize simple framework checks."""
     inline = re.fullmatch(r"""(?:it|test)\((?:'[^']*'|"[^"]*"),\s*\(\)\s*=>\s*(expect\(.*\))\);?""", line)
     if inline:
         line = inline[1]
@@ -366,9 +456,6 @@ def framework_check(line, previous):
     if chai:
         line = chai[1] + (".toBeTruthy()" if chai[2] == "ok" else f".toBe({chai[2]})")
     line = re.sub(r"^(expect\(.*\))\.to\.deep\.equal\(", r"\1.toStrictEqual(", line)
-    binding = re.fullmatch(rf"const\s+({_ID})\s*=\s*({_CALL});?", previous)
-    if binding and line.startswith(f"expect({binding[1]})"):
-        line = f"expect({binding[2]})" + line[len(binding[1]) + 8:]
     line = re.sub(r"^t\.(?:same|deepEqual)\(", "assert.deepStrictEqual(", line)
     line = re.sub(r"^expect\(\s+", "expect(", line)
     return re.sub(r"\)\s+\)\.(?=to\w+\([^()]*\);?$)", ")).", line)
@@ -397,7 +484,120 @@ def navigation_fixtures(lines):
     return fixtures
 
 
-def node_cases(path, text, files):
+_ASSUME = re.compile(r"""(?:const|var)\s+assume\s*=\s*require\(['"]assume['"]\);?""")
+_SHOULD = re.compile(rf"({_ID}(?:\.{_ID})?\(.*\)|{_ID})\.should\."
+                     rf"(?:equal\(({_VALUE})\)|be\.(true|false)\(\));?")
+
+
+def positive_check(line, assume):
+    if assume:
+        check = re.fullmatch(r"assume\((.*)\)\.to\.be\.(true|false)\(\);?", line)
+        if check:
+            return f"expect({check[1]}).toBe({check[2]})"
+    check = _SHOULD.fullmatch(line)
+    if check:
+        return f"expect({check[1]}).toBe({check[2] or check[3]})"
+    return line
+
+
+def package_entries(archive, files):
+    """只依根套件宣告解析自身匯入，拒絕萬用字元及未知條件。
+    Resolve root package self imports without wildcards or unknown conditions."""
+    manifest = files.get("package.json")
+    if not manifest or manifest.file_size > 65536:
+        return {}
+    try:
+        data = json.loads(archive.read(manifest), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+        return {}
+    name = data["name"]
+    if not re.fullmatch(r"(?:@[\w-]+/)?[\w-][\w.-]*", name):
+        return {}
+    exports = data.get("exports")
+    if "exports" not in data:
+        exports = {".": data.get("main", "index.js")}
+    elif isinstance(exports, str) or (isinstance(exports, dict) and not any(k.startswith(".") for k in exports)):
+        exports = {".": exports}
+    if not isinstance(exports, dict):
+        return {}
+    result = {}
+    for subpath, entry in exports.items():
+        if subpath != "." and not re.fullmatch(r"\./[\w-][\w./-]*", subpath):
+            continue
+        for kind in ("import", "require"):
+            target = entry
+            if isinstance(entry, dict):
+                if entry.keys() - {"types", "import", "require", "default"}:
+                    continue
+                target = next((v for k, v in entry.items() if k in (kind, "default")), None)
+            if not isinstance(target, str) or ("exports" in data and not target.startswith("./")):
+                continue
+            path = target.removeprefix("./")
+            if not re.fullmatch(r"[\w-][\w./-]*", path) or ".." in path or not path.endswith(_JS):
+                continue
+            if path not in files and path == "dist/index.js" and subpath == "." and kind == "import":
+                config = files.get("tsdown.config.ts")
+                if config and config.file_size <= 16384:
+                    lines = list(js_lines(archive.read(config).decode(errors="replace")))
+                    entries = [line for _, line in lines if re.match(r"entry\s*:", line)]
+                    if len(entries) == 1 and re.fullmatch(r"""entry:\s*\[['"]src/index[.]ts['"]\],?""", entries[0]):
+                        path = "src/index.ts"
+            if path in files:
+                result[kind, name + subpath[1:]] = path
+    return result
+
+
+def each_checks(lines):
+    """僅解析常值參數表和緊接的單一比較，不執行回呼。
+    Expand bounded literal tables followed by one direct comparison."""
+    for number, line in lines.items():
+        if not line.startswith(("test.each([", "it.each([")):
+            continue
+        header = line
+        for i in range(number, number + 48):
+            if i != number:
+                if not lines.get(i) or len(header) > 8192:
+                    break
+                header += " " + lines[i]
+            if header.endswith("=> {"):
+                break
+        else:
+            continue
+        match = re.fullmatch(rf"(?:test|it)\.each\((\[.*\])\)\(\s*{_VALUE},\s*\(([^()]{{1,180}})\)\s*=> \{{", header)
+        check = re.fullmatch(rf"expect\(({_ID}(?:\.{_ID})?)\(([\w$, ]+)\)\)\.(toBe|toEqual|toStrictEqual)\(({_ID})\);?",
+                             lines.get(i + 1, ""))
+        if not match or not check or lines.get(i + 2) not in ("});", "})"):
+            continue
+        params = match[2].strip()
+        obj = params.startswith("{") and params.endswith("}")
+        fields = [x.strip() for x in (params[1:-1] if obj else params).split(",")]
+        args = [x.strip() for x in check[2].split(",")]
+        if (len(set(fields)) != len(fields) or not all(re.fullmatch(_ID, x) for x in fields)
+                or not set([*args, check[4]]) <= set(fields) or check[1].split(".")[0] in fields):
+            continue
+        try:
+            rows = js_data(re.sub(r",\s*\]$", "]", match[1]))
+            for row in rows[:40]:
+                if obj:
+                    if not isinstance(row, dict) or not set(fields) <= row.keys():
+                        continue
+                    data = row
+                else:
+                    values = row if isinstance(row, list) else [row]
+                    if len(values) != len(fields):
+                        continue
+                    data = dict(zip(fields, values, strict=True))
+                inputs = ", ".join(json.dumps(data[x], ensure_ascii=False) for x in args)
+                expected = json.dumps(data[check[4]], ensure_ascii=False)
+                if len(inputs) + len(expected) <= 1024:
+                    yield i + 1, f"expect({check[1]}({inputs})).{check[3]}({expected})"
+        except (ValueError, RecursionError, TypeError):
+            continue
+
+
+def node_cases(path, text, files, entries):
     """尋找本地匯入與常值測試。只輸出供實跑確認的候選。
     Locate relative imports and literal checks. Emit candidates for execution only."""
     imports, modules = {}, {}
@@ -406,15 +606,28 @@ def node_cases(path, text, files):
     agents = navigation_fixtures(by_line)
     tape = any(_TAPE.fullmatch(line) for _, line in lines)
     strict = any(_STRICT.fullmatch(line) for _, line in lines)
-    for _, line in lines:
-        match = re.fullmatch(r"""\s*import\s+(.{1,200}?)\s+from\s*['"](\.[^'"]*)['"];?\s*""", line)
+    assume = any(_ASSUME.fullmatch(line) for _, line in lines)
+    for number, line in lines:
+        previous = by_line.get(number - 1, "")
+        if line.startswith(",") and _ASSUME.fullmatch(previous) and not previous.endswith(";"):
+            line = "var " + line[1:].strip()
+        match = re.fullmatch(r"""\s*import\s+(.{1,200}?)\s+from\s*['"]([^'"]+)['"];?\s*""", line)
         if not match:
-            match = re.fullmatch(r"""\s*(?:const|let|var)\s+(.{1,200}?)\s*=\s*require\(['"](\.[^'"]*)['"]\);?\s*""",
+            match = re.fullmatch(r"""\s*(?:const|let|var)\s+(.{1,200}?)\s*=\s*require\(['"]([^'"]+)['"]\);?\s*""",
                                  line)
         if not match:
             continue
         names, relative = match.groups()
-        base = posixpath.normpath(posixpath.join(posixpath.dirname(path), relative))
+        if relative.startswith(("./", "../")) or relative in (".", ".."):
+            base = posixpath.normpath(posixpath.join(posixpath.dirname(path), relative))
+        else:
+            parent = posixpath.dirname(path)
+            if any("/".join(parent.split("/")[:i]) + "/package.json" in files
+                   for i in range(1, parent.count("/") + 2)):
+                continue
+            base = entries.get(("require" if "require(" in line else "import", relative))
+            if not base:
+                continue
         if base == ".":
             base = "index"
         targets = {base, *(base + suffix for suffix in _JS), *(base + "/index" + suffix for suffix in _JS)}
@@ -434,12 +647,13 @@ def node_cases(path, text, files):
                 parts = re.split(r"\s*:\s*" if "require(" in line else r"\s+as\s+", name.strip())
                 if len(parts) <= 2 and all(re.fullmatch(_ID, part) for part in parts):
                     imports[parts[-1]] = (found[0], parts[0])
-    for number, line in lines:
+    for number, line in chain(lines, each_checks(by_line)):
         if tape and line.startswith(("t.equal(", "t.deepEqual(", "t.same(")):
             line = line.replace("t.equal(", "t.strictEqual(", 1) if line.startswith("t.equal(") else line
-        line = framework_check(line, by_line.get(number - 1, ""))
+        line, start = indirect_result(framework_check(positive_check(line, assume)), number, by_line)
         if tape and line.startswith(("t.strictEqual(", "assert.deepStrictEqual(")) and not _CHECK.fullmatch(line):
             line = re.sub(r""",\s*(?:'[^'\\]*'|"[^"\\]*")\);?$""", ")", line)
+        line = bound_arguments(line, start, by_line)
         resolved = re.fullmatch(r"await (expect[(].*[)])\.resolves(\.to\w+[(].*[)];?)", line)
         if resolved:
             line = resolved[1] + resolved[2]
@@ -484,7 +698,7 @@ _TEST_PATH = re.compile(r"(?i)(?:^|[/_.-])(?:tests?|spec|__tests__)(?:[/_.-]|$)"
 
 def location(case):
     return fingerprint([case["test"], case["line"], case["source"], case["name"], case["args"],
-                        case.get("predicate", False)])
+                        case.get("predicate", False), list(case.get("kwargs", {}).items())])
 
 
 def command_fixture(archive, files, path, text, case):
@@ -524,7 +738,8 @@ def mine(archive, files, previous):
     """優先保留舊樣本的位置和輸入，從本輪原始碼重新讀取答案。
     Prioritize previous locations and inputs. Always read expectations from the current source."""
     retained, cases = [], []
-    wanted = {location(c) for c in previous}
+    entries = package_entries(archive, files)
+    wanted = Counter(location(c) for c in previous)
     tests = {c["test"] for c in previous}
     seen = set()
     for path in sorted(files):
@@ -537,7 +752,7 @@ def mine(archive, files, previous):
             continue
         try:
             text = archive.read(info).decode("utf-8")
-            for case in (python_cases(text, files) if path.endswith(".py") else node_cases(path, text, files)):
+            for case in (python_cases(text, files) if path.endswith(".py") else node_cases(path, text, files, entries)):
                 key = (path, fingerprint(case))
                 if key not in seen and not _TEST_PATH.search(case["source"]):
                     fresh = dict(case, test=path, status="unexecuted")
@@ -546,7 +761,9 @@ def mine(archive, files, previous):
                     priority = location(fresh)
                     if priority in wanted:
                         retained.append(fresh)
-                        wanted.remove(priority)
+                        wanted[priority] -= 1
+                        if not wanted[priority]:
+                            del wanted[priority]
                         seen.add(key)
                     elif len(cases) < 80:
                         cases.append(fresh)
@@ -620,7 +837,7 @@ for c in cases:
         if pathlib.Path(m.__file__).resolve() != pathlib.Path('/trial', c['source']):
             raise ValueError()
         with environment(c):
-            value = getattr(m, c['name'])(*c['args'])
+            value = getattr(m, c['name'])(*c['args'], **c['kwargs'])
         if c["awaited"]:
             import asyncio
             value = asyncio.run(value)
@@ -920,6 +1137,7 @@ def replay_batch(archive, files, cases, images):
                     item["setup"] = case.get("setup")
                 else:
                     item["module"] = case["module"]
+                    item["kwargs"] = case.get("kwargs", {})
             packages = set()
             if runtime == "node":
                 for item in inputs:
@@ -1015,6 +1233,8 @@ def index_cases(row, result, references):
     answers = {}
     for case in result["assertions"]:
         parts = [case["source"], case["name"], case["args"]]
+        if "kwargs" in case:
+            parts.append({"kwargs": list(case["kwargs"].items())})
         if case["predicate"]:
             parts.append("truth")
         if case.get("awaited"):

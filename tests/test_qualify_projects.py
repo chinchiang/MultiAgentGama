@@ -816,3 +816,215 @@ assert.strictEqual(lib.noisy(2), 2);
 """,
     })
     assert [c["status"] for c in report["assertions"]] == ["matched", "execution_gap"]
+
+
+def test_local_values_and_keyword_arguments(tmp_path):
+    """還原純常值和具名引數，拒絕動態展開及改寫。
+    Resolve literal bindings and keywords, rejecting dynamic expansion and reassignment."""
+    files = {"calc.py": b"def add(n, *, step): return n+step",
+             "test_calc.py": b"""from calc import add
+def test_add():
+    n = 2
+    delta = 3
+    assert add(n, step=delta) == 5
+    assert add(2, step=4) == 6
+    assert add(2, **options) == 8
+def test_change():
+    n = 1
+    n = 2
+    assert add(n, step=7) == 9
+def test_unknown():
+    delta = source()
+    assert add(1, step=delta) == 3
+"""}
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [(c["args"], c["kwargs"]) for c in cases] == [([2], {"step": 3}), ([2], {"step": 4})]
+    assert len({c["call_id"] for c in cases}) == 2
+
+
+def test_javascript_bound_arguments_and_escapes(tmp_path):
+    """只代換整個引數，不改寫字串內容或運算式。
+    Substitute whole arguments only, preserving strings and rejecting expressions."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.js": b"exports.join = (x, y) => x + y",
+        "test.js": br"""const { join } = require('./lib');
+const first = "a";
+const last = 'b';
+expect(join(first, last)).toBe('ab');
+t.is(join('\n', 'last'), '\nlast');
+const x = make();
+expect(join(x, 'a')).toBe('a');
+const y = 'yes';
+expect(join(y + '!', 'a')).toBe('yes!a');
+const z = 'bad';
+mutate();
+expect(join(z, 'a')).toBe('bada');
+""",
+    }))["assertions"]
+    assert [c["args"] for c in cases] == [["a", "b"], ["\n", "last"]]
+
+
+def test_indirect_results_respect_assignment_boundaries(tmp_path):
+    """透過相鄰別名回溯函式，遇到其他敘述即停止。
+    Trace adjacent result aliases without crossing unrelated statements."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "calc.py": b"def add(n, *, step): return n+step",
+        "test_calc.py": b"""from calc import add
+def test_add():
+    n = 2
+    result = add(n, step=3)
+    output = result
+    assert output == 5
+    other = add(0, step=4)
+    mutate()
+    assert other == 4
+""",
+        "lib.js": b"module.exports = n => n+1;",
+        "test.js": b"""const next = require('./lib');
+const n = 4;
+const value = next(n);
+const result = value;
+assert.strictEqual(result, 5);
+const v = next(2);
+mutate();
+t.is(v, 3);
+""",
+    }))["assertions"]
+    assert sorted((c["args"], c["expected"]) for c in cases) == [([2], 5), ([4], 5)]
+
+
+def test_should_and_assume_positive_checks(tmp_path):
+    """正向斷言可追溯來源，否定式與未匯入的同名函式不採用。
+    Keep positive assertions only and require an explicit assume import."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "index.js": b"exports.isOne = n => n === 1;",
+        "test/a.js": b"""var assume = require('assume')
+  , lib = require('../');
+var answer = lib.isOne(1);
+answer.should.equal(true);
+answer.should.not.equal(false);
+assume(lib.isOne(2)).to.be.false();
+assume(lib.isOne(3)).not.to.be.true();
+lib.isOne(4).should.be.false();
+""",
+        "test/b.js": b"const lib = require('..');\nassume(lib.isOne(5)).to.be.false();",
+    }))["assertions"]
+    assert [(c["args"], c["expected"]) for c in cases] == [([1], True), ([2], False), ([4], False)]
+
+
+def test_package_self_import_requires_a_declared_entry(tmp_path):
+    """只接受套件自身及明確宣告的來源，不猜測未建置的路徑。
+    Resolve only declared self imports and explicit build sources."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "package.json": b'{"name":"demo","exports":{".":{"default":"./dist/index.js"},"./tool":"./tool.js"}}',
+        "tsdown.config.ts": b'const config = {\n  entry: ["src/index.ts"],\n};\nexport default defineConfig(config);',
+        "src/index.ts": b"export function inc(n:number) {return n+1}",
+        "tool.js": b"exports.next = n => n+1;",
+        "test.ts": b"""import { inc } from "demo";
+const {next} = require('demo/tool');
+import { wrong } from "other";
+import { hidden } from "demo/private";
+expect(inc(2)).toBe(3);
+expect(next(1)).toBe(2);
+expect(wrong(0)).toBe(1);
+expect(hidden(0)).toBe(1);
+""",
+        "private.js": b"exports.hidden = n => n+1;",
+    }))["assertions"]
+    assert [c["source"] for c in cases] == ["src/index.ts", "tool.js"]
+
+
+def test_pytest_named_rows_and_reassigned_locals(tmp_path):
+    """只採用具靜態識別碼且沒有標記的參數列。
+    Keep literal rows with optional static IDs, excluding marks and rewritten parameters."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.py": b"def inc(n): return n+1",
+        "test_lib.py": b"""import pytest
+from lib import inc
+@pytest.mark.parametrize("n, expected", [
+    pytest.param(1, 2, id="first"),
+    pytest.param(3, 4, marks=pytest.mark.skip),
+    pytest.param(5, 6, id=dynamic()),
+])
+def test_rows(n, expected):
+    assert inc(n) == expected
+def test_shadow(n):
+    n = 7
+    assert inc(n) == 8
+""",
+    }))["assertions"]
+    assert [c["args"] for c in cases] == [[1]]
+
+
+def test_literal_each_tables(tmp_path):
+    """逐列驗證參數與預期值，不代入動態資料或修改後的參數。
+    Bind literal each rows without accepting dynamic data or mutated parameters."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.js": b"exports.inc = n => n+1;",
+        "test.js": b"""import {inc} from './lib';
+test.each([
+  [1, 2],
+  [3, 4],
+])('increment', (value, expected) => {
+  expect(inc(value)).toBe(expected);
+});
+it.each([{input: 6, output: 7}])("add", ({ input, output }) => {
+  expect(inc(input)).toEqual(output);
+});
+test.each([[run(), 9]])('dynamic', (n, y) => {
+  expect(inc(n)).toBe(y);
+});
+test.each([[0, 1]])('changed', (n, y) => {
+  n = 8;
+  expect(inc(n)).toBe(y);
+});
+""",
+    }))["assertions"]
+    assert [(c["line"], c["args"], c["expected"]) for c in cases] == [
+        (6, [1], 2), (6, [3], 4), (9, [6], 7)]
+
+
+def test_baseline_keeps_conflicting_rows_at_one_location(tmp_path):
+    """樣本額滿時保留同一呼叫的相衝答案，避免遺漏阻擋原因。
+    Keep conflicting rows at one location even when the sample is full."""
+    table, pins = sample(tmp_path, {
+        "lib.py": b"def inc(n): return n+1",
+        "test_lib.py": (b"import pytest\nfrom lib import inc\ndef test_early():\n"
+                        + b"".join(f"    assert inc({n}) == {n+1}\n".encode() for n in range(80))
+                        + b"@pytest.mark.parametrize('x, y', [(99, 100), (99, 101)])\n"
+                        + b"def test_late(x, y):\n    assert inc(x) == y\n"),
+    })
+    entry = dict(test="test_lib.py", source="lib.py", name="inc", args=[99], line=86, predicate=False)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"example": {"assertions": [dict(entry, expected=y) for y in (100, 101)]}}))
+    subprocess.run([sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+                    str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "out"),
+                    "--baseline", str(baseline), sha(baseline)], check=True)
+    report = json.loads((tmp_path / "out/review.json").read_text())["example"]
+    assert "conflicting_reference" in report["blockers"]
+    assert len(report["assertions"]) == 80
+
+
+def test_replay_bound_values_and_self_imports(tmp_path):
+    """實跑時保留具名引數、呼叫識別碼及來源。
+    Verify keyword delivery, distinct call identities and self imports in isolation."""
+    report = replay_files(tmp_path, {
+        "lib.py": b"def add(n, *, step): return n+step",
+        "test_lib.py": b"""from lib import add
+def test_steps():
+    value = 2
+    result = add(value, step=3)
+    assert result == 5
+    assert add(2, step=4) == 6
+""",
+        "package.json": b'{"name":"demo","main":"./index.js"}',
+        "index.js": b"exports.add = (x, y) => x+y;",
+        "test.js": b"""const {add} = require('demo');
+const n = 3;
+const a = add(n, 1);
+a.should.equal(4);
+""",
+    })
+    cases = report["assertions"]
+    assert len({c["call_id"] for c in cases}) == 3
+    assert all(c["status"] == c["isolated_status"] == "matched" for c in cases)
