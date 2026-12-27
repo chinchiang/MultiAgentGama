@@ -778,3 +778,18 @@ def test_classifier_does_not_spend_other_verifiers_slots_on_invalid_output(tmp_p
     assert gateway.live_calls_attempted == 10 and len(gateway.invalid_calls) == 3
     assert len(gateway.retried_calls) == 1
     assert all(r.is_security_exploit_confirmed and len(r.hardening_votes) == 2 for r in out)
+
+
+def test_conflict_references_veto_a_mislabeled_demotion(scripted):
+    """宣告衝突引文不能因依據標籤多出字詞而變成降級票。
+    A conflict reference pair must not become a demotion through a mislabeled basis."""
+    quote = "Only trusted employees call the internal calculator."
+    vote = {"index": 0, "verdict": "functional", "basis": "attacker_model", "source": "SECURITY.md", "quote": quote,
+            "conflict_refs": ["0.1", "0.2"]}
+    transport = scripted({"*": {"verdicts": [vote]}})
+    gateway = LLMGateway(CONFIG, execution_mode="live", transport=transport)
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    result, = classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None, Declarations(texts={"SECURITY.md": quote}))
+    assert result.is_security_exploit_confirmed and result.hardening_votes
+    assert all(v.basis == "conflict" and v.verdict == "unsure" and v.check_failure for v in result.hardening_votes)
+    assert all("quote the boundary" in system for system, _ in transport.prompts())
