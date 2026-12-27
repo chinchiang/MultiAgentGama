@@ -36,8 +36,8 @@
 ### 候選專案資格審查
 
 分組前執行 `python scripts/qualify_projects.py REGISTRY REGISTRY_SHA PINS PINS_SHA ARCHIVES OUTPUT`。沿用下方 CSV，每個指定版本準備一份 GitHub 封存檔 `PROJECT_GROUP.zip`。兩份輸入摘要均須獨立保存。PINS 以專案群組為鍵，值為 GitHub GraphQL 儲存庫紀錄，含 `nameWithOwner,isPrivate,isArchived,isDisabled,isTemplate,isFork,parent,templateRepository,licenseInfo{spdxId}` 與提交的 `object{oid tree{oid entries{name mode oid}}}`。範例見 `tests/test_qualify_projects.py`。
-預設只檢查原始碼。請在可拋棄的 Linux 主機加上 `--execute PYTHON_IMAGE_ID NODE_IMAGE_ID`，指定受信任的本機沙箱映像 SHA-256 識別碼。每種執行環境均斷網重跑兩次，不安裝相依套件。每個專案最多採用 40 個來自 Python 測試或 JavaScript、TypeScript 單行斷言的常值呼叫。須人工複核匯入、註解、測試前置設定、模擬物件與狀態。同一實作可能重複犯錯或偽造輸出。
-限制新建輸出目錄的存取權限。回傳 0 表示完成報告，2 表示命令失敗。請檢查 review.json 中的排除原因與覆蓋缺口。只有兩次吻合且該呼叫沒有相衝期望值的項目，才會在 references.json 暫列為通過。兩份檔案均不得傳給模型。納入前由兩名審查者確認權限、來源獨立性、過往曝光與標籤。結果分歧仍須查證。
+預設只檢查原始碼。請在可拋棄的 Linux 主機加上 `--execute PYTHON_IMAGE_ID NODE_IMAGE_ID`，指定受信任的本機沙箱映像 SHA-256 識別碼。每種執行環境均斷網整批重跑兩次，吻合的呼叫再各自單獨重跑兩次，不安裝相依套件。每個專案最多採用 40 個來自 Python 測試或 JavaScript、TypeScript 單行斷言的常值呼叫。須人工複核匯入、註解、測試前置設定、模擬物件與狀態。同一實作可能重複犯錯或偽造輸出。
+限制新建輸出目錄的存取權限。回傳 0 表示完成報告，2 表示命令失敗。請檢查 review.json 中的排除原因與覆蓋缺口。只有四次吻合且該呼叫沒有相衝期望值的項目，才會在 references.json 暫列為通過。兩份檔案均不得傳給模型。納入前由兩名審查者確認權限、來源獨立性、過往曝光與標籤。結果分歧仍須查證。
 
 ### 盲測自動化（Trial automation）
 

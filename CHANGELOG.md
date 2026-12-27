@@ -23,7 +23,7 @@
 
 ### 工程
 
-- 新增 `scripts/qualify_projects.py`，依 Git 目錄樹核對候選專案，於隔離容器重跑上游純量斷言兩次，提供人工複核。
+- 新增 `scripts/qualify_projects.py`，依 Git 目錄樹核對候選專案，於隔離容器整批重跑上游純量斷言兩次，再逐題驗證吻合結果兩次，提供人工複核。
 - 新增 `scripts/calibration_trial.py`。以 `cohort` 查核專案，`seal` 分離答案與題包，`run` 預設離線演練，`--live` 啟用嚴格線上執行。以 `audit` 核對歷史識別碼及逐次紀錄並驗收。回傳 0 表示步驟成功，1 表示未達品質門檻，2 表示拒收。
 - 新增 `scripts/check_calibration.py`，依計畫與證據檔及各自的 SHA-256 離線核對盲測，輸出 JSON。通過回傳 0、未達標 1、證據無效 2。
 - CI 與發布流程在上傳前，依 wheel 冒煙測試環境的軟體物料清單（SBOM）稽核實際安裝的相依套件版本，包含 pip。發現弱點、稽核不完整或執行出錯都會阻擋上傳。

@@ -175,3 +175,29 @@ def test_test_helpers_are_never_treated_as_production_targets(tmp_path):
     }
     case, = run(tmp_path, sample(tmp_path, files))["assertions"]
     assert case["source"] == "index.js"
+
+
+def test_group_state_cannot_certify_a_reference(tmp_path):
+    """只在先前呼叫改變狀態後才成功的斷言，必須排除。
+    Reject observations that only match after a previous call changes state."""
+    import shutil
+
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", "vibeharness-sandbox:latest"],
+                          capture_output=True, text=True)
+    if info.returncode:
+        pytest.skip("Docker image unavailable")
+    image = info.stdout.strip()
+    table, pins = sample(tmp_path, {
+        "counter.py": b"n = 0\ndef tick(step):\n    global n\n    n += step\n    return n\n",
+        "test_counter.py": b"from counter import tick\ndef test_it():\n    assert tick(1) == 1\n    assert tick(2) == 3\n",
+    })
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "output"), "--execute", image, image]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "output/review.json").read_text())["example"]
+    assert [c["status"] for c in report["assertions"]] == ["matched", "isolation_gap"]
+    ref, = json.loads((tmp_path / "output/references.json").read_text()).values()
+    assert ref["expected"] == 1 and ref["isolated_observations"] == ref["observations"]

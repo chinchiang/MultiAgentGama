@@ -387,6 +387,21 @@ def replay(archive, files, cases, images):
                         case["status"] = "disagreement"
 
 
+def verify_isolated(archive, files, cases, images):
+    """每個吻合的呼叫單獨重跑兩次，以排除共用狀態及其他套件的影響。
+    Repeat each matched call twice on its own to exclude shared state and unrelated packages."""
+    for case in cases:
+        if case["status"] != "matched":
+            continue
+        single = dict(case, status="unexecuted")
+        del single["observations"]
+        replay(archive, files, [single], images)
+        case["isolated_status"] = single["status"]
+        case["isolated_observations"] = single.get("observations", [])
+        if single["status"] != "matched" or case["isolated_observations"] != case["observations"]:
+            case["status"] = "isolation_gap"
+
+
 def fingerprint(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
@@ -405,7 +420,8 @@ def index_cases(row, result, references):
         identity = dict(repository=row["repository"], commit=row["commit_sha"], test=case["test"],
                         line=case["line"], call=case["call_id"], expected=case["expected"])
         case["assertion_id"] = fingerprint(identity)
-        if case["status"] == "matched" and len(answers[case["call_id"]]) == 1:
+        if (case["status"] == "matched" and case.get("isolated_status") == "matched"
+                and len(answers[case["call_id"]]) == 1):
             references[case["assertion_id"]] = dict(case, project_group=row["project_group"],
                 repository=row["repository"], commit=row["commit_sha"], answer="pass", pending_review=True)
 
@@ -446,6 +462,7 @@ def review(args):
                     if args.execute:
                         try:
                             replay(archive, files, result["assertions"], args.execute)
+                            verify_isolated(archive, files, result["assertions"], args.execute)
                         except (OSError, RuntimeError, ValueError):
                             blockers.append("execution_gap")
         except (ValueError, OSError, RuntimeError, zipfile.BadZipFile, EOFError):
