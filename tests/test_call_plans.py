@@ -793,3 +793,34 @@ def test_conflict_references_veto_a_mislabeled_demotion(scripted):
     assert result.is_security_exploit_confirmed and result.hardening_votes
     assert all(v.basis == "conflict" and v.verdict == "unsure" and v.check_failure for v in result.hardening_votes)
     assert all("quote the boundary" in system for system, _ in transport.prompts())
+
+
+def test_classifier_retries_two_invalid_halves_with_impact_focused_instructions(tmp_path, scripted):
+    """兩半都截斷時最後各問一次，聚焦安全影響，保留每項原始證據。
+    On two truncated halves, focus both final attempts on impact without dropping the original evidence."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(max_output_tokens=8192, max_model_calls=6, retry_invalid_output=4)
+    attempts = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            user = request.messages[1]["content"]
+            if request.model_alias == "glm":
+                attempts.append(user)
+                if len(attempts) <= 3:
+                    return ModelReply("{", "length")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(5)], [], [_threat(i) for i in range(5)], [], None)
+    assert len(attempts) == 5 and gateway.live_calls_attempted == 6
+    for original, retry in zip(attempts[1:3], attempts[3:], strict=True):
+        assert retry.startswith(original) and "Do not recompute" in retry[len(original):]
+    assert all(len(r.hardening_votes) == 2 for r in out)

@@ -475,6 +475,13 @@ def ask_batch(
                 child_call = call(part) if callable(call) else ic
                 prompt = list(sub.prompt)
                 if final:
+                    if pending == 2:
+                        prompt.append(
+                            "\nBoth groups ran out of usable output. Do not recompute the reported values or "
+                            "simulate the implementation. Check the actual contract and security impact for each "
+                            "assertion. Reuse analysis of shared boundaries but judge each test independently. "
+                            "If evidence is insufficient, vote unsure. Keep reasons under ten words."
+                        )
                     prompt.append("\nReturn compact valid JSON for every index. Use the shortest sufficient evidence.")
                 return ask(gateway, child_call, ia, system=sub.system, prompt=prompt, context=sub.context,
                            split_child=True, split_on_length=defer, single_attempt=final, claim_retry=claim)
