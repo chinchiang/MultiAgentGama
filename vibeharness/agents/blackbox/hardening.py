@@ -19,7 +19,7 @@ import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from vibeharness.core.agent_call import (
-    AgentCall, AgentInput, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch, scenario_count,
+    AgentCall, AgentInput, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask, ask_batch, scenario_count,
 )
 from vibeharness.core.codecontext import estimate_tokens, render_symbols, target_root, truncate_to_tokens
 from vibeharness.core.declarations import DECLARATION_TOKENS, Declarations, threat_query
@@ -288,8 +288,43 @@ class HardeningClassifier:
                     votes[idx].append(vote)
                     seen[idx].add(vote.model_name)
         sources = {**_code_sources(symbols, root_dir, self.max_file_bytes), **declarations.texts}
+        validated = {idx: [checked_vote(v, sources) for v in votes[idx]] for idx in failures}
+        if (self.gateway.retry_invalid_output == 5 and not self.gateway.cache_only
+                and asked >= FLOOR_MIN_VERIFIERS):
+            # 只重查未拆批的首答，所有驗證者都投功能票且只有一份引文無效。先完成所有截斷復原。
+            # After truncation recovery, revisit only unsplit unanimous functional votes with one bad citation.
+            for (agent, indices, batch), reply in zip(jobs, replies, strict=True):
+                if reply.status != "live" or len(indices) < 2:
+                    continue
+                limit = self.gateway.max_model_calls
+                if limit is not None and self.gateway.live_calls_attempted >= limit:
+                    break
+                retry = []
+                for idx, vote in reply.items:
+                    if (vote.verdict == FUNCTIONAL and vote.basis == ATTACKER_MODEL
+                            and len(validated[idx]) == asked
+                            and sum(v.verdict == FUNCTIONAL for v in validated[idx]) == asked - 1
+                            and any(v.model_name == vote.model_name and v.check_failure for v in validated[idx])):
+                        retry.append(idx)
+                if not retry:
+                    continue
+                inp = self._prepare(agent, retry, results, tests_by_id, threats_by_id, symbols, root_dir,
+                                    declarations, f"hardening classification {agent} batch {batch} citation check")
+                prompt = [*inp.prompt, (
+                    "\nThe previous citation could not be verified. Reassess independently from index 0. "
+                    "For a boundary quote copy one exact sentence from the named source. Preserve Unicode "
+                    "punctuation and use the heading's relative path. If unsupported, vote unsure."
+                )]
+                repair = ask(self.gateway, _classification_call(len(retry)), agent, system=inp.system,
+                             prompt=prompt, context=inp.context, single_attempt=True)
+                if repair.status != "live" or repair.model_name != reply.model_name:
+                    continue
+                for idx, replacement in repair.items:
+                    verified = checked_vote(replacement, sources)
+                    if verified.verdict == FUNCTIONAL or verified.basis == "conflict":
+                        validated[idx] = [verified if v.model_name == verified.model_name else v for v in validated[idx]]
         for idx in failures:
-            checked = [checked_vote(v, sources) for v in votes[idx]]
+            checked = validated[idx]
             conflicts = [v for v in checked if v.basis == "conflict"]
             if conflicts:
                 if all(v.check_failure for v in conflicts):

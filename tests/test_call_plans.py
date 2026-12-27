@@ -890,3 +890,47 @@ def test_classification_fifth_retry_is_shared_between_last_subgroups(tmp_path, s
         assert gateway.invalid_calls and any(len(r.hardening_votes) == 1 for r in out)
     else:
         assert not gateway.invalid_calls and all(len(r.hardening_votes) == 2 for r in out)
+
+
+def test_only_recheck_a_failed_functional_citation_with_one_spare_call(tmp_path, scripted):
+    """同一模型只重查無效引文，原有的反對票及額度上限仍然有效。
+    Only the same model can correct its citation. Keep dissent and respect the shared call cap."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    quote = "A visitor cannot edit another member’s report."
+    docs = Declarations(texts={"SECURITY.md": quote})
+    cfg = load_config()
+    cfg["global"].update(max_output_tokens=8192, retry_invalid_output=5)
+    repairs = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            user = request.messages[1]["content"]
+            repair = len(_LISTED_RE.findall(user)) == 1
+            if repair:
+                repairs.append((request.model_alias, user))
+            votes = []
+            for i in _LISTED_RE.findall(user):
+                cited = quote if request.model_alias != "glm" or (repair and correct) else quote.replace("’", "'")
+                vote = dict(index=int(i), verdict="functional", basis="attacker_model", source="SECURITY.md", quote=cited)
+                if i == "1" and request.model_alias != "glm":
+                    vote["verdict"] = "defect"
+                votes.append(vote)
+            return ModelReply(json.dumps({"verdicts": votes}), "stop")
+
+    for cap, correct in ((3, True), (3, False), (2, True)):
+        repairs.clear()
+        cfg["global"]["max_model_calls"] = cap
+        gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+        classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+        a, b = classifier.classify([_failure(i, f"T{i}") for i in range(2)], [], [_threat(i) for i in range(2)], [], None, docs)
+        assert gateway.live_calls_attempted == cap and len(repairs) == cap - 2
+        if repairs:
+            assert repairs[0][0] == "glm" and "BB-0" in repairs[0][1] and "BB-1" not in repairs[0][1]
+        assert a.is_functional_failure == (correct and cap == 3)
+        assert a.is_security_exploit_confirmed != a.is_functional_failure
+        assert b.is_security_exploit_confirmed and len(a.hardening_votes) == len(b.hardening_votes) == 2
