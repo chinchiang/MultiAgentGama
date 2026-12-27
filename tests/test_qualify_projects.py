@@ -786,3 +786,20 @@ expect(echo([2])).to.equal([2]);
     cases = run(tmp_path, sample(tmp_path, files))["assertions"]
     assert [(c["expected"], c["predicate"]) for c in cases] == [
         (True, True), (False, False), (True, False), (None, False), ([1], False)]
+
+
+def test_unreadable_batch_output_retries_by_source(tmp_path):
+    """其他模組輸出雜訊時，仍可重試乾淨的來源。雜訊本身不能被採認。
+    Recover unaffected sources while rejecting output polluted by another module."""
+    report = replay_files(tmp_path, {
+        "clean.js": b"module.exports = n => n",
+        "noisy.js": b"console.log('noise'); module.exports = n => n",
+        "test.js": b"""const clean = require('./clean');
+const noisy = require('./noisy');
+assert.strictEqual(clean(1), 1);
+assert.strictEqual(noisy(2), 2);
+""",
+    })
+    clean, noisy = report["assertions"]
+    assert clean["status"] == clean["isolated_status"] == "matched"
+    assert noisy["status"] == "execution_gap"
