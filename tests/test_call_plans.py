@@ -989,9 +989,9 @@ def test_split_classifier_recovers_only_missing_votes_without_replacing_dissent(
 
     gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
     classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
-    out = classifier.classify([_failure(i, f"T{i}") for i in range(3)], [], [_threat(i) for i in range(3)], [], None)
-    assert len(attempts) == 5 and attempts[-1] == ["BB-1", "BB-2"]
-    assert [v.reason for r in out for v in r.hardening_votes if v.model_alias == "glm"] == ["2", "5", "5"]
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(2)], [], [_threat(i) for i in range(2)], [], None)
+    assert len(attempts) == 5 and attempts[-1] == ["BB-1"]
+    assert [v.reason for r in out for v in r.hardening_votes if v.model_alias == "glm"] == ["2", "5"]
     assert all(r.is_security_exploit_confirmed and len(r.hardening_votes) == 2 for r in out)
     assert gateway.invalid_calls and gateway.live_calls_attempted == 6
 
@@ -1047,3 +1047,34 @@ def test_unpromised_rejection_is_not_a_broken_behavior_or_declaration_conflict(s
         assert "A test expectation is not a declaration" in system
         assert "acceptance is documented and the test alone demands rejection" in system
         assert '"verdict":"hardening","basis":"never_promised"' in system
+
+
+def test_three_item_batch_splits_the_remaining_pair_before_repeating_it(tmp_path, scripted):
+    """三題中先保留已完成的單題，另一半失敗時拆成兩個單題，仍受額度限制。
+    Keep a completed singleton and split a failed pair rather than repeating it until the budget runs out."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["models"]["glm"]["classification_batch_size"] = 3
+    cfg["global"].update(max_output_tokens=8192, retry_invalid_output=5, max_model_calls=6)
+    attempts = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            if request.model_alias == "glm":
+                ids = re.findall(r"BB-\d+", request.messages[1]["content"])
+                attempts.append(ids)
+                if len(ids) > 1:
+                    return ModelReply("{", "length")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    out = classifier.classify([_failure(i, f"T{i}") for i in range(3)], [], [_threat(i) for i in range(3)], [], None)
+    assert attempts == [["BB-0", "BB-1", "BB-2"], ["BB-0"], ["BB-1", "BB-2"], ["BB-1"], ["BB-2"]]
+    assert all(len(r.hardening_votes) == 2 and r.is_security_exploit_confirmed for r in out)
+    assert gateway.live_calls_attempted == 6 and not gateway.invalid_calls

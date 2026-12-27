@@ -505,10 +505,10 @@ def ask_batch(
                            split_child=True, split_on_length=defer, single_attempt=final and not fifth_available,
                            claim_retry=claim_fifth if final else claim)
 
-            # 兩半都可再拆時，先各問一次，讓唯一失敗的半批使用剩餘兩次額度。
-            # When both halves can split, try each once and pool the two remaining slots for a lone failure.
+            # 至少一半可再拆時，先各問一次，讓唯一失敗的半批使用剩餘兩次額度。
+            # When either half can split, try each once and pool the two remaining slots for a lone failure.
             defer = (ic.kind == CallKind.HARDENING and gateway.retry_invalid_output >= 4
-                     and bisect is not None and all(bisect(part) is not None for part in halves))
+                     and bisect is not None and any(bisect(part) is not None for part in halves))
             children = [ask_part(half, defer=defer) for half in halves]
             pending = sum(child.status == "split" for child in children)
             drafts: List[Any] = []
