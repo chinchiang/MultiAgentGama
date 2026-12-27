@@ -1657,3 +1657,29 @@ def test_complete_json_with_one_omission_keeps_dissent(tmp_path, scripted):
     assert all(len(row.hardening_votes) == 2 for row in rows)
     assert any(v.reason == "retained dissent" for v in rows[1].hardening_votes)
     assert gateway.invalid_calls and gateway.live_calls_attempted == 3
+
+
+def test_singleton_classification_separates_declared_transform_from_payload(tmp_path, scripted):
+    """單題示例只示範合法索引，區分資料原貌與另有明訂的轉換。
+    Use only valid singleton indices and separate the payload from an expressly declared transformation."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    systems = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            systems.append(request.messages[0]["content"])
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, load_config()), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    rows = classifier.classify([_failure(0, "T0")], [], [_threat(0)], [], None)
+    assert rows[0].is_security_exploit_confirmed and len(systems) == 2
+    for prompt in systems:
+        assert set(re.findall(r'"index":(\d+)', prompt)) == {"0"}
+        assert '"conflict_refs":["0.1","0.2"]' in prompt
+        assert "underlying value" in prompt and "test alone" in prompt
