@@ -1028,3 +1028,33 @@ a.should.equal(4);
     cases = report["assertions"]
     assert len({c["call_id"] for c in cases}) == 3
     assert all(c["status"] == c["isolated_status"] == "matched" for c in cases)
+
+
+def test_commonjs_state_before_indirect_result(tmp_path):
+    """保留同一 CommonJS 物件的前置設定，不能跨越其他呼叫。
+    Preserve setup on the same CommonJS receiver without crossing an intervening call."""
+    report = replay_files(tmp_path, {
+        "src/index.js": b"module.exports = require('./factory')()",
+        "src/factory.js": b"""module.exports = () => ({
+  names: [], skips: [],
+  enable(s) { this.value = s; },
+  disable() { const value = this.value; this.value = ''; return value; }
+});""",
+        "test.js": b"""const service = require('./src');
+service.enable('one');
+const first = service.disable();
+assert.deepStrictEqual(first, 'one');
+service.enable('two');
+const saved = [...service.names];
+const second = service.disable();
+assert.deepStrictEqual(second, 'two');
+service.enable('three');
+reset();
+const third = service.disable();
+assert.deepStrictEqual(third, 'three');
+""",
+    })
+    first, second, third = report["assertions"]
+    assert first["isolated_status"] == second["isolated_status"] == "matched"
+    assert first["call_id"] != second["call_id"]
+    assert "setup" not in third and third["status"] != "matched"

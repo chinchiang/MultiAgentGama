@@ -597,6 +597,24 @@ def each_checks(lines):
             continue
 
 
+def receiver_setup(obj, start, lines):
+    """還原同一物件的啟用呼叫及最多兩次陣列快照。
+    Restore one enable call and up to two array snapshots on the same receiver."""
+    reads = []
+    for i in range(start - 1, start - 4, -1):
+        line = lines.get(i, "").removesuffix(";")
+        snapshot = re.fullmatch(rf"const\s+({_ID})\s*=\s*\[\.\.\.{re.escape(obj)}\.({_ID})\]", line)
+        if snapshot and snapshot[1] != obj:
+            reads.append(snapshot[2])
+            continue
+        setup = re.fullmatch(_CALL, line)
+        if setup and setup[1] == obj + ".enable":
+            return dict(name="enable", args=[js_literal(v) for v in re.findall(_VALUE, setup[2])],
+                        receiver=True, snapshots=reads[::-1])
+        break
+    return None
+
+
 def node_cases(path, text, files, entries):
     """尋找本地匯入與常值測試。只輸出供實跑確認的候選。
     Locate relative imports and literal checks. Emit candidates for execution only."""
@@ -682,7 +700,11 @@ def node_cases(path, text, files, entries):
         else:
             continue
         context = {"user_agent": agents[number]} if number in agents else {}
-        prior = by_line.get(number - 1, "").removesuffix(";")
+        if method == "disable" and imports.get(obj) == (source, "default") and modules.get(obj) == source:
+            state = receiver_setup(obj, start, by_line)
+            if state:
+                context["setup"] = state
+        prior = by_line.get(start - 1, "").removesuffix(";")
         prior = re.sub(r"^(\w+\()null as any(?=,|\))", r"\1null", prior)
         setup = re.fullmatch(_CALL, prior)
         if setup and setup[1] in imports:
@@ -953,11 +975,17 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                     !registerHooks || !fs.existsSync(compiler)) throw err;
                 mod = await import('/trial/' + c.source + '?compile');
             }
+            const receiver = c.setup?.receiver ? mod.default : undefined;
             if (c.setup) {
-                const setup = (0, mod[c.setup.name])(...c.setup.args);
+                const setup = c.setup.receiver ? receiver[c.setup.name](...c.setup.args) :
+                    (0, mod[c.setup.name])(...c.setup.args);
                 if (setup && typeof setup.then === 'function') throw Error();
             }
-            const raw = (0, mod[c.name])(...c.args);
+            for (const key of c.setup?.snapshots ?? []) {
+                if (!Array.isArray(receiver[key])) throw Error();
+                [...receiver[key]];
+            }
+            const raw = c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
             const value = c.awaited ? await raw : raw;
             if (!valid(value) || JSON.stringify(value).length > 1024) throw Error();
             values.push([c.predicate ? Boolean(value) : value]);
