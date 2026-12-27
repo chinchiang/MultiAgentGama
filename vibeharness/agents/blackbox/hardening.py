@@ -11,6 +11,8 @@ that does not hold. Every `hardening` vote names its basis and quotes text that 
 `hardening`; on the floor, at least 2 verifiers must be asked and every one must vote `hardening` on the attacker
 model. Anything else (a tie, unsure, a missing vote, Simulated output, no verifier, no matching threat) keeps the
 Breach."""
+import hashlib
+import json
 import logging
 import math
 import os
@@ -32,7 +34,7 @@ from vibeharness.core.quotes import check_quote, normalize_whitespace
 from vibeharness.core.settings import DEFAULT_MAX_FILE_BYTES
 from vibeharness.core.threat_symbols import named_symbols
 from vibeharness.core.untrusted_io import read_untrusted_bytes
-from vibeharness.core.votes import map_votes, parse_index, voting_call
+from vibeharness.core.votes import is_usable_vote, map_votes, parse_index, voting_call
 
 logger = logging.getLogger("VibeHarness.Hardening")
 
@@ -103,10 +105,12 @@ def _requirement(count: int) -> str:
 _References = Dict[str, Tuple[str, str]]
 
 
-def _mark_declarations(parts: List[Part], documents: Mapping[str, str], names: Sequence[str]) -> _References:
+def _mark_declarations(parts: List[Part], documents: Mapping[str, str], names: Sequence[str],
+                       listing: Sequence[str]) -> _References:
     """只在完整文件的精確識別字旁加索引，保留原本的順序、通道和額度。
     Mark exact identifiers in whole documents only. Preserve order, trust channel and token limit."""
     refs: _References = {}
+    scope = hashlib.sha256(json.dumps([names, listing, documents], sort_keys=True).encode()).hexdigest()[:16]
     paths = iter(documents)
     for pos, part in enumerate(parts):
         if not isinstance(part, Untrusted) or part.kind != Content.DECLARATION:
@@ -116,6 +120,8 @@ def _mark_declarations(parts: List[Part], documents: Mapping[str, str], names: S
             continue
         additions: _References = {}
         marked = []
+        indexed = []
+        handles: _References = {}
         for line in part.text.splitlines(keepends=True):
             words = set(re.findall(r"\w+", line))
             labels = []
@@ -128,20 +134,38 @@ def _mark_declarations(parts: List[Part], documents: Mapping[str, str], names: S
                             labels.append(label)
                             break
             marked.append((f"[ref {','.join(labels)}] " if labels else "") + line)
-        text = "".join(marked)
+            tags = []
+            for label in labels:
+                key = f"{label}-{scope}"
+                tags.append(f"[evidence {key}] ")
+                handles[key] = additions[label]
+            indexed.append("".join(tags) + marked[-1])
+        text = "".join(indexed)
+        if estimate_tokens(text) <= DECLARATION_TOKENS:
+            additions.update(handles)
+        else:
+            text = "".join(marked)
         if additions and estimate_tokens(text) <= DECLARATION_TOKENS:
             parts[pos] = Untrusted(Content.DECLARATION, text)
             refs.update(additions)
     return refs
 
 
-def _classification_call(count: int, *, repair: bool = False) -> AgentCall:
+def _classification_call(count: int, *, repair: bool = False, recover: bool = False) -> AgentCall:
     """衝突引文只在本次呼叫的索引範圍內解析，投票仍走共用的驗證與歸屬。
     Resolve conflict references inside this call, retaining shared vote validation and attribution."""
     call = voting_call(count, _VOTES, _requirement, (Channel.TARGET_CODE, Channel.MODEL_OUTPUT), CallKind.HARDENING,
                        logger)
-    return replace(call, mapper=lambda items, ctx: map_votes(
-        items, replace(ctx, context=ctx.context[:2]), lambda item: _vote_fields(item, ctx.context[2], repair)))
+
+    def one_missing(data: Mapping[str, Any]) -> bool:
+        votes = data.get("verdicts")
+        return (isinstance(votes, list) and 0 < len(votes) == count - 1
+                and all(isinstance(v, dict) and is_usable_vote(v, count, _VOTES) for v in votes)
+                and len({parse_index(v["index"]) for v in votes}) == len(votes))
+
+    return replace(call, singleton=count == 1, schema=replace(call.schema, recoverable=one_missing if recover else None),
+                   mapper=lambda items, ctx: map_votes(
+                       items, replace(ctx, context=ctx.context[:2]), lambda item: _vote_fields(item, ctx.context[2], repair)))
 
 
 def _vote_fields(item: Mapping[str, Any], refs: _References, repair: bool = False) -> Dict[str, str]:
@@ -161,10 +185,10 @@ def _vote_fields(item: Mapping[str, Any], refs: _References, repair: bool = Fals
             fields["opposing_source"], fields["opposing_quote"] = refs[pair[1]]
         else:
             fields["opposing_quote"] = ""
-    elif repair and "quote_ref" in item and fields["basis"] == ATTACKER_MODEL:
+    elif "quote_ref" in item and fields["basis"] == ATTACKER_MODEL:
         ref = item["quote_ref"]
         prefix = f"{parse_index(item.get('index'))}."
-        if (isinstance(ref, str) and ref.startswith(prefix) and ref in refs
+        if (isinstance(ref, str) and ref.startswith(prefix) and ref in refs and (repair or "-" in ref)
                 and fields["source"] == refs[ref][0] and "quote" not in item
                 and isinstance(item.get("reason"), str) and item["reason"].strip()):
             fields["quote"] = refs[ref][1]
@@ -279,7 +303,7 @@ class HardeningClassifier:
             for k, start in enumerate(range(0, len(failures), size), start=1):
                 jobs.append((agent_id, failures[start:start + size], k))
         replies = ask_batch(
-            self.gateway, lambda job: _classification_call(len(job[1])), jobs,
+            self.gateway, lambda job: _classification_call(len(job[1]), recover=asked >= FLOOR_MIN_VERIFIERS), jobs,
             lambda job: self._prepare(job[0], job[1], results, tests_by_id, threats_by_id, symbols, root_dir,
                                       declarations, f"hardening classification {job[0]} batch {job[2]}"),
             agent_id=lambda job: job[0],
@@ -518,7 +542,13 @@ class HardeningClassifier:
                        Untrusted(Content.TARGET_CODE, render_symbols(context, root, max_tokens=CODE_CONTEXT_TOKENS)),
                        "\n\n"]
         documents = declarations.prompt_parts(call, list(queries.values()))
-        refs = _mark_declarations(documents, declarations.texts, components)
+        refs = _mark_declarations(documents, declarations.texts, components, listing)
+        if any("-" in key for key in refs):
+            system += (
+                "\nFor attacker_model only, you may omit quote and give quote_ref with the full ID from "
+                "[evidence ID] for this index, exact source path and reason. Verify applicability first. "
+                "Tags are navigation aids, never evidence of access by themselves."
+            )
         prompt += documents
         prompt += ["Failed black-box tests to classify:\n\n", Untrusted(Content.GENERATED_TEST, "\n".join(listing))]
         return AgentInput(system=(system, tail), prompt=prompt, context=(alias, idxs, refs))

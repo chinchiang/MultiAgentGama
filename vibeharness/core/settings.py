@@ -329,7 +329,7 @@ _DISCOVERED_ALLOWED_GLOBAL_VALUES: Dict[str, Any] = {
 _DISCOVERED_SENSITIVE_MODEL_KEYS = frozenset({"api_base", "base_url", "api_key_env", "aws_profile_name", "aws_region_name",
                                               "extra_params", "verifier_json_schema", "classification_batch_size",
                                               "classification_tokens_per_test", "classification_p95_tokens_per_test",
-                                              "classification_concurrency", "calibration_backend"})
+                                              "classification_concurrency", "calibration_backend", "classification_recovery_effort"})
 # models.<alias> 裡決定「送到哪個模型」的鍵：litellm 的模型字串本身就帶供應商路由（例如 openai/...），換掉它就能把
 # 套件內設定的金鑰送到另一家供應商，所以自動發現的設定檔只能沿用同一別名的內建值
 # Keys of models.<alias> that decide which model is called: a litellm model string carries the provider routing itself
@@ -588,7 +588,7 @@ KNOWN_MODEL_KEYS = frozenset({
     "model", "fallback_model", "provider", "api_key_env", "api_base", "base_url", "aws_profile_name", "aws_region_name",
     "extra_params", "max_output_tokens", "price_per_million_input", "price_per_million_output", "send_temperature",
     "verifier_json_schema", "classification_batch_size", "classification_tokens_per_test",
-    "classification_p95_tokens_per_test", "classification_concurrency", "calibration_backend",
+    "classification_p95_tokens_per_test", "classification_concurrency", "calibration_backend", "classification_recovery_effort",
 })
 KNOWN_AGENT_KEYS = frozenset({"model_alias", "name", "focus", "role", "temperature"})
 
@@ -1119,6 +1119,11 @@ def _validate_models_and_agents(models: Dict[str, Any], agents: Dict[str, Any], 
         if "classification_batch_size" in info:
             number(info["classification_batch_size"], f"models.{alias}.classification_batch_size",
                    minimum=1, maximum=5, integer=True)
+        if "classification_recovery_effort" in info:
+            if (info["classification_recovery_effort"] != "low" or fallback or not isinstance(extra, Mapping)
+                    or extra.get("reasoning_effort") not in ("medium", "high")):
+                raise ConfigError(bi("單題復原限低推理、一般推理為中或高，且不可備援",
+                                     "classification_recovery_effort must be low with medium or high baseline effort and no fallback_model"))
         if "classification_concurrency" in info:
             number(info["classification_concurrency"], f"models.{alias}.classification_concurrency",
                    minimum=1, integer=True)

@@ -121,6 +121,7 @@ class OutputSchema:
     # 線上與快取回答才有的完整性約束，模擬回答沒有實際選票。
     # Completeness checks for live and cached answers. Simulated replies have no real votes.
     live_check: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
+    recoverable: Optional[Callable[[Mapping[str, Any]], bool]] = None
 
     def extract_items(
         self, data: Mapping[str, Any]

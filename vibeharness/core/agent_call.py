@@ -121,6 +121,7 @@ class AgentCall:
     # The kind of this call: ask hands it to the gateway, which writes it into every call record and every request
     # sent to the transport
     kind: Optional[CallKind] = None
+    singleton: bool = False
 
 
 @dataclass(frozen=True)
@@ -209,8 +210,8 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
                               schema=call.schema,
                               simulated=(lambda alias: simulated(agent_id, alias)) if simulated else None,
                               kind=call.kind, split_on_length=split_on_length, single_attempt=single_attempt,
-                              split_child=split_child, purpose=purpose, claim_retry=claim_retry)
-    if not answer.usable:
+                              split_child=split_child, purpose=purpose, claim_retry=claim_retry, singleton=call.singleton)
+    if not answer.usable and answer.mode != "partial":
         # 重問後仍無法使用：閘道已經記成 invalid 呼叫，這裡沒有 items 可對應
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
         return AgentReply(status=answer.mode, model_name=answer.model or None, retries_used=answer.retries_used)
@@ -227,6 +228,7 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
         # booked a live or simulated record): mark the failure as one while handling the answer
         raise AnswerHandlingError(e) from e
     return AgentReply(status=answer.mode, items=mapped, retries_used=answer.retries_used,
+                      split_retry_available=answer.mode == "partial",
                       fields=MappingProxyType(dict(answer.data)), model_name=ctx.model_name, dropped=dropped)
 
 
@@ -499,7 +501,7 @@ def ask_batch(
                 prompt.append("\nReturn compact valid JSON for every index. Use the shortest sufficient evidence.")
             return ask(gateway, child_call, ia, system=sub.system, prompt=prompt, context=sub.context,
                        split_child=True, split_on_length=defer, single_attempt=final and not fifth_available,
-                       claim_retry=claim_fifth if final else claim)
+                       purpose="final" if final else "split", claim_retry=claim_fifth if final else claim)
 
         # 至少一半可再拆時，先各問一次，讓唯一失敗的半批使用剩餘兩次額度。
         # When either half can split, try each once and pool the two remaining slots for a lone failure.

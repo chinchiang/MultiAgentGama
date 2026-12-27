@@ -971,6 +971,9 @@ def test_split_classifier_recovers_only_missing_votes_without_replacing_dissent(
     scripted({})
     cfg = load_config()
     cfg["global"].update(max_output_tokens=8192, retry_invalid_output=5, max_model_calls=6)
+    cfg["models"]["glm"].update(extra_params={"reasoning_effort": "medium"}, fallback_model=None,
+                                classification_recovery_effort="low")
+    efforts = []
     attempts = []
 
     class Transport:
@@ -980,6 +983,7 @@ def test_split_classifier_recovers_only_missing_votes_without_replacing_dissent(
             user = request.messages[1]["content"]
             data = _defect_votes(request)
             if request.model_alias == "glm":
+                efforts.append(request.params["reasoning_effort"])
                 attempts.append(re.findall(r"BB-\d+", user))
                 if len(attempts) in (1, 3, 4):
                     return ModelReply("{", "length")
@@ -990,6 +994,7 @@ def test_split_classifier_recovers_only_missing_votes_without_replacing_dissent(
     gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
     classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
     out = classifier.classify([_failure(i, f"T{i}") for i in range(2)], [], [_threat(i) for i in range(2)], [], None)
+    assert efforts[-1] == "low"
     assert len(attempts) == 5 and attempts[-1] == ["BB-1"]
     assert [v.reason for r in out for v in r.hardening_votes if v.model_alias == "glm"] == ["2", "5"]
     assert all(r.is_security_exploit_confirmed and len(r.hardening_votes) == 2 for r in out)
@@ -1537,3 +1542,118 @@ def test_missing_votes_take_priority_over_earlier_citation(tmp_path, scripted):
     assert len(faults) == 5 and gateway.live_calls_attempted == 8
     assert [r.is_functional_failure for r in rows] == [False, True, True, True]
     assert gateway.invalid_calls and gateway.snapshot_transport_log()[-1].purpose == "missing"
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_singleton_recovery_changes_strategy_without_spending_sibling_slots(tmp_path, scripted, count):
+    """單題持續截斷時改用精簡提示與指定推理設定，保留其他題的票。
+    Repeated singleton truncation changes prompt and effort without replacing sibling votes."""
+    import json
+    from threading import Lock
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(max_output_tokens=8192, retry_invalid_output=5, max_model_calls=7)
+    cfg["models"]["glm"].update(extra_params={"reasoning_effort": "medium"}, fallback_model=None,
+                                classification_recovery_effort="low")
+    attempts = []
+    lock = Lock()
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            if request.model_alias == "glm":
+                text = request.messages[1]["content"]
+                ids = re.findall(r"BB-\d+", text)
+                effort = request.params["reasoning_effort"]
+                with lock:
+                    attempts.append((ids, effort, text))
+                if "BB-0" in ids and effort != "low":
+                    return ModelReply('{"verdicts":[{"index":0,"verdict":"unsure"}]}', "length")
+            return ModelReply(json.dumps(_defect_votes(request)), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    rows = classifier.classify([_failure(i, f"T{i}") for i in range(count)], [], [_threat(i) for i in range(count)], [], None)
+    target = [(effort, text) for ids, effort, text in attempts if ids == ["BB-0"]]
+    assert [effort for effort, _ in target] == (["medium", "medium", "low"] if count == 1 else ["medium", "low"])
+    assert len(set(text for _, text in target)) == len(target)
+    assert "index 0" in target[-1][1] and "Do not recompute" in target[-1][1]
+    assert all(effort == "medium" for ids, effort, _ in attempts if "BB-1" in ids)
+    assert all(len(row.hardening_votes) == 2 and all(v.verdict == "defect" for v in row.hardening_votes) for row in rows)
+    assert not gateway.invalid_calls and gateway.live_calls_attempted <= 7
+
+
+def test_initial_evidence_handles_are_scoped_to_operation_and_content(tmp_path, scripted):
+    """正常分類可取回逐字原文，跨題或沿用舊文件索引不得降級。
+    Resolve exact evidence on first classification but reject cross-item and stale handles."""
+    import json
+    from vibeharness.core.models import GeneratedTest
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(retry_invalid_output=0, max_concurrent_calls=1)
+    lines = ["preview shows only the caller’s own record.", "export_all is restricted to internal staff."]
+    tests = [GeneratedTest(test_id=f"BB-{i}", test_type="blackbox_security", target_component=name,
+                           title=name, code=_VALID_TEST, rationale="", expected_outcome="")
+             for i, name in enumerate(("preview", "export_all"))]
+    saved = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            user = request.messages[1]["content"]
+            handles = re.findall(r"\[evidence ([\w.-]+)\]", user)
+            if handles and not saved:
+                saved.extend(handles)
+            votes = [dict(index=i, verdict="functional", basis="attacker_model", reason="wrong format",
+                          source="SECURITY.md", quote_ref=saved[0] if saved else "0.1") for i in range(2)]
+            return ModelReply(json.dumps({"verdicts": votes}), "stop")
+
+    for stale in (False, True):
+        gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+        classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+        docs = Declarations(texts={"SECURITY.md": "\n".join(lines)})
+        a, b = classifier.classify([_failure(i, f"T{i}") for i in range(2)], tests, [_threat(i) for i in range(2)],
+                                   [], None, docs)
+        assert len(saved) == 2 and a.is_functional_failure == (not stale)
+        assert b.is_security_exploit_confirmed and all(v.check_failure for v in b.hardening_votes)
+        if not stale:
+            assert all(v.quote == lines[0] for v in a.hardening_votes)
+        lines[0] = "preview publishes all records to every visitor."
+
+
+def test_complete_json_with_one_omission_keeps_dissent(tmp_path, scripted):
+    """完整回應只漏一題時，保留反對票，剩下一次也能補齊。
+    Preserve dissent in a complete response missing one item and recover within a single spare call."""
+    import json
+    from vibeharness.core.transport import ModelReply
+
+    scripted({})
+    cfg = load_config()
+    cfg["global"].update(max_output_tokens=8192, retry_invalid_output=5, max_model_calls=3)
+    groups = []
+
+    class Transport:
+        unavailable_reason = None
+
+        def complete(self, request):
+            data = _defect_votes(request)
+            if request.model_alias == "glm":
+                groups.append(re.findall(r"BB-\d+", request.messages[1]["content"]))
+                if len(groups) == 1:
+                    data["verdicts"].pop(0)
+                    data["verdicts"][0]["reason"] = "retained dissent"
+            return ModelReply(json.dumps(data), "stop")
+
+    gateway = LLMGateway(write_config(tmp_path, cfg), execution_mode="live", transport=Transport())
+    classifier = HardeningClassifier(gateway, MultiModelDebater(gateway).verifiers)
+    rows = classifier.classify([_failure(i, f"T{i}") for i in range(2)], [], [_threat(i) for i in range(2)], [], None)
+    assert groups == [["BB-0", "BB-1"], ["BB-0"]]
+    assert all(len(row.hardening_votes) == 2 for row in rows)
+    assert any(v.reason == "retained dissent" for v in rows[1].hardening_votes)
+    assert gateway.invalid_calls and gateway.live_calls_attempted == 3

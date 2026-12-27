@@ -24,3 +24,11 @@
 - 它先在原始檔上跑一次測試（找不到或沒通過的測試，或用 node id 指定、卻沒讀到通過的測試，在改動任何東西之前就結束碼 2；測試參數夾著 pytest 選項或 `@檔案` 會被拒絕，讀不懂的輸出，例如目標的 `addopts = -qq`，也是結束碼 2）。
 - 它再逐項把清單裡的修正改回去，用固定的 pytest 參數跑，列出每一項讓哪些測試變紅、每支失敗的那一行，以及被略過的測試（結果行、摘要與統計行只讀它自己這次執行的，測試裡面跑的 pytest 不算；pytest 以 `--force-short-summary` 跑，紅燈和結果行、統計行對不上時結束碼 2）。
 - 最後從記憶體把檔案寫回去（工作目錄有未 commit 的改動時拒絕執行）。
+
+## 正式盲測驗收（Blind trial）
+
+1. 事前固定抽樣規則、獨立專案來源、題目與參考答案、初始分批、程式版本、模型及設定。封存未曝光的保留組與計畫，將計畫 SHA-256 交獨立稽核者保存。相同套件、衍生專案與共用範本歸在同一專案。不得挑選成功批次、重複檢定直到通過，或把診斷題加入分母。模型不得取得答案。
+2. 計畫 JSON 含 `revision`（40 位 Git SHA）、`config_sha256`、`models`（三個不同的實際後端名稱，包含 `GLM-5.4`）、`cases`（題號對應 `project`、`truth`）和 `roots`（父批編號對應 `model`、有序題號陣列 `ids`）。五類 `functional`、`hardening`、`security`、`conflict`、`pass` 都須具備。除通過控制題外，每題每模型恰在一個同專案父批中。
+3. 使用嚴格線上預檢與 8,192 tokens，保留去識別的原始呼叫、設定、逐票引文查核與結果。以獨立紀錄核對呼叫總數、推理設定、來源、無備援及跨輪回應識別碼。證據 JSON 含相同版本與設定摘要、`protocol_sha256`、`decisions`（題號對應 `breach`、`functional`、`hardening`、`pass` 或 `incomplete`）、`calls`（父批編號對應依序的 1 至 6 次嘗試）。每次含 `ids`、`backend`、`mode`（live）、`cache_hit`（false）、`response_id`（原識別碼 SHA-256）、`finish`（stop、length 或 invalid）及 `votes`（題號對應通過查核的 functional、hardening、security、conflict 或 unsure）。僅 stop 可計票，待修的無效引文不填票。逾時缺乏代理證明時整輪不得驗收。範例見 `tests/test_calibration.py`。
+4. 於揭盲前固定模型輸出，揭盲評分後另存證據摘要。執行 `python scripts/check_calibration.py PLAN PLAN_SHA256 EVIDENCE EVIDENCE_SHA256`。輸出 JSON，0 通過、1 未達標、2 拒收。工具核對已整理的資料，無法證明蒐集者身分、底層權重、專案獨立或未漏記重試。摘要須由受信管道取得。
+5. 非安全兩類判為突破算誤報。首批自然 length 後，同模型取回全部票才算復原。逐題與逐批另依專案彙總，專案任一誤報或任一未復原各算一次失敗。兩種尺度均須滿足單側 95% Clopper–Pearson 誤報上界低於 2%、復原下界至少 95%。零失敗時仍至少需 149 個獨立非安全專案與 59 個獨立自然截斷專案。假設專案獨立同分布，逐筆界限只作輔助。缺票、非全票降級、安全或衝突降級、控制題失敗及功能與強化互判皆阻擋通過。

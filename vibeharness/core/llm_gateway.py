@@ -89,6 +89,8 @@ class ResponseCache:
         ]
         # 預設 json_output=True 維持既有快取鍵不變；純文字呼叫（json_output=False）另加區隔避免碰撞（#297）
         # Default json_output=True keeps existing cache keys intact; plain-text calls add a tag to avoid collisions (#297)
+        if model_info.get("classification_recovery_effort"):
+            items.append("singleton-recovery=" + model_info["classification_recovery_effort"])
         if not json_output:
             items.append("json_output=False")
         parts = "\x00".join(items)
@@ -464,6 +466,7 @@ class LLMGateway:
         split_on_length: bool = False,
         single_attempt: bool = False,
         split_child: bool = False,
+        singleton: bool = False,
         purpose: str = "initial",
         claim_retry: Optional[Callable[[int], bool]] = None,
     ) -> ModelAnswer:
@@ -488,6 +491,10 @@ class LLMGateway:
         model_alias = self.settings.alias_for(agent_id)
         temperature = self.temperature_for(agent_id)
         model_info = self.models_config.get(model_alias) or {}
+        if (singleton and kind == CallKind.HARDENING and purpose in ("missing", "final")
+                and model_info.get("classification_recovery_effort")):
+            model_info = {**model_info, "extra_params": {
+                **model_info["extra_params"], "reasoning_effort": model_info["classification_recovery_effort"]}}
         if json_output and kind == CallKind.VERIFIER and model_alias in self.settings.schema_verifiers:
             # 快取鍵和請求共用這次呼叫的格式，同一別名的其他代理維持原設定。
             # Use the same effective format for cache and request, leaving other roles of the alias unchanged.
@@ -550,6 +557,8 @@ class LLMGateway:
             # booked as `invalid`: in live runs most such answers are one-off format slips, and each
             # one used to turn the whole run INCONCLUSIVE. Re-asks are real calls against the budget.
             prompt_text = user_prompt
+            truncations = 0
+            recovery = model_info.get("classification_recovery_effort") if singleton and kind == CallKind.HARDENING else None
             while True:
                 messages = [
                     {"role": "system", "content": system_prompt},
@@ -663,6 +672,16 @@ class LLMGateway:
                 # --cache-only 絕不重新詢問：重新詢問是網路呼叫
                 # --cache-only never re-asks: a re-ask is a network call
                 from_cache = cached is not None and attempt == 0
+                # 僅保留完整 JSON 中已核對的票。缺漏照常記錄，不寫入快取。
+                # Retain validated items only from complete JSON. Record the omission and skip caching.
+                if (kind == CallKind.HARDENING and split_on_length and not split_child and not single_attempt
+                        and retries == 5 and attempt == 0 and not from_cache and finish_reason == "stop"
+                        and schema and schema.recoverable and result and schema.recoverable(result)):
+                    self._record(agent_id, model_alias, model_name, "invalid", booked, prompt_sha256=prompt_hash,
+                                 attempt=attempt, kind=kind, prompt_tokens=prompt_tokens,
+                                 completion_tokens=completion_tokens, reasoning_tokens=reasoning_tokens,
+                                 cost_usd=call_cost)
+                    return ModelAnswer(mode="partial", model=model_name, data=result)
                 # 拆半也受原本的重試上限約束。 ／ Splits stay within the original retry allowance.
                 if (split_on_length and not single_attempt and not self.cache_only
                         and (finish_reason == "length" or kind == CallKind.HARDENING)
@@ -689,7 +708,21 @@ class LLMGateway:
                                           f"[{agent_id}] {model_name} returned unusable output ({booked}); re-asking ({attempt}/{retries})"))
                         # 提示維持英文：只有原因的英文部分會送達模型
                         # The prompt stays English: only the English half of the reason reaches the model
-                        prompt_text = user_prompt + _RETRY_SUFFIX.format(reason=en_only(reason))
+                        if singleton and kind == CallKind.HARDENING and finish_reason == "length":
+                            truncations += 1
+                            # 拆出的單題只剩一次重問。保留原始證據，不沿用截斷片段。
+                            # A split singleton has just one retry. Retain evidence and discard the fragment.
+                            if recovery and (split_child or truncations >= 2 or attempt == retries):
+                                model_info = {**model_info, "extra_params": {
+                                    **model_info["extra_params"], "reasoning_effort": recovery}}
+                            prompt_text = user_prompt + (
+                                f"\nSingleton recovery {attempt}. Return only verdicts with one item at index 0. "
+                                "Do not recompute the observed result. Check conflicting declarations first, then "
+                                "security impact and documented behavior. Keep the reason under eight words. "
+                                "Include required evidence. If unsupported, vote unsure."
+                            )
+                        else:
+                            prompt_text = user_prompt + _RETRY_SUFFIX.format(reason=en_only(reason))
                         continue
                     logger.error(bi(f"[{agent_id}] {model_name} 重新詢問時呼叫預算已用盡（先前的失敗：{booked}）",
                                     f"[{agent_id}] {model_name} exhausted call budget before re-ask (prior failure: {booked})"))

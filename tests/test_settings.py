@@ -690,3 +690,13 @@ def test_calibration_refuses_cache_override_before_creating_directory(tmp_path):
         load_settings(_write(tmp_path, cfg, "custom.yaml"), origin="explicit",
                       overrides=Overrides(execution_mode="live", cache_dir=str(cache)))
     assert not cache.exists()
+
+
+@pytest.mark.parametrize("effort,baseline,fallback", [("fast", "medium", None), ("low", "low", None),
+                                                      ("low", "medium", "other"), (None, "high", None)])
+def test_invalid_singleton_recovery_settings_are_rejected(tmp_path, effort, baseline, fallback):
+    cfg = _config()
+    cfg["models"]["glm"].update(classification_recovery_effort=effort, fallback_model=fallback,
+                                extra_params={"reasoning_effort": baseline})
+    with pytest.raises(ConfigError, match="classification_recovery_effort"):
+        load_settings(_write(tmp_path, cfg, "custom.yaml"), origin="explicit")
