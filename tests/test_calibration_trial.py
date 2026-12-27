@@ -167,6 +167,8 @@ def test_audit_reconciles_receipts_and_rejects_historical_replay(tmp_path, monke
     assert audit(1)["fpr"]["errors"] == 2
     ledger.write_text(receipts.split("\n", 1)[1])
     assert audit(2)["invalid"] == "ledger"
+    ledger.write_text("".join(receipts.splitlines(keepends=True)[:-1]))
+    assert audit(2)["invalid"] == "ledger"
     ledger.write_text(receipts)
     history.write_text(json.dumps([next(iter(data["calls"].values()))[0]["response_id"]]))
     data["history_sha256"] = digest(history)
