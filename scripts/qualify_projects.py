@@ -232,17 +232,118 @@ def python_result(target, fn, start, modules):
     return target, start, steps[::-1]
 
 
-def terminal_fixture(fn, start, scope):
+def version_helpers(module):
+    """只辨識有單一發行套件條件和原始查詢備援的版本替身。
+    Recognize a single-distribution version stub with an explicit fallback."""
+    helpers = {}
+    for fn in module.body:
+        if not (isinstance(fn, ast.FunctionDef) and not fn.decorator_list and len(fn.body) == 3
+                and [a.arg for a in fn.args.args] == ["monkeypatch", "version"]):
+            continue
+        assign, nested, patch = fn.body
+        if (not isinstance(nested, ast.FunctionDef) or nested.name != "fake_version" or nested.decorator_list
+                or len(nested.body) != 1 or ast.unparse(assign) != "real_version = importlib.metadata.version"
+                or ast.unparse(patch) != "monkeypatch.setattr(importlib.metadata, 'version', fake_version)"):
+            continue
+        match = re.fullmatch(r"return version if distribution_name == '([\w.-]{1,64})' else real_version\(distribution_name\)",
+                             ast.unparse(nested.body[0]))
+        if match:
+            helpers[fn.name] = match[1] if fn.name not in helpers else None
+    return helpers
+
+
+def system_fixture(prefix, scope, helpers):
+    """只描述固定的系統呼叫結果，不執行測試提供的函式。
+    Describe fixed system responses without running test-supplied functions."""
+    if not 1 <= len(prefix) <= 3:
+        return {}
+    while prefix and isinstance(prefix[-1], ast.Assert):
+        prefix = prefix[:-1]
+    if len(prefix) == 1:
+        match = re.fullmatch(r"(\w+)\(monkeypatch, '([0-9][\w.+-]{0,80})'\)", ast.unparse(prefix[0]))
+        if match and helpers.get(match[1]):
+            return {"metadata": [helpers[match[1]], match[2]]}
+    if len(prefix) not in (2, 3):
+        return {}
+    fn = prefix[-2]
+    if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or len(fn.body) != 1:
+        return {}
+    body, patch = ast.unparse(fn.body[0]), ast.unparse(prefix[-1])
+    if len(prefix) == 3:
+        if (ast.unparse(prefix[0]) == "monkeypatch.setattr(sys, 'platform', 'win32', raising=False)"
+                and patch == f"monkeypatch.setattr(subprocess, 'run', {fn.name})"
+                and body == "raise subprocess.CalledProcessError(1, args[0])" and fn.args.vararg
+                and fn.args.vararg.arg == "args"):
+            return {"failed_process": True}
+    elif (patch == f"monkeypatch.setattr('shutil.which', {fn.name})" and body == "return which_result"
+          and "which_result" in scope):
+        path = literal(scope["which_result"])
+        if path is None or (type(path) is str and re.fullmatch(r"/[\w/-]{1,120}", path)):
+            return {"which": path}
+    elif (patch == f"monkeypatch.setattr(importlib.metadata, 'version', {fn.name})"
+          and body == "raise importlib.metadata.PackageNotFoundError(distribution_name)"):
+        return {"metadata": [None, None]}
+    return {}
+
+
+def distribution_fixture(fn, start, package):
+    """只比對查詢本機版本、讀取常值專案設定及模擬不存在的三種形式。
+    Match version lookup, literal project fallback and explicit absence."""
+    prefix = fn.body[int(ast.get_docstring(fn) is not None):start]
+    if len(prefix) not in (2, 4, 6) or ast.unparse(prefix[0]) != f"import {package} as about":
+        return {}
+    lines = [ast.unparse(stmt) for stmt in prefix]
+    version = re.fullmatch(r"monkeypatch\.setattr\('([\w.]+)\.importlib_metadata\.version', lambda _name: "
+                           r"'([0-9][\w.+-]{0,80})', raising=True\)", lines[1])
+    if len(prefix) == 2 and version and version[1] == package:
+        return {"metadata": [package.split(".")[0], version[2]]}
+    if (len(prefix) < 4 or not isinstance(prefix[1], ast.FunctionDef) or prefix[1].name != "_raise"
+            or [ast.unparse(stmt) for stmt in prefix[1].body] != ["raise RuntimeError('not installed')"]
+            or lines[2] != "monkeypatch.setattr('importlib.metadata.version', _raise, raising=True)"):
+        return {}
+    if len(prefix) == 4 and lines[3] == (
+            "monkeypatch.setattr(about, '_read_pyproject_version', lambda _path: None, raising=True)"):
+        return {"project_fallback": None}
+    if len(prefix) == 6 and isinstance(prefix[3], ast.Expr) and isinstance(prefix[3].value, ast.Call):
+        write = prefix[3].value
+        if (ast.unparse(write.func) == "(tmp_path / 'pyproject.toml').write_text"
+                and len(write.args) == 1 and [ast.unparse(k) for k in write.keywords] == ["encoding='utf-8'"]
+                and lines[4] == f"fake_location: Path = tmp_path / '{package.split('.')[0]}' / '__about__.py'"
+                and lines[5] == "monkeypatch.setattr(Path, 'resolve', lambda _self, strict=False: fake_location)"):
+            text = literal(write.args[0])
+            if type(text) is str and re.fullmatch(r"\[project\]\nname = '[\w-]+'\nversion = '[\w.+-]+'\n?", text):
+                return {"project_fallback": text}
+    return {}
+
+
+def terminal_fixture(fn, start, scope, helpers):
     """只接受完整的終端機模擬或明列的色彩環境變數。
     Recognize complete terminal mocks or literal color control variables."""
     for decorator in fn.decorator_list:
         if isinstance(decorator, ast.Name) and decorator.id in ("needs_macos", "needs_windows"):
             return {"platform": decorator.id.removeprefix("needs_")}
+    if (2 <= start <= 8 and [ast.unparse(d) for d in fn.decorator_list] == ["mock.patch.dict(os.environ)"]
+            and isinstance(fn.body[0], ast.Assign) and len(fn.body[0].targets) == 1
+            and ast.unparse(fn.body[0].targets[0]) == "base" and ast.unparse(fn.body[1]) == "os.environ = base"
+            and all(isinstance(stmt, ast.Assert) for stmt in fn.body[2:start])):
+        base = literal(fn.body[0].value)
+        if type(base) is dict and set(base) <= {"FOO", "BAZ", "BAR"} and all(type(v) is str for v in base.values()):
+            return {"base_env": base}
     if not any(a.arg == "monkeypatch" for a in fn.args.args):
         return {}
     prefix = fn.body[:start]
     if ast.get_docstring(fn) is not None:
         prefix = prefix[1:]
+    if len(prefix) == 1 and ast.unparse(prefix[0]) == "monkeypatch.setattr(sys, 'platform', platform)":
+        if "platform" not in scope:
+            raise ValueError()
+        platform = literal(scope["platform"])
+        if platform not in ("linux", "win32", "darwin"):
+            raise ValueError()
+        return {"mock_platform": platform}
+    mock = system_fixture(prefix, scope, helpers)
+    if mock:
+        return mock
     if prefix:
         color = re.fullmatch(r"monkeypatch\.setenv\(SHELL_VAR_CONF_IS_COLOR_NAME, '(True|False|None)'\)",
                              ast.unparse(prefix[-1]))
@@ -254,7 +355,7 @@ def terminal_fixture(fn, start, scope):
                              ast.unparse(prefix[-1]))
         if match:
             return {"env": {"PYTHONOPTIMIZE": match[1]}}
-    if not 1 <= len(prefix) <= 8:
+    if not 1 <= len(prefix) <= 24:
         return {}
     if any(not isinstance(s, ast.Assert) for s in prefix[3:]):
         return {}
@@ -454,6 +555,13 @@ def python_cases(text, paths):
     """只採用明確匯入、常值引數與單一等值比較。
     Accept explicit imports, literal arguments and one equality comparison."""
     module = ast.parse(text)
+    helpers = version_helpers(module)
+    yaml_cache = any(isinstance(n, ast.FunctionDef) and [ast.unparse(d) for d in n.decorator_list]
+                     == ["pytest.fixture(autouse=True)"] and
+                     [ast.unparse(stmt) for stmt in n.body if isinstance(stmt, ast.Expr)
+                      and ast.unparse(stmt) in ("get_yaml_backend.cache_clear()", "yield")]
+                     == ["get_yaml_backend.cache_clear()", "yield", "get_yaml_backend.cache_clear()"]
+                     for n in module.body)
     temp_dirs = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "in_tmp_dir"]
     has_temp = (len(temp_dirs) == 1 and [ast.unparse(d) for d in temp_dirs[0].decorator_list] == ["pytest.fixture"]
                 and [ast.unparse(stmt) for stmt in temp_dirs[0].body[int(ast.get_docstring(temp_dirs[0]) is not None):]]
@@ -558,7 +666,15 @@ def python_cases(text, paths):
             for row in rows:
                 try:
                     scope = {**row, **local}
-                    fixture = terminal_fixture(fn, start, scope)
+                    fixture = terminal_fixture(fn, start, scope, helpers)
+                    if yaml_cache and name == "get_yaml_backend" and start in (1, 2):
+                        setup = [ast.unparse(stmt) for stmt in fn.body[:start]]
+                        if setup == ["monkeypatch.setitem(sys.modules, 'ryaml', None)"]:
+                            fixture = {"ryaml": False}
+                        elif setup == ["mock_ryaml = MagicMock()", "monkeypatch.setitem(sys.modules, 'ryaml', mock_ryaml)"]:
+                            fixture = {"ryaml": True}
+                    if name == "get_version" and any(a.arg == "monkeypatch" for a in fn.args.args):
+                        fixture = distribution_fixture(fn, start, package) or fixture
                     if has_temp and 1 <= start <= 2 and any(a.arg == "in_tmp_dir" for a in fn.args.args):
                         dirs = [re.fullmatch(r"\(in_tmp_dir / '(lib|src)'\)\.mkdir\(\)", ast.unparse(stmt))
                                 for stmt in fn.body[:start]]
@@ -1005,6 +1121,91 @@ def js_result(line, previous):
     return f"expect({base}).{comparison}({expected})", dict(steps=steps, construct=bool(construct))
 
 
+def width_fixture(lines, start):
+    """只接受同一測試中明列的終端機欄數和大小。
+    Accept only fixed terminal dimensions within a single test."""
+    prefix = []
+    for i in range(start - 1, max(0, start - 12), -1):
+        line = lines.get(i)
+        if line is None:
+            return {}
+        if re.fullmatch(rf"test\({_VALUE}, function \(t\) \{{", line):
+            break
+        if line:
+            prefix.insert(0, line)
+    else:
+        return {}
+    text = " ".join(prefix)
+    match = re.fullmatch(r"(?:process.stdout.getWindowSize = undefined; )?(process[.]stdout|tty)"
+                         r"[.]getWindowSize = function \(\) \{ return (\[\d{1,4}(?:, \d{1,4})?\]); \};", text)
+    if match:
+        return {"width": {match[1]: json.loads(match[2])}}
+    match = re.fullmatch(r"var oldWidth = process[.]stdout[.]columns; process[.]stdout[.]columns = undefined;"
+                         r"(?: tty[.]getWindowSize = undefined;)?(?: process[.]env[.]CLI_WIDTH = (\d{1,4}|'foo');)?", text)
+    if match:
+        return {"width": {}, "env": {"CLI_WIDTH": match[1].strip("'") if match[1] else None}}
+    return {}
+
+
+def runtime_fixture(lines, start, name, versions):
+    """只接受同一測試內的有限版本欄位、執行期選擇和環境設定。
+    Accept bounded version keys, runtime selectors and environment setup within a single test."""
+    prefix = []
+    for i in range(start - 1, max(start - 24, 0), -1):
+        line = lines.get(i)
+        if line is None:
+            return {}
+        if re.fullmatch(rf"(?:it|test)\({_VALUE},\s*\(\)\s*=>\s*\{{", line):
+            break
+        if line:
+            prefix.insert(0, line.removesuffix(";"))
+    else:
+        return {}
+    if not prefix:
+        return {}
+    if name in ("getNonce", "getMetaValue"):
+        return document_fixture(prefix, name)
+    if versions:
+        pairs = [re.fullmatch(r'versions\["(deno|bun|llrt)"\] = "(\d+[.]\d+[.]\d+)"', line) for line in prefix]
+        if all(pairs) and len(pairs) <= 3:
+            return {"versions": {m[1]: m[2] for m in pairs}}
+    if name == "getRuntimeName" and len(prefix) in (2, 4):
+        version = re.fullmatch(r'vi[.]stubGlobal\("process", \{ versions: \{ node: "(\d+[.]\d+[.]\d+)" \} \}\)', prefix[1])
+        if version:
+            flag = re.fullmatch(r'vi[.]stubGlobal\("(Bun|Deno)", \{\}\)', prefix[0])
+            if flag and len(prefix) == 2:
+                return {"runtime": flag[1], "node": version[1]}
+            if prefix[0] == 'vi.stubGlobal("navigator", { userAgent: "Cloudflare-Workers" })' and prefix[2:] == [
+                    "expect(isNode()).toBe(true)", "expect(isWorkerd()).toBe(true)"]:
+                return {"runtime": "navigator", "node": version[1]}
+    return {}
+
+
+def document_fixture(prefix, name):
+    """重建有限的中繼標籤操作，先前斷言只保留讀取動作。
+    Rebuild bounded meta tag actions. Prior checks contribute reads only."""
+    ops = []
+    simple = {"let meta = document.createElement('meta')": "create", "document.head.appendChild(meta)": "append",
+              "meta.remove()": "remove", "resetNonceCache()": "reset"}
+    for line in prefix:
+        if line in simple:
+            ops.append([simple[line]])
+            continue
+        if name == "getNonce" and (line == "expect(getNonce()).toBeUndefined()" or
+                                   re.fullmatch(rf"expect\(getNonce\(\)\)[.]toBe\({_VALUE}\)", line)):
+            ops.append(["read"])
+            continue
+        attr = re.fullmatch(r"meta[.]setAttribute\('(name|property|content)', '([\w .:#-]{0,100})'\)", line)
+        assign = re.fullmatch(r"(meta[.]nonce|globalThis\['__webpack_nonce__'\]) = '([\w.-]{0,100})'", line)
+        if attr:
+            ops.append([attr[1], attr[2]])
+        elif assign:
+            ops.append(["nonce" if assign[1] == "meta.nonce" else "global", assign[2]])
+        else:
+            return {}
+    return {"document": ops}
+
+
 def switch_fixture(lines, start, source, name, imports):
     """只接受相鄰的空白文件替身或同一模組的命名空間切換。
     Accept an adjacent empty document mock or same-module namespace switches."""
@@ -1077,6 +1278,7 @@ def node_cases(path, text, files, entries, archive):
     helper = (len(re.findall(r"\bsetNoProxy\b(?!\()", text)) == 1 and
               "const setNoProxy = (value) => { process.env.no_proxy = value; process.env.NO_PROXY = value; };"
               in " ".join(line for _, line in lines))
+    versions = any(line == 'import { versions } from "node:process";' for _, line in lines)
     agents = navigation_fixtures(by_line)
     tape = any(_TAPE.fullmatch(line) for _, line in lines)
     strict = any(_STRICT.fullmatch(line) for _, line in lines)
@@ -1192,6 +1394,8 @@ def node_cases(path, text, files, entries, archive):
                         if len(plugins) <= 4:
                             context["locale"] = {"path": locale, "plugins": plugins}
         fixture = (proxy_fixture(by_line, start, helper)
+                   or (width_fixture(by_line, start) if tape and name == "default" else {})
+                   or runtime_fixture(by_line, start, name, versions)
                    or switch_fixture(by_line, start, source, name, imports))
         if fixture:
             context["fixture"] = fixture
@@ -1234,9 +1438,16 @@ def command_fixture(archive, files, path, text, case):
     """只重建可靜態驗證的 pytest 空執行檔與 PATH 目錄連結。
     Recreate only verified empty command files and a temporary PATH symlink."""
     helper = posixpath.join(posixpath.dirname(path), "conftest.py")
-    if "make_exes" not in text or helper not in files or files[helper].file_size > 256000:
+    if "make_exes" not in text:
         return
     module = ast.parse(text)
+    for fn in module.body:
+        if isinstance(fn, ast.FunctionDef) and fn.lineno < case["line"] <= fn.end_lineno:
+            if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                   and node.func.id == "make_exes" and node.lineno < case["line"] for node in ast.walk(fn)):
+                case["unresolved_path"] = True
+    if helper not in files or files[helper].file_size > 256000:
+        return
     if not any(ast.unparse(s) == "from .conftest import make_exes" for s in module.body if isinstance(s, ast.ImportFrom)):
         return
     functions = [s for s in ast.parse(archive.read(files[helper])).body
@@ -1248,6 +1459,28 @@ def command_fixture(archive, files, path, text, case):
         body = body[1:]
     if len(body) != 1 or ast.unparse(body[0]) != (
             "for name in names:\n    exe = directory / name\n    exe.touch()\n    exe.chmod(493)"):
+        return
+    for fn in module.body:
+        if not isinstance(fn, ast.FunctionDef) or not (fn.lineno < case["line"] <= fn.end_lineno):
+            continue
+        prefix = [ast.unparse(stmt) for stmt in fn.body if stmt.lineno < case["line"]]
+        if len(prefix) not in (6, 8):
+            continue
+        setup = "\n".join(prefix[:6])
+        match = re.fullmatch(
+            r"(?P<real>\w+) = tmp_path / '(?P<bin>[\w-]+)'\n(?P=real)\.mkdir\(\)\n"
+            r"make_exes\((?P=real), \['(?P<command>[a-zA-Z0-9_-]{1,48})'\]\)\n"
+            r"(?P<link>\w+) = tmp_path / '(?P<alias>[\w-]+)'\n"
+            r"(?P=link)\.symlink_to\((?P=real), target_is_directory=True\)\n"
+            r"monkeypatch\.setenv\('PATH', str\((?P=link)\)\)", setup)
+        if not match or match["bin"] == match["alias"] or match["real"] == match["link"]:
+            continue
+        real, link = match["real"], match["link"]
+        if len(prefix) == 8 and (not isinstance(fn.body[6], ast.Assert) or prefix[7] !=
+                f"monkeypatch.setenv('PATH', os.pathsep.join([str({real}), str({link}), str({real})]))"):
+            continue
+        case["command"] = match["command"]
+        case["path_mode"] = "repeated" if len(prefix) == 8 else "link"
         return
     for fn in module.body:
         if not (isinstance(fn, ast.FunctionDef) and len(fn.body) == 8 and fn.body[-1].lineno == case["line"]):
@@ -1331,6 +1564,8 @@ def mine(archive, files, previous, kinds=None):
                     fresh = dict(case, test=path, status="unexecuted")
                     if path.endswith(".py"):
                         command_fixture(archive, files, path, text, fresh)
+                        if "command" in fresh:
+                            fresh.pop("unresolved_path", None)
                     priority = location(fresh)
                     if priority in wanted:
                         retained.append(fresh)
@@ -1384,6 +1619,44 @@ def environment(c):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "mock_platform" in fixture:
+                stack.enter_context(patch.object(sys, "platform", fixture["mock_platform"]))
+            if "base_env" in fixture:
+                stack.enter_context(patch.object(os, "environ", fixture["base_env"].copy()))
+            if "ryaml" in fixture:
+                from unittest.mock import MagicMock
+                clear = sys.modules[c["module"]].get_yaml_backend.cache_clear
+                clear()
+                stack.callback(clear)
+                stack.enter_context(patch.dict(sys.modules, {"ryaml": MagicMock() if fixture["ryaml"] else None}))
+            if "project_fallback" in fixture:
+                import importlib.metadata
+                stack.enter_context(patch.object(importlib.metadata, "version", side_effect=RuntimeError()))
+                if fixture["project_fallback"] is None:
+                    stack.enter_context(patch.object(sys.modules[c["module"]], "_read_pyproject_version", lambda path: None))
+                else:
+                    tmp = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
+                    (tmp / "pyproject.toml").write_text(fixture["project_fallback"])
+                    location = tmp / c["module"].split(".")[0] / "__about__.py"
+                    stack.enter_context(patch.object(pathlib.Path, "resolve", lambda path, strict=False: location))
+            if "metadata" in fixture:
+                import importlib.metadata
+                dist, version = fixture["metadata"]
+                original = importlib.metadata.version
+                def lookup(name):
+                    if dist is None:
+                        raise importlib.metadata.PackageNotFoundError(name)
+                    return version if name == dist else original(name)
+                stack.enter_context(patch.object(importlib.metadata, "version", lookup))
+            if "which" in fixture:
+                import shutil
+                stack.enter_context(patch.object(shutil, "which", lambda cmd: fixture["which"]))
+            if fixture.get("failed_process"):
+                import subprocess
+                def fail(*args, **kwargs):
+                    raise subprocess.CalledProcessError(1, args[0])
+                stack.enter_context(patch.object(subprocess, "run", fail))
+                stack.enter_context(patch.object(sys, "platform", "win32"))
             if "color_control" in fixture:
                 from beartype._data.os.dataosshell import SHELL_VAR_CONF_IS_COLOR_NAME
                 if SHELL_VAR_CONF_IS_COLOR_NAME != "BEARTYPE_IS_COLOR":
@@ -1453,8 +1726,10 @@ def environment(c):
         link = pathlib.Path(tmp, "link")
         link.symlink_to(pathlib.Path("/trial", c["bin"]), target_is_directory=True)
         try:
-            os.environ.pop("EDITOR", None)
-            os.environ["PATH"] = str(link)
+            if "path_mode" not in c:
+                os.environ.pop("EDITOR", None)
+            real = str(link.resolve())
+            os.environ["PATH"] = os.pathsep.join([real, str(link), real]) if c.get("path_mode") == "repeated" else str(link)
             yield
         finally:
             os.environ.clear()
@@ -1470,6 +1745,8 @@ def valid(x, depth=0):
         return len(x) <= 32 and all(type(k) is str and valid(v, depth+1) for k,v in x.items())
     return type(x) in (str, int, bool, type(None))
 
+for key in ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'):
+    os.environ.setdefault(key, '/tmp/' + key)
 sys.path[:0] = ['/trial/src', '/trial']
 if cases[0].get("workspace"):
     import importlib.util
@@ -1499,6 +1776,9 @@ for c in cases:
                     value = getattr(value, key)
                 else:
                     value = getattr(value, key)(*step[2])
+        if (not c["predicate"] and isinstance(value, dict) and type(value).__eq__ is dict.__eq__
+                and dict.__len__(value) <= 32):
+            value = {k: v for k, v in dict.items(value)}
         if isinstance(value, str) and type(value).__eq__ is str.__eq__:
             value = str.__str__(value)
         if type(value) not in (int, bool, float) and isinstance(value, numbers.Real):
@@ -1509,6 +1789,8 @@ for c in cases:
         if not valid(value) or len(json.dumps(value)) > 1024:
             raise ValueError()
         values.append([value])
+    except SystemExit:
+        values.append("process_exit")
     except (ModuleNotFoundError, ImportError):
         values.append("missing_module")
     except FileNotFoundError:
@@ -1568,7 +1850,8 @@ if (registerHooks) registerHooks({
                     const suffix = spec.slice(name.length+1).replace(/^lib[/]/,'');
                     const options = suffix ? ['src/'+suffix+'.ts','src/index-'+suffix+'.ts','src/'+suffix+'/index.ts','src/submodules/'+suffix+'/index.ts']
                         : [main];
-                    const files = options.map(p => '/trial/'+prefix+p).filter(p => fs.statSync(p, {throwIfNoEntry:false})?.isFile());
+                    const paths = prefix === 'src/' && suffix ? options.map(p => p.slice(4)) : options;
+                    const files = paths.map(p => '/trial/'+prefix+p).filter(p => fs.statSync(p, {throwIfNoEntry:false})?.isFile());
                     if (files.length === 1) return next('file://'+files[0], context);
                 }
             }
@@ -1606,6 +1889,7 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
     const values = [];
     for (const c of cases) {
         let restore;
+        const cleanup = [];
         const saved = new Map();
         const originalArgs = process.argv;
         if (c.fixture.argv1) process.argv = [originalArgs[0], c.fixture.argv1, ...originalArgs.slice(2)];
@@ -1636,6 +1920,44 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                 saved.set(key, process.env[key]);
                 if (value === null) delete process.env[key];
                 else process.env[key] = value;
+            }
+            const override = (object, key, value) => {
+                const descriptor = Object.getOwnPropertyDescriptor(object, key);
+                Object.defineProperty(object, key, {configurable:true, writable:true, value});
+                cleanup.push(() => descriptor ? Object.defineProperty(object,key,descriptor) : delete object[key]);
+            };
+            for (const [key, version] of Object.entries(c.fixture.versions ?? {})) {
+                override(process.versions, key, version);
+            }
+            if (c.fixture.width) {
+                const width = c.fixture.width;
+                override(process.stdout, 'columns', undefined);
+                for (const [key, target] of [['process.stdout',process.stdout],['tty',require('node:tty')]]) {
+                    override(target, 'getWindowSize', width[key] ? () => width[key] : undefined);
+                }
+            }
+            if (c.fixture.runtime) {
+                override(globalThis, c.fixture.runtime, c.fixture.runtime === 'navigator' ? {userAgent:'Cloudflare-Workers'} : {});
+                override(globalThis, 'process', {versions:{node:c.fixture.node}});
+            }
+            if (c.fixture.document) {
+                const {JSDOM} = require('/node_modules/jsdom');
+                const {window} = new JSDOM('');
+                cleanup.push(() => window.close());
+                override(globalThis, 'window', window);
+                override(globalThis, 'document', window.document);
+                override(globalThis, 'CSS', {escape:require('/node_modules/css.escape')});
+                let meta;
+                for (const [op, text] of c.fixture.document) {
+                    if (op === 'create') meta = document.createElement('meta');
+                    else if (op === 'append') document.head.appendChild(meta);
+                    else if (op === 'remove') meta.remove();
+                    else if (op === 'global') override(globalThis, '__webpack_nonce__', text);
+                    else if (op === 'read') mod.getNonce();
+                    else if (op === 'reset') mod.resetNonceCache();
+                    else if (op === 'nonce') meta.nonce = text;
+                    else meta.setAttribute(op, text);
+                }
             }
             if (c.fixture.window) {
                 if ('window' in globalThis) throw Error();
@@ -1689,6 +2011,7 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                 if (value === undefined) delete process.env[key];
                 else process.env[key] = value;
             }
+            for (const undo of cleanup.reverse()) undo();
             if (c.fixture.window) delete globalThis.window;
             if (c.fixture.argv1) process.argv = originalArgs;
             if (restore) restore();
@@ -1725,7 +2048,7 @@ def observe(root, image, runtime, count):
         values = json.loads(raw, object_pairs_hook=unique)
         require(isinstance(values, list) and len(values) == count, "count")
         for v in values:
-            if v in ("missing_module", "missing_file", "runtime_error"):
+            if v in ("missing_module", "missing_file", "runtime_error", "process_exit"):
                 continue
             require(isinstance(v, list) and len(v) == 1, "value")
             if v:
@@ -1801,6 +2124,9 @@ def replay(archive, files, cases, images):
     Retry staging failures and invalid batch output by source and function without increasing resource limits."""
     groups = {}
     for case in cases:
+        if case.get("unresolved_path"):
+            case["status"] = "unsupported_fixture"
+            continue
         if case.get("fixture", {}).get("platform"):
             case["status"] = "platform_specific"
             continue
@@ -1824,7 +2150,7 @@ def workspaces(archive, files, packages):
     manifests = {}
     names = {}
     for path, info in files.items():
-        if (not path.endswith("/package.json") or path.count("/") > 5 or info.file_size > 65536
+        if ((path != "package.json" and not path.endswith("/package.json")) or path.count("/") > 5 or info.file_size > 65536
                 or _TEST_PATH.search(path) or "node_modules/" in path):
             continue
         try:
@@ -1837,7 +2163,13 @@ def workspaces(archive, files, packages):
         manifests[prefix] = record
         names.setdefault(record["name"], []).append(prefix)
     aliases = {}
-    for source in sorted(packages):
+    pending = sorted(packages, reverse=True)
+    seen = set()
+    while pending and len(seen) < 64:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
         config = files.get(source + "tsconfig.json")
         if config and source and config.file_size <= 65536:
             try:
@@ -1853,7 +2185,11 @@ def workspaces(archive, files, packages):
         deps = project.get("dependencies", {})
         if not isinstance(deps, dict):
             continue
-        for name in deps.keys() | {project.get("name")}:
+        dev = project.get("devDependencies", {})
+        local = {k for k, v in dev.items() if v in ("workspace:*", "workspace:^", "workspace:~")} if isinstance(dev, dict) else set()
+        for name in deps.keys() | local | {project.get("name")}:
+            if not isinstance(name, str):
+                continue
             if len(names.get(name, [])) != 1:
                 continue
             target = names[name][0]
@@ -1866,7 +2202,14 @@ def workspaces(archive, files, packages):
                 entry = "src/index.ts"
             if not re.fullmatch(r"[\w./-]+", entry) or ".." in entry or not entry.endswith(_JS):
                 continue
+            if not target:
+                if not source or name not in local or entry != "src/index.ts" or entry not in files:
+                    continue
+                aliases.setdefault(source, {})[name] = ["src/", "index.ts"]
+                continue
             aliases.setdefault(source, {})[name] = [target, entry]
+            if target not in seen and (name in local or deps.get(name) in ("workspace:*", "workspace:^", "workspace:~")):
+                pending.append(target)
     packages.update(pair[0] for deps in aliases.values() for pair in deps.values())
     return aliases
 
@@ -1920,6 +2263,33 @@ def package_resources(case, files):
             and not _TEST_PATH.search(path)}
 
 
+def node_resources(archive, files, source):
+    """只允許目標直接引用且大小受限的本機 JSON，不複製測試或答案資料。
+    Stage bounded local JSON directly imported by the target, excluding tests and labels."""
+    if source not in files or files[source].file_size > 256000:
+        return {}
+    text = archive.read(files[source]).decode(errors="replace")
+    paths = {}
+    for _, line in js_lines(text):
+        match = re.fullmatch(r"""(?:const \w+\s*=\s*require\(('[^']+'|"[^"]+")\)|"""
+                             r"""import \w+ from ('[^']+'|"[^"]+")(?: with \{ type: ['"]json['"] \})?);?""", line)
+        if not match:
+            continue
+        relative = (match[1] or match[2])[1:-1]
+        if not re.fullmatch(r"(?:[.]{1,2}/)+[\w./-]+[.]json", relative):
+            continue
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(source), relative))
+        if (path not in files or path.startswith("../") or files[path].file_size > 256000
+                or not re.fullmatch(r"[a-zA-Z0-9_./@+-]+", path) or _TEST_PATH.search(path)
+                or re.search(r"(?i)(?:^|[/_.-])(?:inputs|workspace|package|fixtures?|answers?|expected|snapshots?|"
+                             r"labels?|credentials?|secrets?|node_modules)(?:[/_.-]|$)", path)):
+            continue
+        paths[path] = hashlib.sha256(archive.read(files[path])).hexdigest()
+        if len(paths) > 8:
+            return {}
+    return paths
+
+
 def replay_batch(archive, files, cases, images):
     """同一專案在兩個全新容器重跑，只有兩次型別及值均一致才能核對參考值。
     Replay each project in two fresh containers. Require stable types and values before checking references."""
@@ -1952,10 +2322,20 @@ def replay_batch(archive, files, cases, images):
                     parent = posixpath.dirname(item["source"])
                     while parent and parent + "/package.json" not in files:
                         parent = posixpath.dirname(parent)
-                    packages.add(parent + "/" if parent else "")
+                    if not parent and item["source"].startswith("scripts/"):
+                        packages.add("scripts/")
+                    else:
+                        packages.add(parent + "/" if parent else "")
                 aliases = workspaces(archive, files, packages)
                 (root / "workspace.json").write_text(json.dumps(aliases), encoding="utf-8")
             resources = set()
+            if runtime == "node":
+                imports = {src: node_resources(archive, files, src) for src in {c["source"] for c in selected}}
+                for case in selected:
+                    data = imports[case["source"]]
+                    if data:
+                        case["resources"] = data
+                        resources.update(data)
             database = inputs[0]["fixture"].get("database")
             if database:
                 paths = database_inputs(archive, files, database)
@@ -1985,7 +2365,7 @@ def replay_batch(archive, files, cases, images):
                         continue
                     if re.search(r"(?i)(?:^|[/_.-])(?:fixtures?|answers?|expected|snapshots?)(?:[/_.-]|$)", path):
                         continue
-                if runtime == "node" and (not path.startswith(tuple(packages)) or
+                if runtime == "node" and path not in resources and path != "package.json" and (not path.startswith(tuple(packages)) or
                         not (path.endswith(_JS) or posixpath.basename(path) == "package.json")):
                     continue
                 if _TEST_PATH.search(path) and path not in resources:
@@ -2013,6 +2393,8 @@ def replay_batch(archive, files, cases, images):
                     command.touch(exist_ok=False)
                     command.chmod(0o555)
                     item["bin"] = folder.name
+                    if "path_mode" in case:
+                        item["path_mode"] = case["path_mode"]
             (root / "inputs.json").write_text(json.dumps(inputs), encoding="utf-8")
             (root / "inputs.json").chmod(0o444)
             root.chmod(0o755)
@@ -2079,6 +2461,10 @@ def index_cases(row, result, references):
             parts.append({"user_agent": case["user_agent"]})
         if "command" in case:
             parts.append({"command": case["command"]})
+        if "path_mode" in case:
+            parts.append({"path_mode": case["path_mode"]})
+        if case.get("unresolved_path"):
+            parts.append("unresolved_path")
         call = fingerprint(parts)
         answers.setdefault(call, set()).add(fingerprint(case["expected"]))
         case["call_id"] = call
@@ -2094,7 +2480,9 @@ def index_cases(row, result, references):
     for call, variants in answers.items():
         if len(variants) > 1:
             members = [c for c in result["assertions"] if c["call_id"] == call]
-            result["conflicts"].append(dict(call_id=call, variants=len(variants),
+            for member in members:
+                member["exclusion"] = "conflicting_reference"
+            result["conflicts"].append(dict(call_id=call, variants=len(variants), disposition="excluded_conflict",
                                             members=[c["assertion_id"] for c in members],
                                             outcomes=Counter(c.get("reason", c["status"]) for c in members)))
     if result["conflicts"]:
