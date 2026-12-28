@@ -298,6 +298,7 @@ MultiAgentGama/
 │   ├── calibration_trial.py  # Controls, reviewed trials and audit
 │   ├── check_calibration.py  # Blind trial acceptance
 │   ├── qualify_projects.py  # Candidate and upstream assertion checks
+│   ├── check_replay.py  # Verify individual replay results against prior references
 │   ├── check_image_scan.py  # Container finding and review expiry checks
 │   ├── release_evidence.py      # Release checksums and smoke environment inventory
 │   ├── check_bi_english.py      # bi-english's logic: compare every bi() English half with the base commit; changed or removed ones must be in both CHANGELOGs

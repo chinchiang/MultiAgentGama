@@ -298,6 +298,7 @@ MultiAgentGama/
 │   ├── calibration_trial.py  # 分類對照、盲測複核與稽核
 │   ├── check_calibration.py  # 盲測驗收
 │   ├── qualify_projects.py  # 候選專案與上游斷言核對
+│   ├── check_replay.py  # 逐筆驗證重播結果與既有答案
 │   ├── check_image_scan.py  # 容器公告與例外期限檢查
 │   ├── release_evidence.py      # 發布產物校驗碼及測試環境清單
 │   ├── check_bi_english.py      # bi-english 的判斷：與基準 commit 比對每個 bi() 的英文半，改了或移除的要寫進兩份 CHANGELOG

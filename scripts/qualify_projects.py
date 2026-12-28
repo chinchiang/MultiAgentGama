@@ -1147,7 +1147,7 @@ def width_fixture(lines, start):
     return {}
 
 
-def runtime_fixture(lines, start, name, versions):
+def runtime_fixture(lines, start, name, versions, os_import):
     """只接受同一測試內的有限版本欄位、執行期選擇和環境設定。
     Accept bounded version keys, runtime selectors and environment setup within a single test."""
     prefix = []
@@ -1163,6 +1163,11 @@ def runtime_fixture(lines, start, name, versions):
         return {}
     if not prefix:
         return {}
+    if os_import:
+        cpu = re.fullmatch(r"vi[.]spyOn[(]os, 'availableParallelism'[)][.]mockReturnValue[(]([1-9][0-9]{0,2})[)]", prefix[0])
+        if cpu and all(re.fullmatch(rf"expect[(]{re.escape(name)}[(]{_VALUE}[)][)][.]toBe[(]{_VALUE}[)]", line)
+                       for line in prefix[1:]):
+            return {"parallelism": int(cpu[1])}
     if name in ("getNonce", "getMetaValue"):
         return document_fixture(prefix, name)
     if versions:
@@ -1278,6 +1283,8 @@ def node_cases(path, text, files, entries, archive):
     helper = (len(re.findall(r"\bsetNoProxy\b(?!\()", text)) == 1 and
               "const setNoProxy = (value) => { process.env.no_proxy = value; process.env.NO_PROXY = value; };"
               in " ".join(line for _, line in lines))
+    os_import = any(line == "import os from 'node:os';" for _, line in lines) and any(
+        re.fullmatch(r"import \{ [\w, ]*\bvi\b[\w, ]* \} from 'vitest';", line) for _, line in lines)
     versions = any(line == 'import { versions } from "node:process";' for _, line in lines)
     agents = navigation_fixtures(by_line)
     tape = any(_TAPE.fullmatch(line) for _, line in lines)
@@ -1395,7 +1402,7 @@ def node_cases(path, text, files, entries, archive):
                             context["locale"] = {"path": locale, "plugins": plugins}
         fixture = (proxy_fixture(by_line, start, helper)
                    or (width_fixture(by_line, start) if tape and name == "default" else {})
-                   or runtime_fixture(by_line, start, name, versions)
+                   or runtime_fixture(by_line, start, name, versions, os_import)
                    or switch_fixture(by_line, start, source, name, imports))
         if fixture:
             context["fixture"] = fixture
@@ -1655,6 +1662,8 @@ def reasons(row, pin, duplicates):
 
 _PYTHON = """
 import importlib, json, sys, pathlib, numbers, os, tempfile
+results_fd = os.dup(1)
+os.dup2(2, 1)
 from contextlib import contextmanager
 @contextmanager
 def environment(c):
@@ -1804,6 +1813,20 @@ def valid(x, depth=0):
 for key in ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'):
     os.environ.setdefault(key, '/tmp/' + key)
 sys.path[:0] = ['/trial/src', '/trial']
+revision = cases[0].get("revision", "")
+if len(revision) == 40 and all(ch in "0123456789abcdef" for ch in revision):
+    native = pathlib.Path("/opt/replay-native", revision)
+    if native.is_dir():
+        from importlib.machinery import EXTENSION_SUFFIXES, ExtensionFileLoader, FileFinder
+        class Extensions:
+            @staticmethod
+            def find_spec(fullname, path, target=None):
+                parts = fullname.split(".")
+                if path and all(part.isidentifier() for part in parts):
+                    directory = native.joinpath(*parts[:-1])
+                    finder = FileFinder(str(directory), (ExtensionFileLoader, EXTENSION_SUFFIXES))
+                    return finder.find_spec(fullname)
+        sys.meta_path.append(Extensions)
 if cases[0].get("workspace"):
     import importlib.util
     class Members:
@@ -1840,7 +1863,15 @@ for c in cases:
         if type(value) not in (int, bool, float) and isinstance(value, numbers.Real):
             if -(2**53) < value < 2**53 and value == int(value):
                 value = int(value)
-        if c["predicate"] and (valid(value) or "database" in c["fixture"]):
+        if type(value) is list and len(value) <= 32:
+            value = value.copy()
+            for i, item in enumerate(value):
+                if type(item) not in (int, bool) and isinstance(item, numbers.Complex) and item.imag == 0:
+                    integer = int(item.real)
+                    if -(2**53) < integer < 2**53 and item == integer:
+                        value[i] = integer
+        if c["predicate"] and (valid(value) or "database" in c["fixture"]
+                or (not c["steps"] and isinstance(getattr(m, c["name"]), type))):
             value = bool(value)
         if not valid(value) or len(json.dumps(value)) > 1024:
             raise ValueError()
@@ -1853,7 +1884,8 @@ for c in cases:
         values.append("missing_file")
     except Exception:
         values.append("runtime_error")
-print(json.dumps(values))
+with os.fdopen(results_fd, "wb") as output:
+    output.write(json.dumps(values).encode("ascii"))
 """
 
 _NODE = """
@@ -1861,7 +1893,33 @@ const fs = require('node:fs');
 const {registerHooks} = require('node:module');
 const aliases = JSON.parse(fs.readFileSync('/trial/workspace.json', 'utf8'));
 const registrations = new Map();
+const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
 const compiler = '/node_modules/typescript/lib/typescript.js';
+const versions = cases[0].versions;
+const commonjs = new Set(cases[0].commonjs);
+if (commonjs.size && fs.existsSync(compiler)) require.extensions['.ts'] = require.extensions['.js'];
+function useCommonJS(url) {
+    if (!commonjs.size || !url.startsWith('file:///trial/') || !url.endsWith('.ts') || !fs.existsSync(compiler))
+        return false;
+    let dir = new URL('./', url);
+    while (dir.href.startsWith('file:///trial/')) {
+        if (commonjs.has(dir.href.slice('file:///trial/'.length))) return true;
+        if (fs.existsSync(new URL('package.json', dir))) break;
+        dir = new URL('../', dir);
+    }
+    return false;
+}
+function versionPrefix(url) {
+    if (!url.startsWith('file:///trial/') || !url.split('?')[0].endsWith('.ts')) return '';
+    let dir = new URL('./', url);
+    while (dir.href.startsWith('file:///trial/')) {
+        const key = dir.href.slice('file:///trial/'.length);
+        if (Object.hasOwn(versions, key)) return 'import.meta.env = '+JSON.stringify(versions[key])+';'+String.fromCharCode(10);
+        if (fs.existsSync(new URL('package.json', dir))) break;
+        dir = new URL('../', dir);
+    }
+    return '';
+}
 if (registerHooks) registerHooks({
     load(url, context, next) {
         if (url.startsWith('file:///trial/') && url.endsWith('/package.json?metadata')) {
@@ -1871,14 +1929,21 @@ if (registerHooks) registerHooks({
             return {format:'module', shortCircuit:true, source:
                 'const pkg = JSON.parse('+JSON.stringify(raw)+'); export default pkg; export const version=pkg.version;'};
         }
-        if (!url.startsWith('file:///trial/') || !url.endsWith('.ts?compile')) return next(url, context);
+        const prefix = versionPrefix(url);
+        const cjs = useCommonJS(url);
+        if (!cjs && (!url.startsWith('file:///trial/') || !url.endsWith('.ts?compile'))) {
+            const result = next(url, context);
+            if (!prefix || !result.source || !result.source.toString().includes('import.meta.env')) return result;
+            return {...result, source:prefix+result.source.toString()};
+        }
         const ts = require(compiler);
         const {outputText, diagnostics} = ts.transpileModule(fs.readFileSync(new URL(url), 'utf8'), {
             reportDiagnostics: true,
-            compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext}
+            compilerOptions: {target: ts.ScriptTarget.ES2022, module: cjs ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
+                              ...(cjs ? {esModuleInterop:true} : {})}
         });
         if (diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) throw Error();
-        return {format:'module', source:outputText, shortCircuit:true};
+        return {format:cjs ? 'commonjs' : 'module', source:prefix+outputText, shortCircuit:true};
     },
     resolve(spec, context, nextResolve) {
         const registration = registrations.get(context.parentURL);
@@ -1889,9 +1954,12 @@ if (registerHooks) registerHooks({
             if (context.parentURL?.endsWith('.ts?compile') && result.url.startsWith('file:///trial/') &&
                 result.url.endsWith('.ts')) return {...result, url:result.url+'?compile'};
             if (result.url.startsWith('file:///trial/') && result.url.endsWith('/package.json')
-                && context.parentURL?.split('?')[0].endsWith('.ts') && !context.importAttributes?.type)
+                && context.parentURL?.split('?')[0].endsWith('.ts') && (!context.importAttributes?.type || context.importAttributes.type === 'json'))
                 return typeof JSON.parse(fs.readFileSync(new URL(result.url), 'utf8'))?.version === 'string'
-                    ? {...result, url:result.url+'?metadata'} : {...result, importAttributes:{type:'json'}};
+                    ? {...result, url:result.url+'?metadata', importAttributes:{}} : {...result, importAttributes:{type:'json'}};
+            if (result.url.startsWith('file:///trial/') && result.url.endsWith('.json') &&
+                context.parentURL?.split('?')[0].endsWith('.ts') && !context.importAttributes?.type)
+                return {...result, importAttributes:{type:'json'}};
             return result;
         };
         try { return next(spec, context); }
@@ -1908,7 +1976,7 @@ if (registerHooks) registerHooks({
                         : [main];
                     const paths = prefix === 'src/' && suffix ? options.map(p => p.slice(4)) : options;
                     const files = paths.map(p => '/trial/'+prefix+p).filter(p => fs.statSync(p, {throwIfNoEntry:false})?.isFile());
-                    if (files.length === 1) return next('file://'+files[0], context);
+                    if (files.length === 1) return next(files[0], context);
                 }
             }
             if (!['ERR_MODULE_NOT_FOUND','ERR_UNSUPPORTED_DIR_IMPORT'].includes(err.code) ||
@@ -1940,7 +2008,6 @@ function valid(x, depth=0) {
         Reflect.ownKeys(x).every(k => typeof k === 'string' && Object.hasOwn(x,k) &&
             Object.getOwnPropertyDescriptor(x,k).enumerable && valid(x[k], depth+1));
 }
-const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
 (async () => {
     const values = [];
     for (const c of cases) {
@@ -1956,7 +2023,9 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                 restore = () => original ? Object.defineProperty(navigator,'userAgent',original) : delete navigator.userAgent;
             }
             let mod;
-            try { mod = await import('/trial/' + c.source); }
+            try {
+                mod = useCommonJS('file:///trial/'+c.source) ? require('/trial/'+c.source) : await import('/trial/' + c.source);
+            }
             catch (err) {
                 if (!(err instanceof SyntaxError) || !c.source.endsWith('.ts') ||
                     !registerHooks || !fs.existsSync(compiler)) throw err;
@@ -1985,6 +2054,7 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
             for (const [key, version] of Object.entries(c.fixture.versions ?? {})) {
                 override(process.versions, key, version);
             }
+            if (c.fixture.parallelism) override(require('node:os'), 'availableParallelism', () => c.fixture.parallelism);
             if (c.fixture.width) {
                 const width = c.fixture.width;
                 override(process.stdout, 'columns', undefined);
@@ -2039,25 +2109,40 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                 [...receiver[key]];
             }
             if (c.required && mod.default && Object.hasOwn(mod.default, c.name)) mod = mod.default;
-            const raw = c.construct ? new mod[c.name](...c.args) : c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
+            const exported = typeof mod.default === 'function' && require.cache['/trial/'+c.source]?.exports === mod.default
+                && !Object.hasOwn(mod, c.name) && Object.hasOwn(mod.default, c.name) ? mod.default : null;
+            if (exported) mod = exported;
+            const raw = c.construct ? new mod[c.name](...c.args) : exported ? exported[c.name](...c.args) :
+                c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
             let value = c.awaited ? await raw : raw;
             for (const [kind, key, args] of c.steps) {
                 if (kind === 'method') value = value[key](...args);
                 else {
                     const prop = Object.getOwnPropertyDescriptor(value, key);
                     if (prop && Object.hasOwn(prop, 'value')) value = prop.value;
-                    else if (!prop && c.construct && kind === 'attribute' &&
+                    else if (!prop && key === 'length' && ArrayBuffer.isView(value)) {
+                        const proto = Object.getPrototypeOf(Uint8Array.prototype);
+                        value = Object.getOwnPropertyDescriptor(proto, 'length').get.call(value);
+                    } else if (!prop && c.construct && kind === 'attribute' &&
                         Object.getPrototypeOf(raw) === mod[c.name].prototype) {
-                        const proto = Object.getPrototypeOf(value);
-                        if (!proto || proto === Object.prototype) throw Error();
-                        const getter = Object.getOwnPropertyDescriptor(proto, key)?.get;
-                        if (!getter) throw Error();
-                        value = getter.call(value);
+                        let proto = Object.getPrototypeOf(value);
+                        let descriptor;
+                        for (let depth=0; depth<2 && proto && proto !== Object.prototype; depth++) {
+                            descriptor = Object.getOwnPropertyDescriptor(proto, key);
+                            if (descriptor) break;
+                            proto = Object.getPrototypeOf(proto);
+                        }
+                        if (!descriptor?.get) throw Error();
+                        value = descriptor.get.call(value);
                     } else throw Error();
                 }
             }
+            if (c.predicate) {
+                if (require('node:util').types.isPromise(value)) throw Error();
+                value = Boolean(value);
+            }
             if (!valid(value) || JSON.stringify(value).length > 1024) throw Error();
-            values.push([c.predicate ? Boolean(value) : value]);
+            values.push([value]);
         } catch (err) {
             const code = err?.code;
             values.push(['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND'].includes(code) ? 'missing_module' :
@@ -2175,7 +2260,7 @@ def stage_distribution(root, metadata):
             stream.write(f"__version__ = version = {version!r}\n")
 
 
-def replay(archive, files, cases, images):
+def replay(archive, files, cases, images, built=None):
     """整批掛載失敗或輸出無效時按來源與函式拆開，維持原有資源限制。
     Retry staging failures and invalid batch output by source and function without increasing resource limits."""
     groups = {}
@@ -2188,7 +2273,7 @@ def replay(archive, files, cases, images):
             continue
         groups.setdefault(fingerprint([case.get("fixture"), case.get("locale"), case.get("setup")]), []).append(case)
     for group in groups.values():
-        replay_batch(archive, files, group, images)
+        replay_batch(archive, files, group, images, built)
     failed = {}
     for case in cases:
         if case["status"] in ("staging_gap", "execution_gap"):
@@ -2197,7 +2282,59 @@ def replay(archive, files, cases, images):
             failed.setdefault(key, []).append(case)
     if len(failed) > 1:
         for group in failed.values():
-            replay_batch(archive, files, group, images)
+            replay_batch(archive, files, group, images, built)
+
+
+def commonjs_packages(archive, files, packages):
+    """只讀取套件自己的 TypeScript 設定及一層本機基底設定。
+    Read only package TypeScript settings and one level of local inheritance."""
+    def config(path):
+        if path not in files or files[path].file_size > 65536 or _TEST_PATH.search(path):
+            return {}
+        data = json.loads(archive.read(files[path]), object_pairs_hook=unique)
+        return data if isinstance(data, dict) else {}
+
+    selected = []
+    for prefix in sorted(packages):
+        try:
+            if config(prefix + "package.json").get("type", "commonjs") != "commonjs":
+                continue
+            data = config(prefix + "tsconfig.json")
+            options = data.get("compilerOptions", {})
+            base = data.get("extends")
+            if "module" not in options and isinstance(base, str) and re.fullmatch(r"(?:[.]{1,2}/)+[\w.-]+\.json", base):
+                options = config(posixpath.normpath(prefix + base))["compilerOptions"]
+            if str(options["module"]).lower() == "commonjs":
+                selected.append(prefix)
+        except (KeyError, TypeError, ValueError, RecursionError):
+            continue
+    return selected
+
+
+def build_versions(archive, files, packages):
+    """只辨識從同目錄套件讀取版本的固定 tsdown 設定，不執行建置腳本。
+    Recognize literal local tsdown version bindings without executing build scripts."""
+    bindings = {}
+    for prefix in sorted(packages):
+        config = prefix + "tsdown.config.ts"
+        manifest = prefix + "package.json"
+        if not all(p in files and files[p].file_size <= 65536 for p in (config, manifest)):
+            continue
+        try:
+            text = archive.read(files[config]).decode()
+            version = json.loads(archive.read(files[manifest]), object_pairs_hook=unique)["version"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+        if not isinstance(version, str) or not re.fullmatch(r"[0-9][a-zA-Z0-9._+-]{0,79}", version):
+            continue
+        if not re.match(r'^import \{ readFile \} from "node:fs/promises";\s+import \{ defineConfig \} from "tsdown";'
+                        r'\s+const packageJson = JSON\.parse\(\s*await readFile\(new URL\("\./package\.json", '
+                        r'import\.meta\.url\), "utf-8"\),?\s*\);\s*export default defineConfig\(\{', text):
+            continue
+        pairs = re.findall(r'(?m)^\s*env:\s*\{\s*([A-Z][A-Z0-9_]*_VERSION): packageJson\.version,', text)
+        if len(pairs) == 1 and text.count(pairs[0]) == 1 and text.count("env:") == 1:
+            bindings[prefix] = {pairs[0]: version}
+    return bindings
 
 
 def workspaces(archive, files, packages):
@@ -2320,11 +2457,39 @@ def package_resources(case, files):
 
 
 def node_resources(archive, files, source):
-    """只允許目標直接引用且大小受限的本機 JSON，不複製測試或答案資料。
-    Stage bounded local JSON directly imported by the target, excluding tests and labels."""
-    if source not in files or files[source].file_size > 256000:
-        return {}
-    text = archive.read(files[source]).decode(errors="replace")
+    """追蹤有限的相對匯入，只複製已驗證的 JSON。
+    Follow bounded relative imports and copy only validated JSON resources."""
+    queue = [source]
+    seen = set()
+    resources = {}
+    remaining = 1 << 20
+    for path in queue:
+        if path in seen or path not in files or files[path].file_size > 256000 or _TEST_PATH.search(path):
+            continue
+        if len(seen) >= 32 or files[path].file_size > remaining:
+            break
+        remaining -= files[path].file_size
+        seen.add(path)
+        text = archive.read(files[path]).decode(errors="replace")
+        resources.update(direct_resources(archive, files, text, path))
+        if len(resources) > 8:
+            return {}
+        for _, line in js_lines(text):
+            match = re.match(r"""(?:const \w+\s*=\s*require\(|(?:import [^;]+|\}) from )"""
+                                 r"""(['"])((?:[.]{1,2}/)+[\w./-]+)\1\)?(?:;|$)""", line)
+            if not match or len(queue) >= 64:
+                continue
+            name = posixpath.normpath(posixpath.join(posixpath.dirname(path), match[2]))
+            if name.startswith("../") or "node_modules" in name.split("/"):
+                continue
+            options = [name] if name.endswith(_JS) else [name + ext for ext in _JS]
+            found = [p for p in options if p in files]
+            if len(found) == 1 and found[0] not in seen:
+                queue.append(found[0])
+    return resources
+
+
+def direct_resources(archive, files, text, source):
     paths = {}
     for _, line in js_lines(text):
         match = re.fullmatch(r"""(?:const \w+\s*=\s*require\(('[^']+'|"[^"]+")\)|"""
@@ -2346,7 +2511,7 @@ def node_resources(archive, files, source):
     return paths
 
 
-def replay_batch(archive, files, cases, images):
+def replay_batch(archive, files, cases, images, built=None):
     """同一專案在兩個全新容器重跑，只有兩次型別及值均一致才能核對參考值。
     Replay each project in two fresh containers. Require stable types and values before checking references."""
     for runtime, image in zip(("python", "node"), images, strict=True):
@@ -2371,6 +2536,7 @@ def replay_batch(archive, files, cases, images):
                     item["module"] = case["module"]
                     item["kwargs"] = case.get("kwargs", {})
             if runtime == "python":
+                inputs[0]["revision"] = archive.comment.decode("ascii")
                 inputs[0]["workspace"] = python_workspace(archive, files)
             packages = set()
             if runtime == "node":
@@ -2383,6 +2549,8 @@ def replay_batch(archive, files, cases, images):
                     else:
                         packages.add(parent + "/" if parent else "")
                 aliases = workspaces(archive, files, packages)
+                inputs[0]["versions"] = build_versions(archive, files, packages)
+                inputs[0]["commonjs"] = commonjs_packages(archive, files, packages)
                 (root / "workspace.json").write_text(json.dumps(aliases), encoding="utf-8")
             resources = set()
             if runtime == "node":
@@ -2410,6 +2578,15 @@ def replay_batch(archive, files, cases, images):
                                              for p in sorted(assets)}
                         resources.update(assets)
             total = 0
+            if runtime == "node" and built:
+                for path, raw in built.items():
+                    dest = root / path
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with dest.open("xb") as stream:
+                        stream.write(raw)
+                    total += len(raw)
+                    for case in selected:
+                        case.setdefault("resources", {})[path] = hashlib.sha256(raw).hexdigest()
             for path, info in files.items():
                 if not re.fullmatch(r"[a-zA-Z0-9_./@+-]+", path):
                     continue
@@ -2483,7 +2660,7 @@ def replay_batch(archive, files, cases, images):
                         case["status"] = "disagreement"
 
 
-def verify_isolated(archive, files, cases, images):
+def verify_isolated(archive, files, cases, images, built=None):
     """每個吻合的呼叫單獨重跑兩次，以排除共用狀態及其他套件的影響。
     Repeat each matched call twice on its own to exclude shared state and unrelated packages."""
     for case in cases:
@@ -2491,7 +2668,7 @@ def verify_isolated(archive, files, cases, images):
             continue
         single = dict(case, status="unexecuted")
         del single["observations"]
-        replay(archive, files, [single], images)
+        replay(archive, files, [single], images, built)
         case["isolated_status"] = single["status"]
         if "reason" in single:
             case["isolated_reason"] = single["reason"]
@@ -2568,9 +2745,38 @@ def source_fingerprints(archive, files):
             yield hashlib.sha256(archive.read(info)).digest()
 
 
+def built_assets(spec, pins):
+    """載入獨立驗證的 Node 建置輸出。檔案以內容摘要命名，限制總量。
+    Load independently verified Node build outputs from bounded content-addressed files."""
+    assets = {}
+    remaining = 64 << 20
+    manifest = load(*spec)
+    require(isinstance(manifest, dict) and manifest.keys() <= pins.keys(), "assets")
+    for project, record in manifest.items():
+        require(record["commit"] == pins[project]["object"]["oid"] and 1 <= len(record["files"]) <= 16, "commit")
+        assets[project] = {}
+        for path, digest in record["files"].items():
+            require(re.fullmatch(r"(?:[\w@-]+/)*dist/(?:[\w-]+/)*[\w-]+\.(?:mjs|cjs|js)", path)
+                    and "node_modules" not in path.split("/") and not _TEST_PATH.search(path)
+                    and re.fullmatch("[0-9a-f]{64}", digest), "asset_path")
+            src = Path(spec[0]).parent / digest
+            require(not src.is_symlink() and src.is_file(), "asset")
+            with src.open("rb") as stream:
+                data = stream.read((2 << 20) + 1)
+            remaining -= len(data)
+            require(0 < len(data) <= 2 << 20 and remaining >= 0 and hashlib.sha256(data).hexdigest() == digest, "digest")
+            assets[project][path] = data
+    return assets
+
+
+def image_pair(images):
+    return (isinstance(images, list) and len(images) == 2
+            and all(isinstance(tag, str) and re.fullmatch("sha256:[0-9a-f]{64}", tag) for tag in images))
+
+
 def review(args):
     if args.execute:
-        require(all(re.fullmatch("sha256:[0-9a-f]{64}", tag) for tag in args.execute), "images")
+        require(image_pair(args.execute), "images")
     raw = Path(args.registry).read_bytes()
     require(hashlib.sha256(raw).hexdigest() == args.registry_sha, "registry")
     records = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
@@ -2578,6 +2784,12 @@ def review(args):
     rows = list(records)
     require(all(None not in r and None not in r.values() for r in rows), "row")
     pins = load(args.pins, args.pins_sha)
+    require(not args.built_assets or args.execute, "assets")
+    assets = built_assets(args.built_assets, pins) if args.built_assets else {}
+    staged = set()
+    overrides = load(*args.project_images) if args.project_images else {}
+    require(isinstance(overrides, dict) and overrides.keys() <= pins.keys()
+            and (not args.project_images or args.execute) and all(map(image_pair, overrides.values())), "images")
     versions = load(*args.versions) if args.versions else {}
     require(isinstance(versions, dict) and versions.keys() <= pins.keys(), "versions")
     applied = set()
@@ -2630,8 +2842,14 @@ def review(args):
                                 case["distribution"] = metadata
                     if args.execute:
                         try:
-                            replay(archive, files, result["assertions"], args.execute)
-                            verify_isolated(archive, files, result["assertions"], args.execute)
+                            images = overrides.get(key, args.execute)
+                            built = assets.get(key)
+                            if built:
+                                require(not files.keys() & built.keys() and any(
+                                    c["runtime"] == "node" for c in result["assertions"]), "assets")
+                                staged.add(key)
+                            replay(archive, files, result["assertions"], images, built)
+                            verify_isolated(archive, files, result["assertions"], images, built)
                         except (OSError, RuntimeError, ValueError):
                             blockers.append("execution_gap")
         except (ValueError, OSError, RuntimeError, zipfile.BadZipFile, EOFError):
@@ -2641,6 +2859,7 @@ def review(args):
         elif any(c["status"] != "matched" for c in result["assertions"]):
             blockers.append("reference")
         index_cases(row, result, references)
+    require(staged == assets.keys(), "assets")
     require(applied == versions.keys(), "versions")
     shared = Counter(key for members in owners.values() if len(members) > 1 for key in members)
     for key, result in reports.items():
@@ -2650,7 +2869,8 @@ def review(args):
         result["eligible"] = not result["blockers"]
     digest = dump(folder / "review.json", reports)
     refs = dump(folder / "references.json", references)
-    return dict(images=args.execute, versions=args.versions[1] if args.versions else None,
+    return dict(images=args.execute, project_images=overrides, built_assets=args.built_assets[1] if assets else None,
+                versions=args.versions[1] if args.versions else None,
                 baseline=args.baseline[1] if args.baseline else None,
                 references=refs, reference_count=len(references),
                 registry=args.registry_sha, pins=args.pins_sha, review=digest, rows=len(rows),
@@ -2663,6 +2883,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("registry", "registry_sha", "pins", "pins_sha", "archives", "output"):
         parser.add_argument(name)
+    parser.add_argument("--built-assets", nargs=2, metavar=("JSON", "SHA256"))
+    parser.add_argument("--project-images", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--versions", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--baseline", nargs=2, metavar=("REVIEW", "SHA256"))
     parser.add_argument("--execute", nargs=2, metavar=("PYTHON_IMAGE_ID", "NODE_IMAGE_ID"))

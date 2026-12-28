@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Engineering
+
+- Add per-assertion replay regression checks, pinned project images and verified build assets. Support revision-specific Python native extensions, separate diagnostic output, selected TypeScript build settings and bounded indirect JSON imports.
+
 ## [0.21.0] - 2026-12-28
 
 This release adds budgeted classification retries and separates verified functional failures from security findings. It also tightens mutation scoring and checks installed dependencies before publication.

@@ -62,3 +62,10 @@ Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*`
 3. `run blind.json BLIND_SHA config.yaml CONFIG_SHA history.json HISTORY_SHA trial` 預設使用固定假回答演練，不執行目標或測試程式。明確設定檔只列三位 whitebox_verifier 代理，各模型指定不同的 calibration_backend、可用憑證環境變數與 8192 輸出上限，停用本機快取及備援。設定 retry_invalid_output 為 5，max_model_calls 為每專案上限。演練使用測試用環境變數。須取得授權並使用乾淨且相符的提交。先檢查各面板首批額度，再做三次額外預檢。摘要的呼叫、費用不含預檢，缺少價格或用量時費用為 null。
 4. 歷史檔是歷次回應 ID 摘要的 JSON 陣列，確實沒有紀錄才用空陣列。依序執行，勿讓多輪共用相同的歷史快照。成功後封存更新的 history.json。若中止，請先比對代理端紀錄並將 attempts.jsonl 中的新識別碼摘要及漏記請求併入歷史，保留該輪失敗紀錄。演練與正式歷史分開。
 5. `audit protocol.json PLAN_SHA blind.json BLIND_SHA history.json HISTORY_SHA trial/evidence.json EVIDENCE_SHA trial/attempts.jsonl LEDGER_SHA` 使用執行前的歷史檔，檢查題包、預檢、回應重播、逐批紀錄與最終有效票，套用前述門檻。收據保存提示與回答的摘要，查核原始引文仍需另存受控原文。演練證據一律拒收。範例見 `tests/test_calibration_trial.py`。
+
+### 重播回歸驗收
+
+把每次 `qualify_projects.py` 的標準輸出另存為 JSON 摘要，保留兩輪輸出目錄。獨立保存摘要的 SHA-256、工具提交、建置記錄與相依鎖檔。沿用原登錄表、來源及版本釘選，第二輪加上 `--baseline OLD/review.json SHA256`。
+可搭配 `--execute` 指定 `--project-images JSON SHA256`，以專案群組對應兩個可信任映像識別碼的陣列（依序為 Python、Node）。未指定的專案使用預設映像。原生擴充須在隔離環境從相符的來源及鎖檔建置，放入可信任 Python 映像的 `/opt/replay-native/<commit>/<package>/`。僅在一般匯入找不到子模組時查找擴充。Python 診斷輸出不參與答案比對。
+需要預先建置的 Node 檔案時，可加上 `--built-assets JSON SHA256`，各群組對應 `{"commit":"<commit>","files":{"dist/client.mjs":"<sha256>"}}`。檔案放在清單旁，以小寫 SHA-256 命名。限 dist 下的 js、mjs 或 cjs，每群組至多 16 個，每檔至多 2 MiB，合計至多 64 MiB。另核對建置來源，禁止覆寫封存檔。重播支援部分 CommonJS 設定、tsdown 套件版本注入、靜態相對匯入的 JSON 及固定 CPU 數量替身。仍須人工核對建置等效性。
+執行 `python scripts/check_replay.py REGISTRY OLD OLD_LOG OLD_SHA NEW NEW_LOG NEW_SHA`。OLD 和 NEW 是輸出目錄，LOG 是各次摘要檔。結束碼 0 表示無退步，1 表示遺失樹、斷言或既有答案，2 表示證據無效。逐筆結果記錄保留、退步、恢復、未採用、新增與遺失。只允許原本未通過、沒有衝突且能唯一配對的案例補上前置設定。既有答案須保留相同識別碼、資源及兩次批次與兩次獨立觀察。此檢查無法證明執行紀錄的來源，也不授予正式保留組資格。

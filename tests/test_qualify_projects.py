@@ -2327,3 +2327,428 @@ def test_bad(tmp_path, monkeypatch):
 """,
     })
     assert [c["status"] for c in report["assertions"]] == ["matched", "matched", "unsupported_fixture"]
+
+
+def replay_pair(tmp_path):
+    """建立兩輪帶有真實呼叫識別碼的審查資料，第二條暫時缺票。
+    Build two reviews with real call IDs and initially withhold the second result."""
+    table, pins = sample(tmp_path, {
+        "m.py": b"def f(n): return n",
+        "test_m.py": b"from m import f\ndef test_f():\n    assert f(1) == 1\n    assert f(2) == 2\n",
+    })
+    row = run(tmp_path, (table, pins))
+    digest = None
+
+    def snapshot(name, matches, mutate=None):
+        nonlocal digest
+        folder = tmp_path / name
+        folder.mkdir()
+        report = json.loads(json.dumps(row))
+        refs = {}
+        for i, case in enumerate(report["assertions"]):
+            case["status"] = "execution_gap"
+            if i in matches:
+                observed = [hashlib.sha256(str(i+1).encode()).hexdigest()] * 2
+                case.update(status="matched", isolated_status="matched", observations=observed,
+                            isolated_observations=observed)
+                refs[case["assertion_id"]] = dict(case, repository="https://github.com/acme/example",
+                    project_group="example", commit="a" * 40, pending_review=True, answer="pass")
+        if mutate:
+            mutate(report, refs)
+        for file, value in [("review", {"example": report}), ("references", refs)]:
+            (folder / (file + ".json")).write_text(json.dumps(value))
+        meta = dict(registry=sha(table), pins=sha(pins), rows=1, versions=None, baseline=digest,
+                    images=["sha256:" + h * 64 for h in "ab"], tree_matches=1,
+                    review=sha(folder / "review.json"), references=sha(folder / "references.json"),
+                    reference_count=len(refs))
+        digest = meta["review"]
+        log = folder / "meta.json"
+        log.write_text(json.dumps(meta))
+        return [str(folder), str(log), sha(log)]
+
+    before = snapshot("before", {0})
+
+    def compare(matches, mutate=None):
+        cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/check_replay.py"),
+               str(table), *before, *snapshot("after", matches, mutate)]
+        return subprocess.run(cmd, capture_output=True, text=True)
+    return compare
+
+
+def test_replay_swap_does_not_mask_regression(tmp_path):
+    """新增答案不能抵銷舊答案遺失。
+    A replacement cannot offset a lost reference."""
+    result = replay_pair(tmp_path)({1})
+    assert result.returncode == 1
+    data = json.loads(result.stdout)
+    assert data["counts"] == {"recovered": 1, "regressed": 1}
+
+
+def test_replay_changed_target_cannot_reuse_pass(tmp_path):
+    """即使題號相同，替換匯入模組也不能繼承通過紀錄。
+    A changed module must not inherit a pass under the same assertion ID."""
+    def change(report, refs):
+        report["assertions"][0]["module"] = "another"
+        next(iter(refs.values()))["module"] = "another"
+
+    assert replay_pair(tmp_path)({0, 1}, change).returncode == 2
+
+
+def test_replay_requires_all_four_observations(tmp_path):
+    """批次與獨立觀察必須各有兩次。
+    Require two observations in each execution mode."""
+    def change(report, refs):
+        report["assertions"][1]["isolated_observations"] = []
+
+    assert replay_pair(tmp_path)({0, 1}, change).returncode == 2
+
+
+def test_replay_retains_prior_and_reports_recovery(tmp_path):
+    """保留既有答案並逐筆記錄恢復。
+    Preserve earlier answers and report each recovery."""
+    result = replay_pair(tmp_path)({0, 1})
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["counts"] == {"retained": 1, "recovered": 1}
+
+
+def test_native_extension_bound_to_revision(tmp_path, monkeypatch):
+    """以 已鎖定的相依擴充測試工作程序，版本不同時不得載入。
+    Run the worker with a locked extension and reject it for a different revision."""
+    from markupsafe import _speedups
+    import shutil
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects
+    native = tmp_path / "native" / ("a" * 40) / "demo"
+    native.mkdir(parents=True)
+    shutil.copy(_speedups.__file__, native)
+    (tmp_path / "demo").mkdir()
+    (tmp_path / "demo/__init__.py").write_text("from ._speedups import _escape_inner\ndef check(): return _escape_inner('<')")
+    worker = qualify_projects._PYTHON.replace("/trial", tmp_path.as_posix()).replace(
+        "/opt/replay-native", (tmp_path / "native").as_posix())
+    for letter, observed in [("a", [["&lt;"]]), ("b", ["missing_module"])]:
+        case = dict(revision=letter * 40, source="demo/__init__.py", module="demo", name="check",
+                    args=[], kwargs={}, steps=[], fixture={}, predicate=False, awaited=False)
+        (tmp_path / "inputs.json").write_text(json.dumps([case]))
+        result = subprocess.run([sys.executable, "-IB", "-c", worker], capture_output=True, text=True, check=True)
+        assert json.loads(result.stdout) == observed
+
+
+def test_custom_predicates_preserve_python_truth(tmp_path):
+    """真值斷言可呼叫自訂布林方法，等值比較仍要求可驗證資料。
+    Use Python truth for predicates while keeping strict evidence for equality."""
+    report = replay_files(tmp_path, {
+        "m.py": b"""class Proxy:
+    def __init__(self, enabled=False): self.enabled = enabled
+    def __bool__(self): return self.enabled
+""",
+        "test_m.py": b"""from m import Proxy
+def test_proxy():
+    assert not Proxy()
+    assert Proxy(enabled=True)
+    assert Proxy() == False
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "matched", "unavailable"]
+
+
+def test_bundler_version_env_scoped_to_package(tmp_path):
+    """僅重建套件明列的版本常數，不執行建置設定或外洩到其他套件。
+    Recreate declared version constants without executing config or crossing package boundaries."""
+    report = replay_files(tmp_path, {
+        "lib/package.json": b'{"name":"sample","type":"module","version":"2.4.1"}',
+        "lib/tsdown.config.ts": b"""import { readFile } from "node:fs/promises";
+import { defineConfig } from "tsdown";
+const packageJson = JSON.parse(
+    await readFile(new URL("./package.json", import.meta.url), "utf-8"),
+);
+export default defineConfig({
+    env: {
+        SAMPLE_VERSION: packageJson.version,
+    },
+});
+""",
+        "lib/src/get.ts": b"export function read() { return import.meta.env.SAMPLE_VERSION }",
+        "lib/test.ts": b"import {read} from './src/get';\nexpect(read()).toBe('2.4.1');",
+        "other/package.json": b'{"name":"other","type":"module","version":"3.0.0"}',
+        "other/get.ts": b"export function read() { return import.meta.env.SAMPLE_VERSION }",
+        "other/test.ts": b"import {read} from './get';\nexpect(read()).toBe('2.4.1');",
+    })
+    assert [(x["source"], x["status"]) for x in report["assertions"]] == [
+        ("lib/src/get.ts", "matched"), ("other/get.ts", "unavailable")]
+
+
+def test_named_version_with_json_import_attribute(tmp_path):
+    """具 JSON 屬性的具名版本匯入仍取自本機套件。
+    Resolve a named local version with explicit JSON import attributes."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"name":"demo","type":"module","version":"3.0.0"}',
+        "index.ts": b"import {version} from './package.json' with { type: 'json' }; export function read() {return version}",
+        "test.ts": b"import {read} from './index';\nexpect(read()).toBe('3.0.0');",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_ts_commonjs_inherited_module_mode(tmp_path):
+    """依同一封存檔的明列基底設定轉譯 CommonJS，相對匯入沿用該設定。
+    Transpile a declared local CommonJS project and its relative imports."""
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    report = replay_files(tmp_path, {
+        "tsconfig.base.json": b'{"compilerOptions":{"module":"commonjs"}}',
+        "lib/tsconfig.json": b'{"extends":"../tsconfig.base.json","compilerOptions":{"outDir":"dist"}}',
+        "lib/package.json": b'{"name":"demo"}',
+        "lib/src/dep.ts": b"export const increment = 3",
+        "lib/src/index.ts": b"""import {increment} from './dep';
+export function check(n:number) {return typeof module === 'object' ? n+increment : 0}
+""",
+        "lib/test.ts": b"import {check} from './src/index';\nexpect(check(2)).toBe(5);",
+    }, image)
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_transitive_json_resource_scope(tmp_path):
+    """限縮間接 JSON 引用，排除答案與測試路徑。
+    Bound indirect JSON imports and exclude expected values and test assets."""
+    report = replay_files(tmp_path, {
+        "index.js": b"const lib = require('./lib'); module.exports = x => lib(x)",
+        "lib.js": b"""const config = require('./config.json');
+const unsafe = () => require('./expected.json');
+module.exports = x => x + config.n
+""",
+        "config.json": b'{"n":4}',
+        "expected.json": b'{"answer":5}',
+        "test.js": b"const check = require('./index');\nassert.strictEqual(check(1), 5);",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched"
+    assert set(case["resources"]) == {"config.json"}
+
+
+def test_project_image_pair_applies_to_batch_and_isolation(tmp_path):
+    """從已釘選清單選取專案映像，兩種重播都必須使用同一組。
+    Apply the pinned project pair to both batch and isolated trials."""
+    import shutil
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
+        if info.returncode:
+            pytest.skip("Docker image unavailable")
+        images.append(info.stdout.strip())
+    table, pins = sample(tmp_path)
+    manifest = tmp_path / "images.json"
+    manifest.write_text(json.dumps({"example": images}))
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "output"),
+           "--execute", *reversed(images), "--project-images", str(manifest), sha(manifest)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0
+    meta = json.loads(result.stdout)
+    assert meta["project_images"] == {"example": images}
+    assert meta["reference_count"] == 1
+
+
+@pytest.mark.parametrize("mapping", [{"example": ["mutable", "tag"]}, {"unknown": ["sha256:" + "a"*64]*2}])
+def test_invalid_project_image_map_rejected_before_execution(tmp_path, mapping):
+    """拒絕非固定映像與登錄表外的專案。
+    Reject mutable images and projects outside the registry."""
+    table, pins = sample(tmp_path)
+    manifest = tmp_path / "images.json"
+    manifest.write_text(json.dumps(mapping))
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "output"),
+           "--execute", "sha256:" + "a"*64, "sha256:" + "b"*64, "--project-images", str(manifest), sha(manifest)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 2 and json.loads(result.stdout) == {"invalid": "ValueError"}
+    assert not (tmp_path / "output").exists()
+
+
+def test_commonjs_workspace_uses_filesystem_path(tmp_path):
+    """CommonJS 載入工作區套件時須解析成檔案路徑。
+    Supply a filesystem path for CommonJS workspace imports."""
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    report = replay_files(tmp_path, {
+        "shared/package.json": b'{"name":"@demo/util"}',
+        "shared/tsconfig.json": b'{"compilerOptions":{"module":"commonjs"}}',
+        "shared/src/index.ts": b"export const n = 6",
+        "lib/tsconfig.json": b'{"compilerOptions":{"module":"commonjs"}}',
+        "lib/package.json": b'{"name":"demo","dependencies":{"@demo/util":"workspace:*"}}',
+        "lib/src/index.ts": b"import {n} from '@demo/util'; export function add(x:number) {return n+x}",
+        "lib/test.ts": b"import {add} from './src/index';\nexpect(add(3)).toBe(9);",
+    }, image)
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_python_diagnostics_cannot_supply_observations(tmp_path):
+    """受測程式的診斷輸出與回傳值分流，保留標準輸出描述元。
+    Separate target diagnostics from observed values and preserve the stdout descriptor."""
+    report = replay_files(tmp_path, {
+        "log.py": b"""import sys, os
+print('status')
+def check(n):
+    os.write(1, b'[[99]]')
+    print('message')
+    return n + sys.stdout.fileno()
+""",
+        "test_log.py": b"""from log import check
+def test_log():
+    assert check(1) == 2
+    assert check(2) == 99
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "disagreement"]
+
+
+def test_scoped_parallelism_fixture(tmp_path):
+    """每個案例重建自己的 CPU 設定，不查詢宿主的核心數。
+    Replay the literal CPU override in each test without reading host capacity."""
+    report = replay_files(tmp_path, {
+        "compute.ts": b"""import os from 'node:os';
+export function capacity(n:number) {return os.availableParallelism() + n}
+""",
+        "compute.test.ts": b"""import os from 'node:os';
+import { it, expect, vi } from 'vitest';
+import {capacity} from './compute';
+it('limit', () => {
+  vi.spyOn(os, 'availableParallelism').mockReturnValue(8);
+  expect(capacity(1)).toBe(9);
+  expect(capacity(2)).toBe(10);
+});
+it('auto', () => {
+  vi.spyOn(os, 'availableParallelism').mockReturnValue(4);
+  expect(capacity(1)).toBe(5);
+});
+""",
+    })
+    assert len(report["assertions"]) == 3 and not report["conflicts"]
+    assert all(c["isolated_status"] == "matched" for c in report["assertions"])
+
+
+def test_verified_build_output_is_revision_bound(tmp_path):
+    """額外建置檔須符合提交與雜湊，不能覆寫封存來源。
+    Bind built files to their commit and digest and never replace archive sources."""
+    import shutil
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
+        if info.returncode:
+            pytest.skip("Docker image unavailable")
+        images.append(info.stdout.strip())
+    table, pins = sample(tmp_path, {
+        "index.js": b"import {n} from './dist/client.mjs'; export function read(){return n}",
+        "test.js": b"import {read} from './index';\nexpect(read()).toBe(2);",
+        "dist/full.mjs": b"export const n=1",
+    })
+    data = b"export const n=2"
+    digest = hashlib.sha256(data).hexdigest()
+    (tmp_path / digest).write_bytes(data)
+    manifest = tmp_path / "built.json"
+    for name, path, revision, checksum in (
+        ("success", "dist/client.mjs", "a", digest), ("overlap", "dist/full.mjs", "a", digest),
+        ("escape", "../dist/bad.mjs", "a", digest), ("stale", "dist/client.mjs", "b", digest),
+        ("wrong", "dist/client.mjs", "a", "c" * 64),
+    ):
+        manifest.write_text(json.dumps({"example": {"commit": revision * 40, "files": {path: checksum}}}))
+        cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+               str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / name),
+               "--execute", *images, "--built-assets", str(manifest), sha(manifest)]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if name == "success":
+            assert result.returncode == 0 and json.loads(result.stdout)["reference_count"] == 1
+            refs = json.loads((tmp_path / name / "references.json").read_text())
+            assert next(iter(refs.values()))["resources"][path] == checksum
+        else:
+            assert result.returncode == 2 and not (tmp_path / name / "references.json").exists()
+
+
+@pytest.mark.parametrize("position", [0, 1])
+def test_replay_fixture_repair_only_for_unverified_cases(tmp_path, position):
+    """僅允許原先沒有答案的唯一斷言新增前置設定，既有答案仍採嚴格比對。
+    Only a unique unresolved assertion may acquire a fixture. Retain strict IDs for prior passes."""
+    def change(report, refs):
+        def digest(data):
+            return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        case = report["assertions"][position]
+        ref = refs.pop(case["assertion_id"])
+        fixture = {"parallelism": 4}
+        call = digest(["m.py", "f", [position+1], {"fixture": fixture}])
+        key = digest(dict(repository=ref["repository"], commit=ref["commit"], test=case["test"],
+                          line=case["line"], call=call, expected=case["expected"]))
+        case.update(fixture=fixture, call_id=call, assertion_id=key)
+        refs[key] = dict(ref, **case)
+
+    result = replay_pair(tmp_path)({0, 1}, change)
+    assert result.returncode == (1 if position == 0 else 0)
+    if position:
+        assert json.loads(result.stdout)["counts"] == {"retained": 1, "recovered": 1}
+
+
+def test_runtime_object_evidence_boundaries(tmp_path):
+    """只讀取明列的繼承屬性及型別陣列長度，真值不序列化物件內容。
+    Read inherited getters and typed array lengths. Do not serialize objects for truth checks."""
+    report = replay_files(tmp_path, {
+        "lib.js": b"""class Base {get body(){return null}}
+export class Reply extends Base {}
+export function bytes(){return new Uint8Array(0)}
+export function nested(){return {other: new Set()}}
+""",
+        "index.test.js": b"""import {Reply, bytes, nested} from './lib';
+const r = new Reply();
+expect(r.body).toBe(null);
+const data = bytes();
+expect(data.length).toBe(0);
+expect(nested()).toBeTruthy();
+expect(nested()).toEqual({});
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 3 + ["unavailable"]
+
+
+def test_exact_numeric_sequence_results(tmp_path):
+    """只接受與安全整數完全相等的數值，保留非零虛部與布林的差異。
+    Normalize only exact safe integer values, retaining imaginary and boolean distinctions."""
+    report = replay_files(tmp_path, {
+        "m.py": b"def seq(n): return [complex(1,n)]",
+        "test_m.py": b"""from m import seq
+def test_seq():
+    assert seq(0) == [1]
+    assert seq(1) == [1]
+    assert seq(2) == [True]
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "unavailable", "unavailable"]
+
+
+def test_commonjs_callable_with_method(tmp_path):
+    """可呼叫的 CommonJS 匯出仍可有自有方法。
+    Callable CommonJS exports can also own methods."""
+    report = replay_files(tmp_path, {
+        "index.js": b"function merge() {}\nmerge.all = xs => xs.length\nmodule.exports = merge",
+        "test.js": b"const merge = require('./index');\nassert.deepStrictEqual(merge.all([]), 0);",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+@pytest.mark.parametrize("defect", ["reason", "unexecuted", "lost"])
+def test_replay_rejects_contradictory_or_missing_evidence(tmp_path, defect):
+    """缺少未解案例也算遺失，不允許帶錯誤的成功紀錄或未執行案例。
+    Count missing unresolved calls as losses and reject skipped or contradictory evidence."""
+    def change(report, refs):
+        if defect == "lost":
+            report["assertions"].pop()
+        elif defect == "unexecuted":
+            report["assertions"][1]["status"] = "unexecuted"
+        else:
+            report["assertions"][0]["reason"] = "missing_module"
+            next(iter(refs.values()))["reason"] = "missing_module"
+
+    result = replay_pair(tmp_path)({0}, change)
+    assert result.returncode == (1 if defect == "lost" else 2)
