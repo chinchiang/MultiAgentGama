@@ -2391,7 +2391,8 @@ def test_replay_changed_target_cannot_reuse_pass(tmp_path):
         report["assertions"][0]["module"] = "another"
         next(iter(refs.values()))["module"] = "another"
 
-    assert replay_pair(tmp_path)({0, 1}, change).returncode == 2
+    result = replay_pair(tmp_path)({0, 1}, change)
+    assert result.returncode == 2 and json.loads(result.stdout) == {"invalid": "ValueError"}
 
 
 def test_replay_requires_all_four_observations(tmp_path):
@@ -2400,7 +2401,8 @@ def test_replay_requires_all_four_observations(tmp_path):
     def change(report, refs):
         report["assertions"][1]["isolated_observations"] = []
 
-    assert replay_pair(tmp_path)({0, 1}, change).returncode == 2
+    result = replay_pair(tmp_path)({0, 1}, change)
+    assert result.returncode == 2 and json.loads(result.stdout) == {"invalid": "ValueError"}
 
 
 def test_replay_retains_prior_and_reports_recovery(tmp_path):
@@ -2579,7 +2581,7 @@ def test_commonjs_workspace_uses_filesystem_path(tmp_path):
         "shared/src/index.ts": b"export const n = 6",
         "lib/tsconfig.json": b'{"compilerOptions":{"module":"commonjs"}}',
         "lib/package.json": b'{"name":"demo","dependencies":{"@demo/util":"workspace:*"}}',
-        "lib/src/index.ts": b"import {n} from '@demo/util'; export function add(x:number) {return n+x}",
+        "lib/src/index.ts": b"import {n} from '@demo/util'; export function add(x:number) {return typeof module === 'object' ? n+x : 0}",
         "lib/test.ts": b"import {add} from './src/index';\nexpect(add(3)).toBe(9);",
     }, image)
     assert report["assertions"][0]["status"] == "matched"
@@ -2751,4 +2753,7 @@ def test_replay_rejects_contradictory_or_missing_evidence(tmp_path, defect):
             next(iter(refs.values()))["reason"] = "missing_module"
 
     result = replay_pair(tmp_path)({0}, change)
-    assert result.returncode == (1 if defect == "lost" else 2)
+    if defect == "lost":
+        assert result.returncode == 1 and json.loads(result.stdout)["counts"]["lost"] == 1
+    else:
+        assert result.returncode == 2 and json.loads(result.stdout) == {"invalid": "ValueError"}
