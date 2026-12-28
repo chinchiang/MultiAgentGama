@@ -235,12 +235,21 @@ def python_result(target, fn, start, modules):
 def terminal_fixture(fn, start, scope):
     """只接受完整的終端機模擬或明列的色彩環境變數。
     Recognize complete terminal mocks or literal color control variables."""
+    for decorator in fn.decorator_list:
+        if isinstance(decorator, ast.Name) and decorator.id in ("needs_macos", "needs_windows"):
+            return {"platform": decorator.id.removeprefix("needs_")}
     if not any(a.arg == "monkeypatch" for a in fn.args.args):
         return {}
     prefix = fn.body[:start]
     if ast.get_docstring(fn) is not None:
         prefix = prefix[1:]
     if prefix:
+        color = re.fullmatch(r"monkeypatch\.setenv\(SHELL_VAR_CONF_IS_COLOR_NAME, '(True|False|None)'\)",
+                             ast.unparse(prefix[-1]))
+        if color and any(isinstance(stmt, ast.ImportFrom) and stmt.module == "beartype._data.os.dataosshell"
+                         and any(a.name == "SHELL_VAR_CONF_IS_COLOR_NAME" and not a.asname for a in stmt.names)
+                         for stmt in prefix):
+            return {"color_control": color[1]}
         match = re.fullmatch(r"monkeypatch[.]setenv[(]'PYTHONOPTIMIZE', '([a-zA-Z0-9 .]{1,80})'[)]",
                              ast.unparse(prefix[-1]))
         if match:
@@ -555,6 +564,15 @@ def python_cases(text, paths):
                                 for stmt in fn.body[:start]]
                         if all(dirs):
                             fixture = {"dirs": [d[1] for d in dirs]}
+                        elif start == 2 and dirs[1] and isinstance(fn.body[0], ast.Expr):
+                            write = fn.body[0].value
+                            if (isinstance(write, ast.Call) and len(write.args) == 1 and not write.keywords
+                                    and ast.unparse(write.func) == "(in_tmp_dir / 'pyproject.toml').write_text"
+                                    and isinstance(write.args[0], ast.Constant)):
+                                content = write.args[0].value
+                                if (type(content) is str and len(content) <= 2048
+                                        and re.fullmatch(r"\s*\[tool\.mutmut\][^\x00]*", content)):
+                                    fixture = {"dirs": [dirs[1][1]], "project_config": content}
                     if package == "mutmut.mutation.file_mutation" and name == "filter_mutants_with_type_checker":
                         fixture = checker_fixture(fn, start)
                     if source == "wn/__init__.py" and package == "wn":
@@ -987,6 +1005,33 @@ def js_result(line, previous):
     return f"expect({base}).{comparison}({expected})", dict(steps=steps, construct=bool(construct))
 
 
+def switch_fixture(lines, start, source, name, imports):
+    """只接受相鄰的空白文件替身或同一模組的命名空間切換。
+    Accept an adjacent empty document mock or same-module namespace switches."""
+    if name == "isBrowser":
+        for length in (3, 4):
+            prefix = [lines.get(i) for i in range(start - length, start)]
+            if None not in prefix and " ".join(filter(None, prefix)) == "global.window = { document: {}, } as any;":
+                return {"window": True}
+    if name not in ("namespaces", "enabled", "disable") or not all(
+            imports.get(key) == (source, key) for key in ("enable", "disable", "enabled", "namespaces")):
+        return {}
+    disabled = False
+    for i in range(start - 1, max(0, start - 16), -1):
+        line = lines.get(i, "").removesuffix(";")
+        match = re.fullmatch(rf"enable\(({_VALUE})\)", line)
+        if match:
+            value = js_literal(match[1])
+            if type(value) is str and len(value) <= 256:
+                return {"namespace": value, "disabled": disabled}
+            break
+        if not disabled and re.fullmatch(rf"expect\(disable\(\)\)\.toBe\({_VALUE}\)", line):
+            disabled = True
+        elif not re.fullmatch(rf"expect\((?:enabled\({_VALUE}\)|namespaces\(\))\)\.toBe\({_VALUE}\)", line):
+            break
+    return {}
+
+
 def package_setters(archive, files, path, lines):
     """只追蹤上一層套件明列的來源與單層具名轉匯。
     Follow a parent package's declared source and one explicit named re-export."""
@@ -1146,7 +1191,8 @@ def node_cases(path, text, files, entries, archive):
                         plugins = extensions.get(obj, [])
                         if len(plugins) <= 4:
                             context["locale"] = {"path": locale, "plugins": plugins}
-        fixture = proxy_fixture(by_line, start, helper)
+        fixture = (proxy_fixture(by_line, start, helper)
+                   or switch_fixture(by_line, start, source, name, imports))
         if fixture:
             context["fixture"] = fixture
         if number in agents:
@@ -1338,10 +1384,17 @@ def environment(c):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "color_control" in fixture:
+                from beartype._data.os.dataosshell import SHELL_VAR_CONF_IS_COLOR_NAME
+                if SHELL_VAR_CONF_IS_COLOR_NAME != "BEARTYPE_IS_COLOR":
+                    raise ValueError()
+                os.environ["BEARTYPE_IS_COLOR"] = fixture["color_control"]
             if "dirs" in fixture:
                 from contextlib import chdir
                 tmp = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
                 stack.enter_context(chdir(tmp))
+                if "project_config" in fixture:
+                    pathlib.Path("pyproject.toml").write_text(fixture["project_config"])
                 for name in fixture["dirs"]:
                     pathlib.Path(name).mkdir()
             if "checker" in fixture:
@@ -1584,6 +1637,14 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                 if (value === null) delete process.env[key];
                 else process.env[key] = value;
             }
+            if (c.fixture.window) {
+                if ('window' in globalThis) throw Error();
+                globalThis.window = {document: {}};
+            }
+            if (c.fixture.namespace !== undefined) {
+                mod.enable(c.fixture.namespace);
+                if (c.fixture.disabled) mod.disable();
+            }
             if (c.fixture.intercept) {
                 const [path, method, key, value] = c.fixture.intercept;
                 const api = await import('/trial/' + path);
@@ -1628,6 +1689,7 @@ const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
                 if (value === undefined) delete process.env[key];
                 else process.env[key] = value;
             }
+            if (c.fixture.window) delete globalThis.window;
             if (c.fixture.argv1) process.argv = originalArgs;
             if (restore) restore();
         }
@@ -1739,6 +1801,9 @@ def replay(archive, files, cases, images):
     Retry staging failures and invalid batch output by source and function without increasing resource limits."""
     groups = {}
     for case in cases:
+        if case.get("fixture", {}).get("platform"):
+            case["status"] = "platform_specific"
+            continue
         groups.setdefault(fingerprint([case.get("fixture"), case.get("locale"), case.get("setup")]), []).append(case)
     for group in groups.values():
         replay_batch(archive, files, group, images)

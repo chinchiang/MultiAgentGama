@@ -1727,3 +1727,109 @@ def test_self_tree_copy_excluded_before_mining(tmp_path):
                                      "", "", "", "development", "review required"])
     row = run(tmp_path, (table, pins))
     assert "self_project" in row["blockers"] and not row["assertions"]
+
+
+def test_temp_project_config_is_part_of_call(tmp_path):
+    """臨時專案有無設定檔不能視為相同呼叫。
+    Keep project configurations distinct from calls using defaults."""
+    row = replay_files(tmp_path, {
+        "demo.py": b"from pathlib import Path\ndef configured(): return Path('pyproject.toml').is_file()",
+        "test_demo.py": b"""import pytest
+from demo import configured
+@pytest.fixture
+def in_tmp_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+def test_project(in_tmp_dir):
+    (in_tmp_dir / 'pyproject.toml').write_text('[tool.mutmut]\\ndebug=true')
+    (in_tmp_dir / 'src').mkdir()
+    assert configured() is True
+def test_defaults(in_tmp_dir):
+    (in_tmp_dir / 'src').mkdir()
+    assert configured() is False
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched", "matched"]
+    assert not row["conflicts"]
+
+
+def test_platform_only_call_is_withheld(tmp_path):
+    """不在 Linux 容器執行明列的其他平台測試。
+    Do not adopt a foreign-platform case in a Linux container."""
+    row = replay_files(tmp_path, {
+        "demo.py": b"def value(): return True",
+        "test_demo.py": b"""from tests.utils import needs_macos
+from demo import value
+@needs_macos
+def test_platform():
+    assert value() is True
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == "platform_specific" and "observations" not in case
+    assert not json.loads((tmp_path / "output/references.json").read_text())
+
+
+def test_imported_color_control_is_checked(tmp_path):
+    """只有已驗證的色彩控制變數能設定。
+    Validate the imported color control before changing the environment."""
+    row = replay_files(tmp_path, {
+        "beartype/__init__.py": b"import os\ndef flag(): return os.getenv('BEARTYPE_IS_COLOR') == 'True'",
+        "beartype/_data/os/dataosshell.py": b"SHELL_VAR_CONF_IS_COLOR_NAME = 'BEARTYPE_IS_COLOR'",
+        "test_demo.py": b"""from beartype import flag
+def test_flags(monkeypatch):
+    from beartype._data.os.dataosshell import SHELL_VAR_CONF_IS_COLOR_NAME
+    monkeypatch.setenv(SHELL_VAR_CONF_IS_COLOR_NAME, 'True')
+    assert flag() is True
+    monkeypatch.setenv(SHELL_VAR_CONF_IS_COLOR_NAME, 'False')
+    assert flag() is False
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched", "matched"]
+    assert not row["conflicts"]
+
+
+def test_explicit_browser_stub_is_scoped(tmp_path):
+    """只在原測試明列空白文件時建立視窗替身。
+    Restore a window stub only for the explicit empty document setup."""
+    row = replay_files(tmp_path, {
+        "runtime.js": b"exports.isBrowser=()=>typeof window!=='undefined' && !!window.document",
+        "test.js": b"""import { isBrowser } from "./runtime";
+it("browser", () => {
+  global.window = {
+    document: {},
+  } as any;
+  expect(isBrowser()).toBe(true);
+});
+it("server", () => {
+  expect(isBrowser()).toBe(false);
+});
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched"] * 2
+    assert not row["conflicts"]
+
+
+def test_explicit_namespace_transitions(tmp_path):
+    """重播同一模組內明列的命名空間啟用與停用順序。
+    Replay explicit same-module namespace switches in order."""
+    row = replay_files(tmp_path, {
+        "core.js": b"""let state=''
+exports.enable = name => {state=name}
+exports.disable = () => {const old=state; state=''; return old}
+exports.namespaces = () => state
+exports.enabled = name => state === name
+""",
+        "test.js": b"""import { enable, disable, enabled, namespaces } from './core'
+it('switch', () => {
+  enable('app')
+  expect(namespaces()).toBe('app')
+  expect(enabled('app')).toBe(true)
+  expect(disable()).toBe('app')
+  expect(namespaces()).toBe('')
+  expect(enabled('app')).toBe(false)
+})
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched"] * 5
+    assert not row["conflicts"]
