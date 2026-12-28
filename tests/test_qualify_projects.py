@@ -792,8 +792,8 @@ def test_unreadable_batch_output_retries_by_source(tmp_path):
     """其他模組輸出雜訊時，仍可重試乾淨的來源。雜訊本身不能被採認。
     Recover unaffected sources while rejecting output polluted by another module."""
     report = replay_files(tmp_path, {
-        "clean.js": b"module.exports = n => n",
-        "noisy.js": b"console.log('noise'); module.exports = n => n",
+        "clean.js": b"console.log(123); module.exports = n => n",
+        "noisy.js": b"require('node:fs').writeSync(1, 'noise'); module.exports = n => n",
         "test.js": b"""const clean = require('./clean');
 const noisy = require('./noisy');
 assert.strictEqual(clean(1), 1);
@@ -809,7 +809,7 @@ def test_invalid_output_isolated_within_one_module(tmp_path):
     """同檔函式分組重試，仍拒絕無效輸出。
     Retry distinct functions in one module and reject the noisy group."""
     report = replay_files(tmp_path, {
-        "lib.js": b"exports.clean = n => n; exports.noisy = n => {console.log('noise'); return n}",
+        "lib.js": b"exports.clean = n => { console.log(123); return n }; exports.noisy = n => {require('node:fs').writeSync(1, 'noise'); return n}",
         "test.js": b"""const lib = require('./lib');
 assert.strictEqual(lib.clean(1), 1);
 assert.strictEqual(lib.noisy(2), 2);
@@ -2779,3 +2779,234 @@ export function total(x:number) {return typeof module === 'object' ? n+m+x : 0}
         "test.ts": b"import {total} from './src/index';\nexpect(total(1)).toBe(9);",
     }, image)
     assert report["assertions"][0]["status"] == "matched"
+
+
+def test_node_replay_separates_import_and_call_logs(tmp_path):
+    report = replay_files(tmp_path, {
+        "lib.mjs": b"""console.log('[false]');
+export function check(s) { console.dir({s}); process.stdout.write('[]'); return s.length; }
+""",
+        "lib.test.mjs": b"""import {check} from './lib.mjs';
+expect(check('abc')).toBe(3);
+expect(check('defg')).toBe(1);
+""",
+    })
+    good, bad = report["assertions"]
+    assert good["status"] == good["isolated_status"] == "matched"
+    assert bad["status"] == "disagreement"
+
+
+def test_node_library_guards_require_build_evidence(tmp_path):
+    files = {
+        "lib.js": b"""const style = typeof PDFJSDev !== "undefined" &&
+ PDFJSDev.test("LIB") && typeof document === "undefined" ? null : document.documentElement.style;
+export function check(s) { return style === null && !PDFJSDev.test("MOZCENTRAL") && s.length; }
+""",
+        "lib.test.js": b"""import {check} from './lib.js';
+expect(check('abcd')).toBe(4);
+""",
+    }
+    for name, build in [("unverified", b"const defines = { LIB: false };"),
+                        ("verified", b"const defines = { ...DEFINES, GENERIC: true, LIB: true };")]:
+        folder = tmp_path / name
+        folder.mkdir()
+        case, = replay_files(folder, {**files, "gulpfile.mjs": build})["assertions"]
+        if name == "verified":
+            assert case["status"] == case["isolated_status"] == "matched"
+        else:
+            assert case["status"] == "unavailable"
+
+
+def test_node_spawn_once_requires_invocation_and_service_metadata(tmp_path):
+    report = replay_files(tmp_path, {
+        "tools/package.json": b'{"type":"module"}',
+        "tools/src/spawn.js": b"export function spawnPnpm() {return 0} export function spawnPnpmWithOutput() {return 'v'}",
+        "tools/src/check.js": b"""import {spawnPnpm,spawnPnpmWithOutput} from './spawn.js';
+import fs from 'node:fs';
+export function executeActions(action, services) {
+  const data = JSON.parse(fs.readFileSync('sdk/'+services[0]+'/pkg/package.json'));
+  return data.name === 'lib' ? spawnPnpm(action) : 0;
+}
+export function isVersionPublished(pkg, version) {
+  if (!pkg) return false;
+  try { return spawnPnpmWithOutput() === version } catch (e) {return e.message !== 'E404'}
+}
+""",
+        "sdk/example/pkg/package.json": b'{"name":"lib"}',
+        "tools/test/check.spec.js": b"""import {it, vi, assert} from 'vitest';
+import {executeActions, isVersionPublished} from '../src/check.js';
+vi.mock("../src/spawn.js", async () => {
+  return {
+    spawnPnpm: vi.fn(),
+    spawnPnpmWithOutput: vi.fn(),
+  };
+});
+it("status", () => {
+  vi.mocked(spawnPnpm).mockReturnValueOnce(7);
+  const resultCode = executeActions("build", ["example"], [], "lib");
+  assert.strictEqual(resultCode, 7);
+});
+it("throws", () => {
+  vi.mocked(spawnPnpmWithOutput).mockImplementationOnce(() => {
+    throw new Error("E404");
+  });
+  assert.strictEqual(isVersionPublished("lib", "v"), false);
+});
+it("unused", () => {
+  vi.mocked(spawnPnpmWithOutput).mockImplementationOnce(() => {
+    throw new Error("E404");
+  });
+  assert.strictEqual(isVersionPublished("", "v"), false);
+});
+""",
+    })
+    build, missing, unused = report["assertions"]
+    assert build["status"] == missing["status"] == "matched"
+    assert build["isolated_status"] == missing["isolated_status"] == "matched"
+    assert "sdk/example/pkg/package.json" in build["resources"]
+    assert unused["status"] == "unavailable"
+
+
+def test_proxy_constructor_requires_declared_popen(tmp_path):
+    report = replay_files(tmp_path, {
+        "paramiko/__init__.py": b"from .proxy import ProxyCommand",
+        "paramiko/proxy.py": b"""import subprocess, os, time
+select = None
+class ProxyCommand:
+    def __init__(self, cmd):
+        self.process = subprocess.Popen([cmd])
+        self.timeout = None
+""",
+        "tests/test_proxy.py": b"""from paramiko import ProxyCommand
+from unittest.mock import patch
+class TestProxy:
+    @patch("paramiko.proxy.time.time")
+    @patch("paramiko.proxy.subprocess.Popen")
+    @patch("paramiko.proxy.os.read")
+    @patch("paramiko.proxy.select")
+    def test_default(self, select, os_read, Popen, time):
+        stdout = Popen.return_value.stdout
+        select.return_value = [stdout], None, None
+        os_read.return_value = b"data"
+        proxy = ProxyCommand("absent-helper")
+        assert proxy.timeout is None
+    def test_plain(self):
+        proxy = ProxyCommand("absent-helper")
+        assert proxy.timeout is None
+""",
+    })
+    mocked, plain = report["assertions"]
+    assert mocked["status"] == mocked["isolated_status"] == "matched"
+    assert plain["reason"] == "missing_file"
+
+
+def test_watch_replay_requires_real_event_and_process_calls(tmp_path):
+    report = replay_files(tmp_path, {
+        "watchfiles/__init__.py": b"from .run import run_process",
+        "watchfiles/main.py": b"""class RustNotify:
+    def __init__(self):
+        raise FileNotFoundError()
+""",
+        "watchfiles/run.py": b"""import os, subprocess
+from multiprocessing import get_context
+from . import main
+spawn_context = get_context('spawn')
+def run_process(path, target, debounce, step):
+    with main.RustNotify() as watcher:
+        if path == '/unused':
+            return 1
+        count = 0
+        while True:
+            p = subprocess.Popen(['absent']) if target == 'echo abc' else spawn_context.Process()
+            os.kill(p.pid, 0)
+            event = watcher.watch(debounce, step, 1, None)
+            if event == 'stop':
+                return count
+            count += len(event) if (1, '/tmp/new.py') in event else 0
+""",
+        "tests/conftest.py": b"""@pytest.fixture
+def mock_rust_notify(mocker):
+    def mock(changes, *, exit_code: str = 'stop'):
+        m = MockRustNotify(changes, exit_code)
+        mocker.patch('watchfiles.main.RustNotify', return_value=m)
+        return m
+    return mock
+""",
+        "tests/test_events.py": b"""from watchfiles import run_process
+class FakeProcess:
+    def __init__(self, is_alive=True, exitcode=2, pid=111):
+        self.pid = pid
+class FakePopen:
+    def __init__(self, is_alive=True, returncode=3, pid=112):
+        self.pid = pid
+def test_func(mocker, mock_rust_notify):
+    mock_spawn_process = mocker.patch('watchfiles.run.spawn_context.Process', return_value=FakeProcess())
+    mocker.patch('watchfiles.run.os.kill')
+    mock_rust_notify([{(1, '/tmp/new.py')}])
+    assert run_process('/dir', target=['os.getcwd'], debounce=2, step=1) == 1
+def test_cmd(mocker, mock_rust_notify):
+    mock_spawn_process = mocker.patch('watchfiles.run.spawn_context.Process', return_value=FakeProcess())
+    mock_popen = mocker.patch('watchfiles.run.subprocess.Popen', return_value=FakePopen())
+    mock_kill = mocker.patch('watchfiles.run.os.kill')
+    mock_rust_notify([{(1, '/tmp/new.py')}])
+    assert run_process('/dir', target='echo abc', debounce=2, step=1) == 1
+def test_unused(mocker, mock_rust_notify):
+    mock_spawn_process = mocker.patch('watchfiles.run.spawn_context.Process', return_value=FakeProcess())
+    mocker.patch('watchfiles.run.os.kill')
+    mock_rust_notify([{(1, '/tmp/new.py')}])
+    assert run_process('/unused', target='os.getcwd', debounce=2, step=1) == 1
+""",
+    })
+    func, cmd, unused = report["assertions"]
+    assert func["status"] == cmd["status"] == "matched"
+    assert func["isolated_status"] == cmd["isolated_status"] == "matched"
+    assert unused["status"] == "unavailable"
+
+
+def test_windows_only_skipif_does_not_vote_on_linux(tmp_path):
+    report = replay_files(tmp_path, {
+        "lib.py": b"def transform(text): return text",
+        "test_lib.py": b"""from lib import transform
+import pytest, sys
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows paths')
+def test_windows():
+    assert transform('same') == 'same'
+    assert transform('different') == 'other'
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX paths')
+def test_posix():
+    assert transform('linux') == 'linux'
+""",
+    })
+    same, different, linux = report["assertions"]
+    assert same["status"] == different["status"] == "platform_specific"
+    assert "observations" not in same and "observations" not in different
+    assert linux["isolated_status"] == "matched"
+
+
+def test_windows_only_explicit_timeout_has_platform_independent_path(tmp_path):
+    report = replay_files(tmp_path, {
+        "lib.py": b"""import sys
+def timeout(value):
+    if value is None:
+        return 1 if sys.platform == 'win32' else 5
+    else:
+        return value
+def dependent(value):
+    if value is None:
+        return 0
+    else:
+        return value if sys.platform == 'win32' else -1
+""",
+        "test_lib.py": b"""import sys, pytest
+from lib import timeout, dependent
+@pytest.mark.skipif(sys.platform != 'win32', reason='platform defaults')
+def test_windows():
+    assert timeout(8) == 8
+    assert timeout(None) == 1
+    assert dependent(8) == 8
+""",
+    })
+    explicit, default, other = report["assertions"]
+    assert explicit["status"] == explicit["isolated_status"] == "matched"
+    assert explicit["platform_scope"] == "independent_return"
+    assert default["status"] == other["status"] == "platform_specific"

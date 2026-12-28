@@ -667,6 +667,16 @@ def python_cases(text, paths):
                 try:
                     scope = {**row, **local}
                     fixture = terminal_fixture(fn, start, scope, helpers)
+                    if (package == "paramiko" and name == "ProxyCommand" and start == 3
+                            and steps == [["attribute", "timeout"]]
+                            and [ast.unparse(d) for d in fn.decorator_list] == [
+                                f"patch('paramiko.proxy.{key}')" for key in ("time.time", "subprocess.Popen", "os.read", "select")]
+                            and [ast.unparse(s) for s in fn.body[:2]] == [
+                                "stdout = Popen.return_value.stdout", "select.return_value = ([stdout], None, None)"]
+                            and isinstance(fn.body[2], ast.Assign) and isinstance(fn.body[2].value, ast.Constant)
+                            and isinstance(fn.body[2].value.value, bytes)
+                            and [ast.unparse(t) for t in fn.body[2].targets] == ["os_read.return_value"]):
+                        fixture = {"proxy_popen": True}
                     if yaml_cache and name == "get_yaml_backend" and start in (1, 2):
                         setup = [ast.unparse(stmt) for stmt in fn.body[:start]]
                         if setup == ["monkeypatch.setitem(sys.modules, 'ryaml', None)"]:
@@ -693,6 +703,12 @@ def python_cases(text, paths):
                         fixture = checker_fixture(fn, start)
                     if source == "wn/__init__.py" and package == "wn":
                         fixture = database_fixture(fn, start) or fixture
+                    if any(isinstance(d, ast.Call) and ast.unparse(d.func) == "pytest.mark.skipif"
+                           and len(d.args) == 1 and ast.unparse(d.args[0]) == "sys.platform != 'win32'"
+                           for d in fn.decorator_list):
+                        windows_only = True
+                    else:
+                        windows_only = False
                     *inputs, value = [literal(n, scope=scope) for n in nodes]
                     args = inputs[:len(target.args)]
                     kwargs = dict(zip(names, inputs[len(args):], strict=True))
@@ -704,6 +720,7 @@ def python_cases(text, paths):
                     continue
                 yield dict(source=source, root=parent, module=package, name=name, args=args,
                            expected=value, line=stmt.lineno, runtime="python", predicate=predicate, awaited=awaited,
+                           **({"platform_scope": "win32"} if windows_only else {}),
                            **({"fixture": fixture} if fixture else {}),
                            **({"steps": steps} if steps else {}),
                            **({"kwargs": kwargs} if kwargs else {}))
@@ -1578,6 +1595,125 @@ def test_kind(path, text):
     return "unknown"
 
 
+def platform_scope(archive, files, case):
+    """僅在非空整數直接回傳且不經平台分支時保留跨平台呼叫。
+    Keep only an explicit integer returned directly without entering the platform branch."""
+    info = files[case["source"]]
+    if (info.file_size > 256000 or len(case["args"]) != 1 or type(case["args"][0]) is not int
+            or any(k in case for k in ("steps", "kwargs", "fixture")) or case["awaited"] or case["predicate"]):
+        return "win32"
+    try:
+        module = ast.parse(archive.read(info).decode("utf-8"))
+    except (ValueError, SyntaxError, RecursionError):
+        return "win32"
+    candidates = [f for f in module.body if isinstance(f, ast.FunctionDef) and f.name == case["name"]]
+    if len(candidates) != 1 or candidates[0].decorator_list:
+        return "win32"
+    fn = candidates[0]
+    if len(fn.args.args) != 1 or fn.args.posonlyargs or fn.args.kwonlyargs or fn.args.vararg or fn.args.kwarg:
+        return "win32"
+    body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+    arg = fn.args.args[0].arg
+    if (len(body) == 1 and isinstance(body[0], ast.If) and ast.unparse(body[0].test) == f"{arg} is None"
+            and [ast.unparse(s) for s in body[0].orelse] == [f"return {arg}"]):
+        return "independent_return"
+    return "win32"
+
+
+def watch_fixture(archive, files, path, text, case):
+    """從相鄰的測試設定擷取單次變更；不載入測試程式。
+    Extract a single change from adjacent setup without importing test code."""
+    if case["module"] != "watchfiles" or case["name"] != "run_process" or "fixture" in case:
+        return
+    config = files.get(posixpath.join(posixpath.dirname(path), "conftest.py"))
+    if not config or config.file_size > 256000:
+        return
+    raw = archive.read(config)
+    if (b"def mock_rust_notify(mocker):" not in raw or b"exit_code: str = 'stop'" not in raw
+            or b"mocker.patch('watchfiles.main.RustNotify', return_value=m)" not in raw):
+        return
+    module = ast.parse(text)
+    for fn in module.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or "mock_rust_notify" not in [a.arg for a in fn.args.args]:
+            continue
+        for i, stmt in enumerate(fn.body):
+            if stmt.lineno != case["line"] or not 3 <= i <= 5:
+                continue
+            setup = [ast.unparse(s) for s in fn.body[:i]]
+            if setup[0] == "caplog.set_level('DEBUG', 'watchfiles')":
+                setup.pop(0)
+            if setup.pop(0) != "mock_spawn_process = mocker.patch('watchfiles.run.spawn_context.Process', return_value=FakeProcess())":
+                return
+            command = len(setup) == 3
+            if command and setup.pop(0) != "mock_popen = mocker.patch('watchfiles.run.subprocess.Popen', return_value=FakePopen())":
+                return
+            if len(setup) != 2 or setup[0].removeprefix("mock_kill = ") != "mocker.patch('watchfiles.run.os.kill')":
+                return
+            event = re.fullmatch(r"mock_rust_notify\(\[\{\(([123]), '(/[a-zA-Z0-9_./-]{1,256})'\)\}\]\)", setup[1])
+            if not event:
+                return
+            cls = "FakePopen" if command else "FakeProcess"
+            constructors = [m for c in module.body if isinstance(c, ast.ClassDef) and c.name == cls
+                            for m in c.body if isinstance(m, ast.FunctionDef) and m.name == "__init__"]
+            if len(constructors) != 1:
+                return
+            sig = constructors[0].args
+            if ([a.arg for a in sig.args] != ["self", "is_alive", "returncode" if command else "exitcode", "pid"]
+                    or len(sig.defaults) != 3 or any(not isinstance(d, ast.Constant) for d in sig.defaults)):
+                return
+            alive, code, pid = (d.value for d in sig.defaults)
+            if alive is True and type(code) is int and type(pid) is int and 0 < pid <= 65535:
+                case["fixture"] = {"watch_event": [int(event[1]), event[2]], "command_process": command,
+                                   "pid": pid, "exit_code": code, "conftest": hashlib.sha256(raw).hexdigest()}
+            return
+
+
+def spawn_fixture(path, text, files, case):
+    """只重播相鄰的單次 pnpm 模擬，資料檔限單一服務的套件清單。
+    Replay adjacent one-shot pnpm mocks with package manifests for one service only."""
+    if case["name"] not in ("executeActions", "isVersionPublished"):
+        return None
+    source = posixpath.join(posixpath.dirname(case["source"]), "spawn.js")
+    if source not in files or source != posixpath.normpath(posixpath.join(posixpath.dirname(path), "../src/spawn.js")):
+        return None
+    lines = [s.strip() for s in text.splitlines()[:case["line"] - 1]]
+    declaration = 'vi.mock("../src/spawn.js", async () => {'
+    if lines.count(declaration) != 1 or case["source"] == source:
+        return None
+    mock = lines[lines.index(declaration) + 1:]
+    if case["name"] == "isVersionPublished" and lines[-3:] == [
+            "vi.mocked(spawnPnpmWithOutput).mockImplementationOnce(() => {", 'throw new Error("E404");', "});"]:
+        if "spawnPnpmWithOutput: vi.fn()," in mock[:4]:
+            return {"spawn_module": source, "spawn_error": "E404"}
+    if (case["name"] != "executeActions" or len(lines) < 2 or "spawnPnpm: vi.fn()," not in mock[:4]
+            or not lines[-1].startswith("const resultCode = executeActions(") or len(case["args"]) != 4):
+        return None
+    match = re.fullmatch(r"vi\.mocked\(spawnPnpm\)\.mockReturnValueOnce\(([0-9]{1,3})\);", lines[-2])
+    services = case["args"][1]
+    if (not match or not isinstance(services, list) or len(services) != 1 or not isinstance(services[0], str)
+            or not re.fullmatch("[a-zA-Z0-9_-]+", services[0])):
+        return None
+    pattern = rf"sdk/{services[0]}/[a-zA-Z0-9_-]+/package\.json"
+    paths = sorted(p for p in files if re.fullmatch(pattern, p))
+    if 0 < len(paths) <= 64 and sum(files[p].file_size for p in paths) <= 1048576:
+        fixture = {"spawn_module": source, "spawn_status": int(match[1]), "manifests": paths}
+        if 'vi.stubEnv("TF_BUILD", "");' in lines:
+            fixture["env"] = {"TF_BUILD": ""}
+        return fixture
+    return None
+
+
+def library_fixture(archive, files, source):
+    build = files.get("gulpfile.mjs")
+    if not build or build.file_size > 256000 or files[source].file_size > 256000:
+        return None
+    code = archive.read(files[source])
+    if (b'PDFJSDev.test("LIB")' in code and b'typeof document === "undefined"' in code
+            and b"const defines = { ...DEFINES, GENERIC: true, LIB: true };" in archive.read(build)):
+        return {"pdf_library": hashlib.sha256(archive.read(build)).hexdigest()}
+    return None
+
+
 def mine(archive, files, previous, kinds=None):
     """優先保留舊樣本的位置和輸入，從本輪原始碼重新讀取答案。
     Prioritize previous locations and inputs. Always read expectations from the current source."""
@@ -1615,9 +1751,16 @@ def mine(archive, files, previous, kinds=None):
                 if key not in seen and not _TEST_PATH.search(case["source"]):
                     fresh = dict(case, test=path, status="unexecuted")
                     if path.endswith(".py"):
+                        if fresh.get("platform_scope") == "win32":
+                            fresh["platform_scope"] = platform_scope(archive, files, fresh)
+                        watch_fixture(archive, files, path, text, fresh)
                         command_fixture(archive, files, path, text, fresh)
                         if "command" in fresh:
                             fresh.pop("unresolved_path", None)
+                    elif not fresh.get("fixture"):
+                        fixture = spawn_fixture(path, text, files, case) or library_fixture(archive, files, case["source"])
+                        if fixture:
+                            fresh["fixture"] = fixture
                     priority = location(fresh)
                     if priority in wanted:
                         retained.append(fresh)
@@ -1673,6 +1816,32 @@ def environment(c):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "watch_event" in fixture:
+                from multiprocessing.context import SpawnProcess
+                from unittest.mock import MagicMock
+                process = MagicMock(spec=SpawnProcess)
+                process.pid = fixture["pid"]
+                process.is_alive.return_value = True
+                process.exitcode = fixture["exit_code"]
+                command = MagicMock()
+                command.pid = fixture["pid"]
+                command.poll.return_value = None
+                command.returncode = fixture["exit_code"]
+                spawn = stack.enter_context(patch("watchfiles.run.spawn_context.Process", return_value=process))
+                popen = stack.enter_context(patch("watchfiles.run.subprocess.Popen", return_value=command))
+                kill = stack.enter_context(patch("watchfiles.run.os.kill"))
+                notify = stack.enter_context(patch("watchfiles.main.RustNotify"))
+                watch = notify.return_value.__enter__.return_value.watch
+                watch.side_effect = [{tuple(fixture["watch_event"])}, "stop"]
+                yield
+                active, inactive = (popen, spawn) if fixture["command_process"] else (spawn, popen)
+                if (active.call_count != 2 or inactive.called or kill.call_count != 2
+                        or notify.call_count != 1 or watch.call_count != 2):
+                    raise ValueError()
+                return
+            if fixture.get("proxy_popen"):
+                popen = stack.enter_context(patch("paramiko.proxy.subprocess.Popen"))
+                stack.callback(popen.assert_called_once)
             if "mock_platform" in fixture:
                 stack.enter_context(patch.object(sys, "platform", fixture["mock_platform"]))
             if "base_env" in fixture:
@@ -1843,7 +2012,16 @@ for c in cases:
         if pathlib.Path(m.__file__).resolve() != pathlib.Path('/trial', c['source']):
             raise ValueError()
         with environment(c):
-            value = getattr(m, c['name'])(*c['args'], **c['kwargs'])
+            target = getattr(m, c['name'])
+            if c.get("direct_return"):
+                import types
+                if not isinstance(target, types.FunctionType):
+                    raise ValueError()
+                code = target.__code__
+                original = compile(pathlib.Path(m.__file__).read_bytes(), m.__file__, "exec", dont_inherit=True)
+                if [co for co in original.co_consts if isinstance(co, types.CodeType) and co.co_name == c['name']] != [code]:
+                    raise ValueError()
+            value = target(*c['args'], **c['kwargs'])
             if c["awaited"]:
                 import asyncio
                 value = asyncio.run(value)
@@ -1889,6 +2067,8 @@ with os.fdopen(results_fd, "wb") as output:
 """
 
 _NODE = """
+const emitResults = process.stdout.write.bind(process.stdout);
+process.stdout.write = process.stderr.write.bind(process.stderr);
 const fs = require('node:fs');
 const {registerHooks} = require('node:module');
 const aliases = JSON.parse(fs.readFileSync('/trial/workspace.json', 'utf8'));
@@ -1928,6 +2108,23 @@ if (registerHooks) registerHooks({
             if (typeof data.version !== 'string') throw Error();
             return {format:'module', shortCircuit:true, source:
                 'const pkg = JSON.parse('+JSON.stringify(raw)+'); export default pkg; export const version=pkg.version;'};
+        }
+        if (cases[0].fixture.spawn_module && url === 'file:///trial/' + cases[0].fixture.spawn_module) {
+            return {format:'module', shortCircuit:true, source:`
+                export let calls = 0;
+                let fixture;
+                export function reset(value) { fixture = value; calls = 0; }
+                function unexpected() { calls += 2; throw Error(); }
+                export function spawnPnpm() {
+                    if (fixture.spawn_status === undefined || ++calls !== 1) unexpected();
+                    return fixture.spawn_status;
+                }
+                export function spawnPnpmWithOutput() {
+                    if (!fixture.spawn_error || ++calls !== 1) unexpected();
+                    throw Error(fixture.spawn_error);
+                }
+                export {unexpected as spawnPnpmRun, unexpected as spawnGitWithOutput};
+            `};
         }
         const prefix = versionPrefix(url);
         const cjs = useCommonJS(url);
@@ -2022,6 +2219,21 @@ function valid(x, depth=0) {
                 Object.defineProperty(navigator,'userAgent',{configurable:true,value:c.userAgent});
                 restore = () => original ? Object.defineProperty(navigator,'userAgent',original) : delete navigator.userAgent;
             }
+            if (c.fixture.pdf_library) {
+                if ('PDFJSDev' in globalThis) throw Error();
+                globalThis.PDFJSDev = Object.freeze({test(flag) {
+                    if (flag === 'LIB' || flag === 'GENERIC') return true;
+                    if (flag === 'MOZCENTRAL') return false;
+                    throw Error();
+                }});
+                cleanup.push(() => delete globalThis.PDFJSDev);
+            }
+            let spawn;
+            if (c.fixture.spawn_module) {
+                if (!registerHooks) throw Error();
+                spawn = await import('/trial/' + c.fixture.spawn_module);
+                spawn.reset(c.fixture);
+            }
             let mod;
             try {
                 mod = useCommonJS('file:///trial/'+c.source) ? require('/trial/'+c.source) : await import('/trial/' + c.source);
@@ -2115,6 +2327,7 @@ function valid(x, depth=0) {
             const raw = c.construct ? new mod[c.name](...c.args) : exported ? exported[c.name](...c.args) :
                 c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
             let value = c.awaited ? await raw : raw;
+            if (spawn && spawn.calls !== 1) throw Error();
             for (const [kind, key, args] of c.steps) {
                 if (kind === 'method') value = value[key](...args);
                 else {
@@ -2158,7 +2371,7 @@ function valid(x, depth=0) {
             if (restore) restore();
         }
     }
-    process.stdout.write(JSON.stringify(values));
+    emitResults(JSON.stringify(values));
 })();
 """
 
@@ -2268,7 +2481,7 @@ def replay(archive, files, cases, images, built=None):
         if case.get("unresolved_path"):
             case["status"] = "unsupported_fixture"
             continue
-        if case.get("fixture", {}).get("platform"):
+        if case.get("fixture", {}).get("platform") or case.get("platform_scope") == "win32":
             case["status"] = "platform_specific"
             continue
         groups.setdefault(fingerprint([case.get("fixture"), case.get("locale"), case.get("setup")]), []).append(case)
@@ -2534,6 +2747,7 @@ def replay_batch(archive, files, cases, images, built=None):
                     item["required"] = case.get("required", False)
                 else:
                     item["module"] = case["module"]
+                    item["direct_return"] = case.get("platform_scope") == "independent_return"
                     item["kwargs"] = case.get("kwargs", {})
             if runtime == "python":
                 inputs[0]["revision"] = archive.comment.decode("ascii")
@@ -2556,7 +2770,9 @@ def replay_batch(archive, files, cases, images, built=None):
             if runtime == "node":
                 imports = {src: node_resources(archive, files, src) for src in {c["source"] for c in selected}}
                 for case in selected:
-                    data = imports[case["source"]]
+                    data = dict(imports[case["source"]])
+                    for path in case.get("fixture", {}).get("manifests", []):
+                        data[path] = hashlib.sha256(archive.read(files[path])).hexdigest()
                     if data:
                         case["resources"] = data
                         resources.update(data)
