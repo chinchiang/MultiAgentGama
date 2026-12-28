@@ -2284,3 +2284,46 @@ def test_paths(tmp_path, monkeypatch):
 """,
     })
     assert [c["status"] for c in report["assertions"]] == ["unsupported_fixture"]
+
+
+def test_literal_path_and_excluded_working_directory(tmp_path):
+    """保留中括號並區分目前目錄及搜尋路徑，拒絕含路徑分隔符的命令。
+    Preserve brackets and distinguish working and search directories. Reject path separators."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"""import os
+def check():
+    path = os.environ['PATH']
+    return [os.path.basename(path), sorted(os.listdir(path)), os.access('tool', os.X_OK)]
+""",
+        "tests/conftest.py": b"""def make_exes(directory, names):
+    for name in names:
+        exe = directory / name
+        exe.touch()
+        exe.chmod(0o755)
+""",
+        "tests/test_demo.py": b"""from .conftest import make_exes
+from demo import check
+import sys
+def test_literal(tmp_path, monkeypatch):
+    d = tmp_path / 'bin[2]'
+    d.mkdir()
+    make_exes(d, ('tool', 'other'))
+    monkeypatch.setenv('PATH', str(d))
+    assert check() == ['bin[2]', ['other', 'tool'], False]
+def test_cwd(tmp_path, monkeypatch):
+    d = tmp_path / 'empty'
+    d.mkdir()
+    make_exes(tmp_path, ['win'] if sys.platform == 'win32' else ['tool'])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv('EDITOR', raising=False)
+    monkeypatch.setenv('PATH', str(d))
+    assert check() == ['empty', [], True]
+def test_bad(tmp_path, monkeypatch):
+    d = tmp_path / 'bin'
+    d.mkdir()
+    make_exes(d, ['../tool'])
+    monkeypatch.setenv('PATH', str(d))
+    assert check() == []
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "matched", "unsupported_fixture"]

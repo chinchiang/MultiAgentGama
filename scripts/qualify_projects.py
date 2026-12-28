@@ -1434,6 +1434,48 @@ def location(case):
                         case.get("steps"), case.get("construct")])
 
 
+def literal_search_path(fn, case):
+    """辨識固定命令清單及不含目前目錄的搜尋路徑。
+    Recognize literal commands in a search directory or an excluded working directory."""
+    if fn.decorator_list or case.get("fixture") or not case.get("unresolved_path"):
+        return
+    before = [stmt for stmt in fn.body if stmt.lineno < case["line"]]
+    while before and isinstance(before[-1], ast.Assert):
+        before.pop()
+    if len(before) not in (4, 6):
+        return
+    cwd = len(before) == 6
+    lines = list(map(ast.unparse, before))
+    directory = re.fullmatch(r"(\w+) = tmp_path / '([\w\[\]-]{1,48})'", lines[0])
+    if not directory:
+        return
+    var, name = directory.groups()
+    if (var in ("tmp_path", "monkeypatch", "sys") or lines[1] != f"{var}.mkdir()"
+            or lines[-1] != f"monkeypatch.setenv('PATH', str({var}))"):
+        return
+    if cwd and lines[3:5] != ["monkeypatch.chdir(tmp_path)", "monkeypatch.delenv('EDITOR', raising=False)"]:
+        return
+    call = before[2]
+    if not isinstance(call, ast.Expr) or not isinstance(call.value, ast.Call):
+        return
+    expr = call.value
+    if (ast.unparse(expr.func) != "make_exes" or expr.keywords or len(expr.args) != 2
+            or ast.unparse(expr.args[0]) != ("tmp_path" if cwd else var)):
+        return
+    names = expr.args[1]
+    if isinstance(names, ast.IfExp) and ast.unparse(names.test) == "sys.platform == 'win32'":
+        names = names.orelse
+    if not isinstance(names, (ast.Tuple, ast.List)) or not 1 <= len(names.elts) <= 16:
+        return
+    if not all(isinstance(e, ast.Constant) and isinstance(e.value, str)
+               and re.fullmatch(r"[\w-][\w.-]{0,47}", e.value) for e in names.elts):
+        return
+    commands = [e.value for e in names.elts]
+    if len(set(commands)) == len(commands) and not (cwd and name in commands):
+        case["search_path"] = dict(directory=name, cwd=cwd, commands=commands)
+        del case["unresolved_path"]
+
+
 def command_fixture(archive, files, path, text, case):
     """只重建可靜態驗證的 pytest 空執行檔與 PATH 目錄連結。
     Recreate only verified empty command files and a temporary PATH symlink."""
@@ -1464,6 +1506,9 @@ def command_fixture(archive, files, path, text, case):
         if not isinstance(fn, ast.FunctionDef) or not (fn.lineno < case["line"] <= fn.end_lineno):
             continue
         prefix = [ast.unparse(stmt) for stmt in fn.body if stmt.lineno < case["line"]]
+        literal_search_path(fn, case)
+        if "search_path" in case:
+            return
         if len(prefix) not in (6, 8):
             continue
         setup = "\n".join(prefix[:6])
@@ -1717,6 +1762,17 @@ def environment(c):
                 stack.enter_context(patch.object(sys.stdout, "isatty", lambda: fixture["tty"]))
                 stack.enter_context(patch.object(sys.stdout, "fileno", lambda: 1))
             yield
+        return
+    if "search_path" in c:
+        from contextlib import chdir, nullcontext
+        from unittest.mock import patch
+        base = pathlib.Path("/trial", c["bin"])
+        spec = c["search_path"]
+        with patch.dict(os.environ, {"PATH": str(base / spec["directory"])}):
+            if spec["cwd"]:
+                os.environ.pop("EDITOR", None)
+            with chdir(base) if spec["cwd"] else nullcontext():
+                yield
         return
     if "bin" not in c:
         yield
@@ -2386,13 +2442,24 @@ def replay_batch(archive, files, cases, images):
             for child in root.rglob("*"):
                 child.chmod(0o755 if child.is_dir() else 0o444)
             for item, case in zip(inputs, selected, strict=True):
-                if "command" in case:
+                if "command" in case or "search_path" in case:
                     folder = Path(tempfile.mkdtemp(dir=root))
                     folder.chmod(0o755)
-                    command = folder / case["command"]
-                    command.touch(exist_ok=False)
-                    command.chmod(0o555)
                     item["bin"] = folder.name
+                    if "search_path" in case:
+                        spec = item["search_path"] = case["search_path"]
+                        directory = folder / spec["directory"]
+                        directory.mkdir()
+                        directory.chmod(0o755)
+                        if not spec["cwd"]:
+                            folder = directory
+                        commands = spec["commands"]
+                    else:
+                        commands = [case["command"]]
+                    for name in commands:
+                        command = folder / name
+                        command.touch(exist_ok=False)
+                        command.chmod(0o555)
                     if "path_mode" in case:
                         item["path_mode"] = case["path_mode"]
             (root / "inputs.json").write_text(json.dumps(inputs), encoding="utf-8")
@@ -2465,6 +2532,8 @@ def index_cases(row, result, references):
             parts.append({"path_mode": case["path_mode"]})
         if case.get("unresolved_path"):
             parts.append("unresolved_path")
+        if "search_path" in case:
+            parts.append({"search_path": case["search_path"]})
         call = fingerprint(parts)
         answers.setdefault(call, set()).add(fingerprint(case["expected"]))
         case["call_id"] = call
