@@ -25,6 +25,16 @@ def canonical(value):
     return re.sub(r"[-_. ]+", "-", value.strip().casefold())
 
 
+def self_project(row):
+    """兩個入口都要排除自身儲存庫及明列的同源家族。
+    Reject our own repository and declared families at both entry points."""
+    for field in ("repository", "upstream_family", "template_family"):
+        name = row[field].strip().casefold().rstrip("/").removesuffix(".git")
+        if name.removeprefix("https://github.com/") == "chinchiang/multiagentgama":
+            return True
+    return False
+
+
 def cohort(path, digest):
     raw = Path(path).read_bytes()
     require(hashlib.sha256(raw).hexdigest() == digest, "digest")
@@ -34,6 +44,7 @@ def cohort(path, digest):
     selected = {}
     for row in rows:
         require(None not in row and all(isinstance(v, str) for v in row.values()), "row")
+        require(not self_project(row), "self_project")
         require(all(canonical(row[k]) not in {"", "unknown", "na", "n/a", "none", "pending", "tbd", "-"}
                     for k in COLUMNS[:-1]), "incomplete")
         require(row["split"] in {"development", "diagnostic", "holdout"} and not row["exclusion_reason"]

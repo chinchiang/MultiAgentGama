@@ -294,3 +294,16 @@ def test_live_requires_an_independent_review_digest(tmp_path, monkeypatch):
     args[1] = digest(args[0])
     assert invoke("run", *args, "--live", "--reviews-sha256", "b" * 64, code=2)["invalid"] == "review"
     assert not args[-1].exists()
+
+
+@pytest.mark.parametrize("field,value", [("repository", "https://github.com/chinchiang/MultiAgentGama.git/"),
+                                         ("upstream_family", "chinchiang/multiagentgama"),
+                                         ("template_family", "chinchiang/MultiAgentGama")])
+def test_self_project_cannot_enter_cohort(tmp_path, field, value):
+    """直接建立保留組也要排除自身來源。
+    Reject self-origin even when building a cohort directly."""
+    path = projects(tmp_path, [])
+    path.write_text(path.read_text().replace({"repository": "https://github.com/example/a",
+                                              "upstream_family": "example-a",
+                                              "template_family": "template-a"}[field], value))
+    assert invoke("cohort", path, digest(path), code=2)["invalid"] == "self_project"

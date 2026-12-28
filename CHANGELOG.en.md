@@ -23,6 +23,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Exclude self-origin candidates, list contradictory call groups and replay selected environment, file and package fixtures in isolation.
 - Expand candidate replay to bounded loops, nested inputs, member access, selected fixtures and explicit Python workspace members. Report runtime, type-only, inapplicable and unknown test file counts. Restore declared Python version files and support local JavaScript locale registration and public class getters during replay.
 - Trace bounded literal inputs, CommonJS receiver state and result aliases in candidate tests, support keyword arguments, table rows and package self imports, and preserve repeated baseline locations.
 - Expand candidate extraction for Python and JavaScript test frameworks and replay pinned Python versions, TypeScript workspace imports and selected fixtures in isolation. Retry invalid batch output by source and function.

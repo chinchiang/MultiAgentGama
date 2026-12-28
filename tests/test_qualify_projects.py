@@ -1345,3 +1345,385 @@ expect(create().locale('fr')).toBe(true);
 """,
     })["assertions"]
     assert cases[0]["status"] == "matched"
+
+
+def test_self_project_excluded_before_replay(tmp_path):
+    """自身專案不得提供盲測答案。
+    Exclude our repository before collecting holdout answers."""
+    table, pins = sample(tmp_path)
+    for path in (table, pins):
+        path.write_text(path.read_text().replace("acme/example", "chinchiang/multiagentgama"))
+    row = run(tmp_path, (table, pins))
+    assert "self_project" in row["blockers"] and not row["eligible"]
+    assert not row["assertions"]
+
+
+def test_grouped_diagnostics_keep_unresolved_conflicts(tmp_path):
+    """即使有吻合的觀察，也要標明衝突群組且不採用答案。
+    Group contradictory expectations and withhold even matching observations."""
+    row = replay_files(tmp_path, {
+        "f.py": b"def f(): return 1",
+        "test_f.py": b"from f import f\ndef test_f():\n    assert f() == 1\n    assert f() == 2",
+    })
+    group, = row["conflicts"]
+    assert group["call_id"] == row["assertions"][0]["call_id"]
+    assert set(group["members"]) == {x["assertion_id"] for x in row["assertions"]}
+    assert group["outcomes"] == {"matched": 1, "disagreement": 1}
+    assert not json.loads((tmp_path / "output/references.json").read_text())
+
+
+def test_replay_environment_transitions(tmp_path):
+    """只重播明列的環境變數，辨識清除與後續覆寫。
+    Bind explicit environment deletion and reassignment to call identity."""
+    row = replay_files(tmp_path, {
+        "a.js": b"exports.value = () => process.env.TIMING || 'unset'",
+        "test.js": b"""const {value} = require('./a')
+it('env', () => {
+  delete process.env.TIMING;
+  expect(value()).toBe('unset');
+  process.env.TIMING = '12';
+  expect(value()).toBe('12');
+  process.env.TIMING = '13';
+  expect(value()).toBe('13');
+})
+""",
+    })
+    assert len({c["call_id"] for c in row["assertions"]}) == 3
+    assert all(c["isolated_status"] == "matched" for c in row["assertions"])
+
+
+def test_literal_proxy_and_runner_controls(tmp_path):
+    """本機代理助手與執行器的明列條件應可分辨。
+    Distinguish explicit proxy helper and runner controls."""
+    report = replay_files(tmp_path, {
+        "a.js": b"""exports.proxy = () => process.env.NO_PROXY === process.env.no_proxy && process.env.NO_PROXY
+exports.runner = () => process.env.npm_config_user_agent || process.argv[1]""",
+        "test.js": b"""const {proxy, runner} = require('./a')
+const setNoProxy = (value) => {
+  process.env.no_proxy = value;
+  process.env.NO_PROXY = value;
+};
+it('a', () => {
+  setNoProxy('example.org');
+  expect(proxy()).toBe('example.org');
+})
+it('b', () => {
+  const savedAgent = process.env.npm_config_user_agent
+  delete process.env.npm_config_user_agent
+  process.argv[1] = '/usr/local/bin/runner'
+  expect(runner()).toBe('/usr/local/bin/runner')
+})
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "matched"]
+
+
+def test_scoped_python_mock_controls(tmp_path):
+    """重播沒有檔案描述元的輸出與明列的設定目錄。
+    Replay a stream without a descriptor and a literal config directory."""
+    report = replay_files(tmp_path, {
+        "a.py": b"""import os, sys
+def color():
+    try: return os.isatty(sys.stdout.fileno())
+    except OSError: return sys.stdout.isatty()
+def config(): return os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
+""",
+        "test_a.py": b"""import pytest
+from a import color, config
+@pytest.mark.parametrize('flag', [True, False])
+def test_color(monkeypatch, flag):
+    class MockStdout:
+        def fileno(self):
+            raise OSError
+        def isatty(self):
+            return flag
+    monkeypatch.setattr('sys.stdout', MockStdout())
+    assert color() == flag
+def test_home(monkeypatch):
+    monkeypatch.setenv('XDG_CONFIG_HOME', '/home/tester/config')
+    assert config() == '/home/tester/config'
+def test_default(monkeypatch):
+    monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)
+    monkeypatch.setattr('os.path.expanduser', lambda _path: '/home/tester/.config')
+    assert config() == '/home/tester/.config'
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 4
+    assert not report["conflicts"]
+
+
+def test_package_resource_in_isolation(tmp_path):
+    """單獨重播也需要套件初始化資料，禁止帶入答案。
+    Stage package initialization data in isolation without answer files."""
+    report = replay_files(tmp_path, {
+        "demo/__init__.py": b"""from pathlib import Path
+data = Path(__file__).with_name('index.toml').read_text()
+assert not Path(__file__).with_name('expected.json').exists()
+""",
+        "demo/tools/__init__.py": b"",
+        "demo/tools/f.py": b"from demo import data\ndef f(): return data",
+        "demo/index.toml": b"limit=10",
+        "demo/expected.json": b"{}",
+        "test_f.py": b"from demo.tools.f import f\ndef test_f(): assert f() == 'limit=10'",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+    assert case["resources"] == {"demo/index.toml": hashlib.sha256(b"limit=10").hexdigest()}
+
+
+def test_local_interceptor_replay(tmp_path):
+    """只呼叫同目錄中明確匯入的攔截器。
+    Replay a directly imported sibling interceptor."""
+    report = replay_files(tmp_path, {
+        "externalDataInterceptor.js": b"exports.externalDataInterceptor={interceptFile(k,v){this[k]=v}}",
+        "readFile.js": b"exports.readFile=async k=>require('./externalDataInterceptor').externalDataInterceptor[k]",
+        "test.js": b"""import { externalDataInterceptor } from "./externalDataInterceptor";
+import { readFile } from "./readFile";
+it("reads", async () => {
+  externalDataInterceptor.interceptFile("abc", "text");
+
+  expect(await readFile("abc")).toEqual("text");
+});
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+
+
+def test_declared_mini_database(tmp_path):
+    """僅掛載明列的小型資料庫輸入，不執行測試設定檔。
+    Replay just the declared mini database inputs without running conftest."""
+    report = replay_files(tmp_path, {
+        "wn/__init__.py": b"""from pathlib import Path
+class Config: pass
+config = Config()
+class Database:
+    def clear_connections(self): pass
+_db = Database()
+def add(path):
+    assert not path.with_name('answers.xml').exists()
+    with (config.data_directory / 'db').open('a') as stream: stream.write(path.read_text())
+def query(): return (config.data_directory / 'db').read_text()
+""",
+        "tests/conftest.py": b"""import pytest
+raise RuntimeError()
+@pytest.fixture(scope="session")
+def datadir():
+    return Path(__file__).parent / "data"
+@pytest.fixture(scope="session")
+def mini_db_dir(datadir, tmp_path_factory):
+    dir = tmp_path_factory.mktemp("wn_data_mini")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(wn.config, "data_directory", dir)
+        wn.add(datadir / "mini-lmf-1.0.xml")
+        wn.add(datadir / "mini-ili.tsv")
+        wn._db.clear_connections()
+    return Path(dir)
+@pytest.fixture
+def mini_db(monkeypatch, mini_db_dir):
+    with monkeypatch.context() as m:
+        m.setattr(wn.config, "data_directory", mini_db_dir)
+        yield
+        wn._db.clear_connections()
+""",
+        "tests/data/mini-lmf-1.0.xml": b"x",
+        "tests/data/mini-ili.tsv": b"y",
+        "tests/data/answers.xml": b"no",
+        "tests/test_query.py": b"""import pytest
+import wn
+@pytest.mark.usefixtures("mini_db")
+def test_query():
+    assert wn.query() == "xy"
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+    assert set(case["resources"]) == {"tests/data/mini-lmf-1.0.xml", "tests/data/mini-ili.tsv"}
+
+
+def test_declared_theme_entry(tmp_path):
+    """從宣告的版本來源與主題進入點取得本機主題。
+    Use the declared version source and theme entry point for local themes."""
+    report = replay_files(tmp_path, {
+        "pyproject.toml": b"""[project]
+name = "mkdocs"
+dynamic = ["version"]
+[tool.hatch.version]
+path = "mkdocs/__init__.py"
+[project.entry-points."mkdocs.themes"]
+mkdocs = "mkdocs.themes.mkdocs"
+""",
+        "mkdocs/__init__.py": b"__version__ = '1.6.1'",
+        "mkdocs/themes/mkdocs/__init__.py": b"",
+        "mkdocs/themes/mkdocs/mkdocs_theme.yml": b"{}",
+        "mkdocs/templates/sitemap.xml": b"data",
+        "mkdocs/theme.py": b"""from importlib.metadata import entry_points
+from pathlib import Path
+def theme(name):
+    entry, = entry_points(group="mkdocs.themes", name=name)
+    return Path(entry.load().__file__).with_name("mkdocs_theme.yml").read_text()
+""",
+        "test_theme.py": b"from mkdocs.theme import theme\ndef test_theme(): assert theme(name='mkdocs') == '{}'",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+
+
+def test_replay_type_checker_stub(tmp_path):
+    """依常值重建暫存檔與型別檢查器替身，不啟動外部檢查器。
+    Rebuild literal files and a type checker stub without running external tools."""
+    report = replay_files(tmp_path, {
+        "mutmut/__init__.py": b"",
+        "mutmut/configuration.py": b"def reset_config(): pass",
+        "mutmut/type_checking.py": b"""from collections import namedtuple
+TypeCheckingError = namedtuple('TypeCheckingError', 'file_path line_number error_description')
+""",
+        "mutmut/mutation/__init__.py": b"",
+        "mutmut/mutation/file_mutation.py": b"""def run_type_checker(command): raise RuntimeError()
+def filter_mutants_with_type_checker():
+    error, = run_type_checker([])
+    print("ignored diagnostic")
+    return error.file_path.read_text().strip() == 'sample' and error.line_number == 1
+""",
+        "test_file.py": b"""from mutmut.mutation.file_mutation import filter_mutants_with_type_checker
+from mutmut.type_checking import TypeCheckingError
+def test_change(tmp_path, monkeypatch):
+    project = tmp_path
+    copied_file = project / 'mutants' / 'src' / 'consumer.py'
+    copied_file.parent.mkdir(parents=True)
+    copied_file.write_text('sample')
+    error = TypeCheckingError(file_path=copied_file, line_number=1, error_description='example')
+    monkeypatch.chdir(project)
+    monkeypatch.setattr('mutmut.mutation.file_mutation.run_type_checker', lambda command: [error])
+    assert filter_mutants_with_type_checker() is True
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+
+
+def test_commonjs_named_require_dynamic_exports(tmp_path):
+    """解構 require 時採用真正的 CommonJS 匯出。
+    Use the CommonJS export object for a destructured require."""
+    report = replay_files(tmp_path, {
+        "a.js": b"module.exports = (() => ({read: () => 2}))()",
+        "test.js": b"const { read } = require('./a');\nassert.strictEqual(read(), 2);",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+
+
+def test_adjacent_python_state(tmp_path):
+    """將呼叫前最後一次明列的環境設定和暫存目錄納入識別。
+    Bind literal environment changes and temporary directory state to calls."""
+    row = replay_files(tmp_path, {
+        "demo.py": b"""import os
+def optimized(): return os.getenv('PYTHONOPTIMIZE') == '1'
+def paths(): return sorted(os.listdir())
+""",
+        "test_demo.py": b"""from demo import optimized, paths
+import pytest
+@pytest.fixture
+def in_tmp_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+def test_switch(monkeypatch):
+    monkeypatch.setenv('PYTHONOPTIMIZE', '0')
+    assert optimized() is False
+    monkeypatch.setenv('PYTHONOPTIMIZE', '1')
+    assert optimized() is True
+def test_a(in_tmp_dir):
+    (in_tmp_dir / 'src').mkdir()
+    assert paths() == ['src']
+def test_b(in_tmp_dir):
+    (in_tmp_dir / 'lib').mkdir()
+    (in_tmp_dir / 'src').mkdir()
+    assert paths() == ['lib', 'src']
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched"] * 4
+    assert not row["conflicts"]
+
+
+def test_exported_switches_in_separate_batches(tmp_path):
+    """每組啟用狀態須隔離，避免污染預設狀態。
+    Isolate enabled state from default calls."""
+    row = replay_files(tmp_path, {
+        "demo.js": b"""let state=false;
+exports.enableDevMode=()=>{state=true}
+exports.isDevModeEnabled=()=>state
+""",
+        "test.js": b"""import {enableDevMode, isDevModeEnabled} from './demo';
+it('on', () => {
+    enableDevMode();
+    expect(isDevModeEnabled()).toBe(true);
+});
+it('off', () => {
+    expect(isDevModeEnabled()).toBe(false);
+});
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched"] * 2
+    assert not row["conflicts"]
+
+
+def test_absent_db_fixture_cannot_match_default(tmp_path):
+    """缺少資料庫前置設定時，不得採用預設值。
+    Reject an accidental default match when a database fixture is missing."""
+    report = replay_files(tmp_path, {
+        "wn/__init__.py": b"def query(): return []",
+        "tests/test_db.py": b"""import pytest
+import wn
+@pytest.mark.usefixtures("mini_db")
+def test_empty():
+    assert wn.query() == []
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "staging_gap"
+    assert not json.loads((tmp_path / "output/references.json").read_text())
+
+
+def test_relative_package_setup_reexport(tmp_path):
+    """以套件宣告和具名轉匯核實前置設定的來源。
+    Require a declared package source and a direct named re-export for setup."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"source":"src/index.js","type":"module"}',
+        "src/index.js": b"export {setLocalTimeZone, resetLocalTimeZone} from './queries';",
+        "src/queries.js": b"""let state=false;
+export function setLocalTimeZone(zone) {state=!!zone}
+export function resetLocalTimeZone() {state=false}
+export function active() {return state}
+""",
+        "tests/queries.test.js": b"""import {
+  setLocalTimeZone,
+  resetLocalTimeZone
+} from '..';
+import {active} from '../src/queries';
+it('timezone', function () {
+  setLocalTimeZone('America/Denver');
+  expect(active()).toBe(true);
+  resetLocalTimeZone();
+  expect(active()).toBe(false);
+});
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 2
+    assert not report["conflicts"]
+
+
+def test_self_tree_copy_excluded_before_mining(tmp_path):
+    """不同名稱與提交仍須排除自身原始碼樹的副本。
+    Exclude an identical self tree even under another name and commit."""
+    table, pins = sample(tmp_path)
+    records = json.loads(pins.read_text())
+    copy = dict(records["example"], nameWithOwner="chinchiang/MultiAgentGama")
+    copy["object"] = dict(copy["object"], oid="b"*40)
+    records["self"] = copy
+    pins.write_text(json.dumps(records))
+    with table.open("a", newline="") as stream:
+        csv.writer(stream).writerow(["self", "https://github.com/chinchiang/MultiAgentGama", "b"*40,
+                                     "chinchiang/multiagentgama", "", "MIT", "pending", "unknown",
+                                     "", "", "", "development", "review required"])
+    row = run(tmp_path, (table, pins))
+    assert "self_project" in row["blockers"] and not row["assertions"]
