@@ -2774,7 +2774,7 @@ def test_commonjs_explicit_js_specifier_with_ts_source(tmp_path):
         "src/other.js": b"exports.m = 2",
         "src/index.ts": b"""import {n} from './dep.js';
 import {m} from './other.js';
-export function total(x:number) {return n+m+x}
+export function total(x:number) {return typeof module === 'object' ? n+m+x : 0}
 """,
         "test.ts": b"import {total} from './src/index';\nexpect(total(1)).toBe(9);",
     }, image)
