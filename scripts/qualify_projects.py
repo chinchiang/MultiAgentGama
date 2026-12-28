@@ -1979,7 +1979,7 @@ if (registerHooks) registerHooks({
                     if (files.length === 1) return next(files[0], context);
                 }
             }
-            if (!['ERR_MODULE_NOT_FOUND','ERR_UNSUPPORTED_DIR_IMPORT'].includes(err.code) ||
+            if (!['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_UNSUPPORTED_DIR_IMPORT'].includes(err.code) ||
                 !(spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../')) ||
                 !context.parentURL?.startsWith('file:///trial/')) throw err;
             const parent = context.parentURL.split('?')[0];
@@ -1992,7 +1992,7 @@ if (registerHooks) registerHooks({
                 [base.href+ext, base.href.replace(/[/]$/, '')+'/index'+ext];
             const found = options.filter(u => fs.statSync(new URL(u), {throwIfNoEntry:false})?.isFile());
             if (found.length !== 1) throw err;
-            return next(found[0], context);
+            return next(useCommonJS(parent) ? new URL(found[0]).pathname : found[0], context);
         }
     }
 });

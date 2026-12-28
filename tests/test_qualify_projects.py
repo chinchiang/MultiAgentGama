@@ -2757,3 +2757,25 @@ def test_replay_rejects_contradictory_or_missing_evidence(tmp_path, defect):
         assert result.returncode == 1 and json.loads(result.stdout)["counts"]["lost"] == 1
     else:
         assert result.returncode == 2 and json.loads(result.stdout) == {"invalid": "ValueError"}
+
+
+def test_commonjs_explicit_js_specifier_with_ts_source(tmp_path):
+    """CommonJS 模式下先採現有 JavaScript 檔，缺少時才解析同名 TypeScript 來源。
+    Use an existing JavaScript file first, otherwise resolve its TypeScript counterpart in CommonJS."""
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    report = replay_files(tmp_path, {
+        "tsconfig.json": b'{"compilerOptions":{"module":"commonjs"}}',
+        "package.json": b'{"name":"example","main":"lib/index.js","module":"es/index.js"}',
+        "src/dep.ts": b"export const n = 6",
+        "src/other.ts": b"export const m = 100",
+        "src/other.js": b"exports.m = 2",
+        "src/index.ts": b"""import {n} from './dep.js';
+import {m} from './other.js';
+export function total(x:number) {return n+m+x}
+""",
+        "test.ts": b"import {total} from './src/index';\nexpect(total(1)).toBe(9);",
+    }, image)
+    assert report["assertions"][0]["status"] == "matched"
