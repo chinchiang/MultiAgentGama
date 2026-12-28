@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Extend candidate replay with TypeScript path resolution, revision-scoped isolated bundling, CommonJS object methods and bounded configuration fixtures.
 - Separate Node replay logs from results, support bounded process and event mocks and PDF.js library flags, and withhold platform-dependent assertions explicitly restricted to Windows.
 - Add per-assertion replay regression checks, pinned project images and verified build assets. Support revision-specific Python native extensions, separate diagnostic output, selected TypeScript build settings and bounded indirect JSON imports.
 

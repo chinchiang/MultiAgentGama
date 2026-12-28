@@ -551,11 +551,36 @@ def {name}(monkeypatch, {name}_dir):
     return []
 
 
+def section_fixture(fn, start):
+    setup = fn.body[1:start] if ast.get_docstring(fn) else fn.body[:start]
+    if fn.decorator_list or len(setup) not in (2, 4) or "monkeypatch" not in [a.arg for a in fn.args.args]:
+        return None
+    match = re.fullmatch(r"section = Section\('([A-Za-z ]{1,40})', '([a-z_]{1,40})'\)", ast.unparse(setup[0]))
+    if (not match or ast.unparse(setup[1]) !=
+            "monkeypatch.setattr(numpydoc, 'DEFAULT_SECTIONS', [*numpydoc.DEFAULT_SECTIONS, section])"):
+        return None
+    spec = {"section": list(match.groups())}
+    if len(setup) == 4:
+        change = re.fullmatch(r"section.title = '([A-Za-z ]{1,40})'", ast.unparse(setup[3]))
+        first = re.fullmatch(r"assert parse\(('[^']{1,256}')\)\.meta\[0\]\.key == '[a-z_]+'", ast.unparse(setup[2]))
+        if not first or not change:
+            return None
+        spec["section"].extend([ast.literal_eval(first[1]), change[1]])
+    return spec
+
+
 def python_cases(text, paths):
     """只採用明確匯入、常值引數與單一等值比較。
     Accept explicit imports, literal arguments and one equality comparison."""
     module = ast.parse(text)
     helpers = version_helpers(module)
+    fake_env = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "set_fake_env"]
+    cohere_env = (len(fake_env) == 1 and [ast.unparse(d) for d in fake_env[0].decorator_list]
+                  == ["pytest.fixture(autouse=True)"] and [ast.unparse(s) for s in fake_env[0].body
+                  if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))] == [
+                      "var = CohereGenerator.ENV_VAR", "orig = os.environ.get(var)",
+                      "os.environ[var] = 'fake-api-key'", "yield",
+                      "if orig is None:\n    os.environ.pop(var, None)\nelse:\n    os.environ[var] = orig"])
     yaml_cache = any(isinstance(n, ast.FunctionDef) and [ast.unparse(d) for d in n.decorator_list]
                      == ["pytest.fixture(autouse=True)"] and
                      [ast.unparse(stmt) for stmt in n.body if isinstance(stmt, ast.Expr)
@@ -667,6 +692,15 @@ def python_cases(text, paths):
                 try:
                     scope = {**row, **local}
                     fixture = terminal_fixture(fn, start, scope, helpers)
+                    if package == "docstring_parser.numpydoc" and name == "parse":
+                        fixture = section_fixture(fn, start) or fixture
+                    if (package == "garak.generators.websocket" and name == "WebSocketGenerator"
+                            and [ast.unparse(d) for d in fn.decorator_list]
+                            == ["patch.dict('os.environ', {'TEST_API_KEY': 'env_api_key'})"]):
+                        fixture = {"env": {"TEST_API_KEY": "env_api_key"}}
+                    if (package == "garak.generators.cohere" and name == "CohereGenerator"
+                            and cohere_env and not fn.decorator_list):
+                        fixture = {"env": {"COHERE_API_KEY": "fake-api-key"}}
                     if (package == "paramiko" and name == "ProxyCommand" and start == 3
                             and steps == [["attribute", "timeout"]]
                             and [ast.unparse(d) for d in fn.decorator_list] == [
@@ -1406,6 +1440,10 @@ def node_cases(path, text, files, entries, archive):
         else:
             continue
         context = access
+        if isinstance(expected, dict) and ").toEqual(" in line:
+            context["structural_map"] = True
+        if method and imports.get(obj) == (source, "default") and modules.get(obj) == source:
+            context["object_method"] = True
         if (alias, source, name) in required:
             context["required"] = True
         if name == "default" and source == "src/index.js" and "package.json" in files:
@@ -1758,7 +1796,9 @@ def mine(archive, files, previous, kinds=None):
                         if "command" in fresh:
                             fresh.pop("unresolved_path", None)
                     elif not fresh.get("fixture"):
-                        fixture = spawn_fixture(path, text, files, case) or library_fixture(archive, files, case["source"])
+                        fixture = (spawn_fixture(path, text, files, case) or vite_mount(text, case)
+                                   or override_layers(text, files, case)
+                                   or library_fixture(archive, files, case["source"]))
                         if fixture:
                             fresh["fixture"] = fixture
                     priority = location(fresh)
@@ -1816,6 +1856,14 @@ def environment(c):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "section" in fixture:
+                from docstring_parser import numpydoc
+                title, key, *change = fixture["section"]
+                section = numpydoc.Section(title, key)
+                stack.enter_context(patch.object(numpydoc, "DEFAULT_SECTIONS", [*numpydoc.DEFAULT_SECTIONS, section]))
+                if change:
+                    numpydoc.parse(change[0])
+                    section.title = change[1]
             if "watch_event" in fixture:
                 from multiprocessing.context import SpawnProcess
                 from unittest.mock import MagicMock
@@ -2078,6 +2126,43 @@ const compiler = '/node_modules/typescript/lib/typescript.js';
 const versions = cases[0].versions;
 const commonjs = new Set(cases[0].commonjs);
 if (commonjs.size && fs.existsSync(compiler)) require.extensions['.ts'] = require.extensions['.js'];
+const bundles = new Map();
+const revision = cases[0].revision;
+const plan = '/opt/replay-bundle/'+revision+'.json';
+const entries = /^[0-9a-f]{40}$/.test(revision) && fs.existsSync(plan) ? JSON.parse(fs.readFileSync(plan,'utf8')) : [];
+if (!Array.isArray(entries) || entries.length > 32 || entries.some(e => typeof e !== 'string' ||
+    !e.endsWith('.ts') || e.includes('..') || !/^[a-zA-Z0-9_./@+-]+$/.test(e))) throw Error();
+function bundleTypescript(source) {
+    const entry = '/trial/'+source;
+    if (bundles.has(entry)) return bundles.get(entry);
+    const alias = {};
+    for (const [folder, entries] of Object.entries(aliases)) {
+        if (!source.startsWith(folder)) continue;
+        for (const [name, [prefix, main]] of Object.entries(entries)) {
+            if (!/^@[a-z0-9_-]+[/][a-z0-9_-]+$/i.test(name) || !prefix || name in alias) continue;
+            const path = '/trial/'+prefix+main;
+            if (fs.statSync(path,{throwIfNoEntry:false})?.isFile()) alias[name] = path;
+        }
+    }
+    const old = process.env.GOMAXPROCS;
+    try {
+        process.env.GOMAXPROCS = '1';
+        const result = require('/node_modules/esbuild').buildSync({
+            entryPoints:[entry], write:false, bundle:true, packages:'external', platform:'node',
+            format:'cjs', alias, logLevel:'silent', target:'node22', tsconfigRaw:{},
+        });
+        if (result.outputFiles.length !== 1 || result.outputFiles[0].contents.length > 8388608) throw Error();
+        const Module = require('node:module');
+        const mod = new Module(entry);
+        mod.paths = ['/node_modules'];
+        mod._compile(result.outputFiles[0].text, entry);
+        bundles.set(entry,mod.exports);
+        return mod.exports;
+    } finally {
+        if (old === undefined) delete process.env.GOMAXPROCS;
+        else process.env.GOMAXPROCS = old;
+    }
+}
 function useCommonJS(url) {
     if (!commonjs.size || !url.startsWith('file:///trial/') || !url.endsWith('.ts') || !fs.existsSync(compiler))
         return false;
@@ -2091,6 +2176,8 @@ function useCommonJS(url) {
 }
 function versionPrefix(url) {
     if (!url.startsWith('file:///trial/') || !url.split('?')[0].endsWith('.ts')) return '';
+    if (cases[0].fixture.vite_mount && url.startsWith('file:///trial/src/app/'))
+        return 'import.meta.env = '+JSON.stringify({VITE_PUBLIC_BASENAME:cases[0].fixture.vite_mount})+';';
     let dir = new URL('./', url);
     while (dir.href.startsWith('file:///trial/')) {
         const key = dir.href.slice('file:///trial/'.length);
@@ -2193,7 +2280,7 @@ if (registerHooks) registerHooks({
         }
     }
 });
-function valid(x, depth=0) {
+function valid(x, depth=0, structuralMap=false) {
     if (depth > 5) return false;
     if (x === null || typeof x === 'boolean' || Number.isSafeInteger(x) || typeof x === 'string') return true;
     if (typeof x !== 'object' || 'toJSON' in x) return false;
@@ -2201,7 +2288,8 @@ function valid(x, depth=0) {
         return x.length <= 32 && Object.keys(x).length === x.length &&
             Array.from(x).every(v => valid(v, depth+1));
     }
-    return Object.getPrototypeOf(x) === Object.prototype && Reflect.ownKeys(x).length <= 32 &&
+    const proto = Object.getPrototypeOf(x);
+    return (proto === Object.prototype || (structuralMap && proto === null)) && Reflect.ownKeys(x).length <= 32 &&
         Reflect.ownKeys(x).every(k => typeof k === 'string' && Object.hasOwn(x,k) &&
             Object.getOwnPropertyDescriptor(x,k).enumerable && valid(x[k], depth+1));
 }
@@ -2235,12 +2323,13 @@ function valid(x, depth=0) {
                 spawn.reset(c.fixture);
             }
             let mod;
-            try {
+            if (entries.includes(c.source)) mod = bundleTypescript(c.source);
+            else try {
                 mod = useCommonJS('file:///trial/'+c.source) ? require('/trial/'+c.source) : await import('/trial/' + c.source);
             }
             catch (err) {
-                if (!(err instanceof SyntaxError) || !c.source.endsWith('.ts') ||
-                    !registerHooks || !fs.existsSync(compiler)) throw err;
+                if (!(err instanceof SyntaxError || err.code === 'ERR_MODULE_NOT_FOUND') ||
+                    !c.source.endsWith('.ts') || !registerHooks || !fs.existsSync(compiler)) throw err;
                 mod = await import('/trial/' + c.source + '?compile');
             }
             if (c.locale) {
@@ -2301,6 +2390,17 @@ function valid(x, depth=0) {
                 if ('window' in globalThis) throw Error();
                 globalThis.window = {document: {}};
             }
+            if (c.fixture.csv_suite) {
+                const state = (await import('/trial/src/cliState.ts')).default;
+                const old = state.config;
+                state.config = {env:{PROMPTFOO_CSV_DELIMITER:c.fixture.csv_suite}};
+                cleanup.push(() => {state.config = old;});
+            }
+            if (c.fixture.layers) {
+                const api = await import('/trial/src/envOverrides.ts');
+                api.setEnvOverridesProvider(layer => c.fixture.layers[layer], {providerLayer:true});
+                cleanup.push(() => api.setEnvOverridesProvider(undefined));
+            }
             if (c.fixture.namespace !== undefined) {
                 mod.enable(c.fixture.namespace);
                 if (c.fixture.disabled) mod.disable();
@@ -2321,8 +2421,9 @@ function valid(x, depth=0) {
                 [...receiver[key]];
             }
             if (c.required && mod.default && Object.hasOwn(mod.default, c.name)) mod = mod.default;
-            const exported = typeof mod.default === 'function' && require.cache['/trial/'+c.source]?.exports === mod.default
-                && !Object.hasOwn(mod, c.name) && Object.hasOwn(mod.default, c.name) ? mod.default : null;
+            const exported = mod.default && require.cache['/trial/'+c.source]?.exports === mod.default
+                && (c.object_method || (typeof mod.default === 'function' && !Object.hasOwn(mod,c.name)))
+                && Object.hasOwn(mod.default, c.name) ? mod.default : null;
             if (exported) mod = exported;
             const raw = c.construct ? new mod[c.name](...c.args) : exported ? exported[c.name](...c.args) :
                 c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
@@ -2354,7 +2455,7 @@ function valid(x, depth=0) {
                 if (require('node:util').types.isPromise(value)) throw Error();
                 value = Boolean(value);
             }
-            if (!valid(value) || JSON.stringify(value).length > 1024) throw Error();
+            if (!valid(value,0,c.structural_map) || JSON.stringify(value).length > 1024) throw Error();
             values.push([value]);
         } catch (err) {
             const code = err?.code;
@@ -2550,6 +2651,92 @@ def build_versions(archive, files, packages):
     return bindings
 
 
+def app_paths(archive, files, source, settings):
+    """只接受明列的前端設定及兩個固定來源根目錄。
+    Accept only an explicit app reference and two fixed source roots."""
+    path = source + "tsconfig.app.json"
+    if (source != "src/app/" or path not in files or files[path].file_size > 65536
+            or {"path": "./tsconfig.app.json"} not in settings.get("references", [])):
+        return {}
+    text = archive.read(files[path]).decode()
+    config = json.loads(re.sub(r"/\*[^*]*\*/", "", text), object_pairs_hook=unique)
+    paths = config["compilerOptions"]["paths"]
+    roots = {}
+    for key, values in paths.items():
+        if not re.fullmatch(r"@[a-zA-Z0-9_-]+/\*", key):
+            continue
+        if values == ["./src/*"]:
+            roots[key[:-2]] = [source, "src/index.ts"]
+        elif values == ["../*"]:
+            roots[key[:-2]] = ["src/", "index.ts"]
+    return roots
+
+
+def override_layers(text, files, case):
+    """只傳入當前查詢的非敏感設定，不複製其他設定。
+    Forward only the non-sensitive key under test, never adjacent configuration."""
+    if (case["source"] != "src/envars.ts" or case["name"] != "getEnvString"
+            or "src/envOverrides.ts" not in files or len(case["args"]) != 1):
+        return None
+    key = case["args"][0]
+    if key not in ("ANTHROPIC_API_KEY", "PROMPTFOO_AUTHOR", "PROMPTFOO_CSV_DELIMITER", "MODE", "OWNER"):
+        return None
+    lines = text.splitlines()[:case["line"] - 1]
+    while lines and lines[-1].strip().startswith("expect(getEnvString("):
+        lines.pop()
+    if key == "PROMPTFOO_CSV_DELIMITER" and "src/cliState.ts" in files:
+        setup = [s.strip() for s in lines[-12:]]
+        for i, line in enumerate(setup):
+            base = re.fullmatch(r"mockProcessEnv\(\{ PROMPTFOO_CSV_DELIMITER: '([,;|])' \}\);", line)
+            if not base:
+                continue
+            block = setup[i + 1:]
+            if (len(block) not in (1, 8) or any(s.startswith(("it(", "test(", "cliState.withEnv(")) for s in block)
+                    or sum("cliState." in s for s in block) != 1):
+                continue
+            suite = re.fullmatch(r"cliState.config = \{ env: \{ PROMPTFOO_CSV_DELIMITER: '([,;|])' \} \};",
+                                 block[0 if len(block) == 1 else 3])
+            if suite:
+                return {"csv_suite": suite[1], "env": {key: base[1]}}
+    if len(lines) < 12:
+        return None
+    body = " ".join(s.strip() for s in lines[-12:])
+    pattern = (r"setEnvOverridesProvider\( \(layer\) => \{ if \(layer === 'provider'\) \{ return (\{[^{}]+\}); "
+               r"\} return layer === 'suite' \? (\{[^{}]+\}) : undefined; \}, \{ providerLayer: true \}, \); try \{")
+    match = re.fullmatch(pattern, body)
+    if match:
+        data = {}
+        for layer, raw in zip(("provider", "suite"), match.groups(), strict=True):
+            try:
+                values = js_data(raw)
+            except (TypeError, ValueError, RecursionError):
+                return None
+            if not isinstance(values, dict):
+                return None
+            if key == "ANTHROPIC_API_KEY" and values.get(key) not in ("provider-demo", "provider-secret"):
+                continue
+            if key in values and isinstance(values[key], str) and re.fullmatch("[a-zA-Z_-]{1,24}", values[key]):
+                data[layer] = {key: values[key]}
+        if data:
+            return {"layers": data}
+    return None
+
+
+def vite_mount(text, case):
+    if case["name"] != "getApiBaseUrl":
+        return None
+    lines = text.splitlines()[:case["line"] - 1]
+    while lines and lines[-1].strip().startswith("expect(getApiBaseUrl("):
+        lines.pop()
+    if not lines or not re.search(r"\bvitest\b", text):
+        return None
+    match = re.fullmatch(r"""vi\.stubEnv\(['"]VITE_PUBLIC_BASENAME['"],\s*['"](/[a-zA-Z0-9_/-]{0,127})['"]\);?""",
+                         lines[-1].strip())
+    if match:
+        return {"vite_mount": match[1]}
+    return None
+
+
 def workspaces(archive, files, packages):
     """依套件宣告選取同一版本的直接相依，遇到重名就拒絕推斷。
     Include declared direct dependencies from the same tree. Refuse ambiguous names."""
@@ -2582,6 +2769,8 @@ def workspaces(archive, files, packages):
                 text = archive.read(config).decode()
                 text = re.sub(r"(?m)^\s*//[^\n]*", "", text)
                 settings = json.loads(re.sub(r",\s*([}\]])", r"\1", text), object_pairs_hook=unique)
+                if app := app_paths(archive, files, source, settings):
+                    aliases.setdefault(source, {}).update(app)
                 paths = settings["compilerOptions"]["paths"]
                 if paths.get("@/*") in (["./src/*"], ["src/*"]):
                     aliases.setdefault(source, {})["@"] = [source, "src/index.ts"]
@@ -2663,10 +2852,13 @@ def package_resources(case, files):
         if folder + "/__init__.py" in files:
             assets.update(folder + "/" + name for name in ("index.toml", "magic_data.json", "schema.sql"))
         folder = posixpath.dirname(folder)
+    if case["source"].startswith("garak/probes/") and "garak/__init__.py" in files:
+        assets.update({"garak/_spec.py", "garak/data/cas/trait_typology.json",
+                       "garak/data/cas/intent_detectors.json", "garak/data/cas/intent_skip.json"})
     if case["source"] == "mkdocs/theme.py" and case.get("kwargs", {}).get("name") == "mkdocs":
         assets.update(("mkdocs/templates/sitemap.xml", "mkdocs/themes/mkdocs/mkdocs_theme.yml"))
     return {path for path in assets if path in files and files[path].file_size <= 2 << 20
-            and not _TEST_PATH.search(path)}
+            and (path == "garak/_spec.py" or not _TEST_PATH.search(path))}
 
 
 def node_resources(archive, files, source):
@@ -2688,8 +2880,8 @@ def node_resources(archive, files, source):
         if len(resources) > 8:
             return {}
         for _, line in js_lines(text):
-            match = re.match(r"""(?:const \w+\s*=\s*require\(|(?:import [^;]+|\}) from )"""
-                                 r"""(['"])((?:[.]{1,2}/)+[\w./-]+)\1\)?(?:;|$)""", line)
+            match = re.match(r"""(?:(?:const (?:\w+|\{[\w ,:]+\})|\})\s*=\s*require\(|(?:import [^;]+|\}) from )"""
+                                 r"""(['"])((?:[.]{1,2}/)+[\w./-]+)\1\)?(?:[;,]|$)""", line)
             if not match or len(queue) >= 64:
                 continue
             name = posixpath.normpath(posixpath.join(posixpath.dirname(path), match[2]))
@@ -2745,12 +2937,14 @@ def replay_batch(archive, files, cases, images, built=None):
                     item["userAgent"] = case.get("user_agent")
                     item["setup"] = case.get("setup")
                     item["required"] = case.get("required", False)
+                    item["object_method"] = case.get("object_method", False)
+                    item["structural_map"] = case.get("structural_map", False)
                 else:
                     item["module"] = case["module"]
                     item["direct_return"] = case.get("platform_scope") == "independent_return"
                     item["kwargs"] = case.get("kwargs", {})
+            inputs[0]["revision"] = archive.comment.decode("ascii")
             if runtime == "python":
-                inputs[0]["revision"] = archive.comment.decode("ascii")
                 inputs[0]["workspace"] = python_workspace(archive, files)
             packages = set()
             if runtime == "node":
@@ -2830,6 +3024,10 @@ def replay_batch(archive, files, cases, images, built=None):
                 for case in selected:
                     case["status"] = "staging_gap"
                 continue
+            if runtime == "python" and "garak/_spec.py" in resources:
+                for folder in ("garak/data/cas/intent_stubs", "garak/data/payloads"):
+                    if any(p.startswith(folder + "/") for p in files):
+                        (root / folder).mkdir(parents=True, exist_ok=True)
             if runtime == "python" and selected[0].get("distribution"):
                 stage_distribution(root, selected[0]["distribution"])
             for child in root.rglob("*"):

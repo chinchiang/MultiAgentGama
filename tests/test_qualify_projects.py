@@ -3010,3 +3010,279 @@ def test_windows():
     assert explicit["status"] == explicit["isolated_status"] == "matched"
     assert explicit["platform_scope"] == "independent_return"
     assert default["status"] == other["status"] == "platform_specific"
+
+
+def test_package_spec_module_and_readonly_catalogs(tmp_path):
+    report = replay_files(tmp_path, {
+        "garak/__init__.py": b"",
+        "garak/_spec.py": b"size = 3",
+        "garak/data/cas/trait_typology.json": b'{"n":4}',
+        "garak/data/cas/intent_stubs/example.txt": b"private",
+        "garak/data/payloads/example.json": b"private",
+        "garak/probes/__init__.py": b"",
+        "garak/probes/demo.py": b"""from garak import _spec
+import json, pathlib
+def count():
+    root = pathlib.Path('garak/data')
+    for folder in ('cas/intent_stubs', 'payloads'):
+        assert (root / folder).is_dir() and not list((root / folder).iterdir())
+    return _spec.size + json.loads((root / 'cas/trait_typology.json').read_text())['n']
+""",
+        "tests/test_probe.py": b"from garak.probes.demo import count\ndef test_count(): assert count() == 7",
+    })
+    case, = report["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+    assert set(case["resources"]) == {"garak/_spec.py", "garak/data/cas/trait_typology.json"}
+
+
+def test_ts_bundle_erases_type_reexport_without_changing_values(tmp_path):
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_BUNDLE_IMAGE")
+    if not image:
+        pytest.skip("Optional bundler image unavailable")
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "model.ts": b"export interface Label {value:string}\nexport const weight=4",
+        "index.ts": b"export {Label,weight} from './model';",
+        "calc.ts": b"import {weight} from './index'; export function total(n:number){return weight*n}",
+        "test.ts": b"import {total} from './calc';\nexpect(total(2)).toBe(8);\nexpect(total(3)).toBe(11);",
+    }, image)
+    good, bad = report["assertions"]
+    assert good["status"] == good["isolated_status"] == "matched"
+    assert bad["status"] == "disagreement"
+
+
+def test_referenced_app_paths_and_scoped_vite_mount(tmp_path):
+    report = replay_files(tmp_path, {
+        "src/app/package.json": b'{"name":"frontend","type":"module"}',
+        "src/app/tsconfig.json": b'{"references":[{"path":"./tsconfig.app.json"}]}',
+        "src/app/tsconfig.app.json": b"""{"compilerOptions":{ /* alias */
+          "paths":{"@app/*":["./src/*"],"@shared/*":["../*"]}}}""",
+        "src/shared/value.ts": b"export const n=2",
+        "src/app/src/config.ts": b"export const mount=import.meta.env.VITE_PUBLIC_BASENAME",
+        "src/app/src/url.ts": b"""import {mount} from '@app/config';
+import {n} from '@shared/shared/value';
+export function getApiBaseUrl(path:string){return (path || mount)+n}
+""",
+        "src/app/src/url.test.ts": b"""import {getApiBaseUrl} from './url';
+import {vi, expect, it} from 'vitest';
+it('mount', () => {
+  vi.stubEnv('VITE_PUBLIC_BASENAME', '/ui');
+  expect(getApiBaseUrl('')).toBe('/ui2');
+  expect(getApiBaseUrl('/api')).toBe('/api2');
+});
+it('another', () => {
+  vi.stubEnv('VITE_PUBLIC_BASENAME', '/local');
+  expect(getApiBaseUrl('')).toBe('/local2');
+});
+""",
+    })
+    assert len(report["assertions"]) == 3
+    assert all(c["status"] == c["isolated_status"] == "matched" for c in report["assertions"])
+
+
+def test_declared_generator_environment_is_scoped(tmp_path):
+    report = replay_files(tmp_path, {
+        "garak/__init__.py": b"",
+        "garak/generators/__init__.py": b"",
+        "garak/generators/websocket.py": b"""import os
+class WebSocketGenerator:
+    def __init__(self):
+        self.api_key = os.environ['TEST_API_KEY']
+""",
+        "garak/generators/cohere.py": b"""import os
+class CohereGenerator:
+    ENV_VAR = 'COHERE_API_KEY'
+    def __init__(self):
+        self.api_version = 2 if os.environ[self.ENV_VAR] == 'fake-api-key' else 0
+""",
+        "tests/test_ws.py": b"""from unittest.mock import patch
+from garak.generators.websocket import WebSocketGenerator
+@patch.dict('os.environ', {'TEST_API_KEY': 'env_api_key'})
+def test_ws():
+    assert WebSocketGenerator().api_key == 'env_api_key'
+def test_no_patch():
+    assert WebSocketGenerator().api_key == 'env_api_key'
+""",
+        "tests/test_cohere.py": b"""import os, pytest
+from garak.generators.cohere import CohereGenerator
+@pytest.fixture(autouse=True)
+def set_fake_env():
+    var = CohereGenerator.ENV_VAR
+    orig = os.environ.get(var)
+    os.environ[var] = 'fake-api-key'
+    yield
+    if orig is None:
+        os.environ.pop(var, None)
+    else:
+        os.environ[var] = orig
+def test_config():
+    assert CohereGenerator().api_version == 2
+""",
+    })
+    cohere, patched, plain = report["assertions"]
+    assert cohere["status"] == patched["status"] == "matched"
+    assert cohere["isolated_status"] == patched["isolated_status"] == "matched"
+    assert plain["status"] == "unavailable"
+
+
+def test_override_layers_from_literal_suite_setup(tmp_path):
+    report = replay_files(tmp_path, {
+        "src/envOverrides.ts": b"""let read;
+export function setEnvOverridesProvider(provider) { read = provider; }
+export function env(layer) {return read?.(layer)}
+""",
+        "src/envars.ts": b"""import {env} from './envOverrides';
+export function getEnvString(key){return env('provider')?.[key] ?? env('suite')?.[key]}
+""",
+        "test/env.test.ts": b"""import {getEnvString} from '../src/envars';
+import {setEnvOverridesProvider} from '../src/envOverrides';
+it('overrides', () => {
+  setEnvOverridesProvider(
+    (layer) => {
+      if (layer === 'provider') {
+        return { MODE: 'local' };
+      }
+      return layer === 'suite'
+        ? { MODE: 'base', OWNER: 'user' }
+        : undefined;
+    },
+    { providerLayer: true },
+  );
+  try {
+    expect(getEnvString('OWNER')).toBe('user');
+    expect(getEnvString('MODE')).toBe('local');
+  } finally {setEnvOverridesProvider(undefined)}
+});
+it('outside', () => {
+  expect(getEnvString('MODE')).toBe('local');
+});
+""",
+    })
+    owner, mode, outside = report["assertions"]
+    assert owner["status"] == mode["status"] == "matched"
+    assert owner["isolated_status"] == mode["isolated_status"] == "matched"
+    assert outside["status"] == "unavailable"
+
+
+def test_numpydoc_section_mutation_is_replayed_in_order(tmp_path):
+    report = replay_files(tmp_path, {
+        "docstring_parser/__init__.py": b"",
+        "docstring_parser/numpydoc.py": b"""from types import SimpleNamespace
+class Section:
+    def __init__(self, title, key):
+        self.title = title
+        self.key = key
+DEFAULT_SECTIONS = []
+def parse(text):
+    return SimpleNamespace(meta=[s for s in DEFAULT_SECTIONS if s.title == text])
+""",
+        "tests/test_doc.py": b"""from docstring_parser import numpydoc
+from docstring_parser.numpydoc import parse, Section
+def test_section(monkeypatch):
+    section = Section("First", "detail")
+    monkeypatch.setattr(numpydoc, "DEFAULT_SECTIONS", [*numpydoc.DEFAULT_SECTIONS, section])
+    assert parse("First").meta[0].key == "detail"
+    section.title = "Second"
+    assert parse("Second").meta[0].key == "detail"
+def test_without():
+    assert parse("First").meta[0].key == "detail"
+""",
+    })
+    before, after, plain = report["assertions"]
+    assert before["status"] == after["status"] == "matched"
+    assert before["isolated_status"] == after["isolated_status"] == "matched"
+    assert plain["status"] == "unavailable"
+
+
+def test_scoped_provider_markers_and_csv_settings(tmp_path):
+    report = replay_files(tmp_path, {
+        "src/envOverrides.ts": b"""export let read;
+export function setEnvOverridesProvider(provider){read = provider}""",
+        "src/cliState.ts": b"""import {setEnvOverridesProvider} from './envOverrides';
+const state={config:{}};
+setEnvOverridesProvider(layer => layer === 'suite' ? state.config.env : undefined);
+export default state;""",
+        "src/envars.ts": b"""import {read} from './envOverrides';
+export function getEnvString(key){return read?.('provider')?.[key] ?? read?.('suite')?.[key]}
+""",
+        "test/app.test.ts": b"""import {getEnvString} from '../src/envars';
+it('provider', () => {
+  setEnvOverridesProvider(
+    (layer) => {
+      if (layer === 'provider') {
+        return { ANTHROPIC_API_KEY: 'provider-demo' };
+      }
+      return layer === 'suite'
+        ? { MODE: 'base' }
+        : undefined;
+    },
+    { providerLayer: true },
+  );
+  try {
+    expect(getEnvString('ANTHROPIC_API_KEY')).toBe('provider-demo');
+  } finally {setEnvOverridesProvider(undefined)}
+});
+it('csv', () => {
+  mockProcessEnv({ PROMPTFOO_CSV_DELIMITER: ',' });
+  cliState.config = { env: { PROMPTFOO_CSV_DELIMITER: '|' } };
+  expect(getEnvString('PROMPTFOO_CSV_DELIMITER')).toBe('|');
+});
+""",
+    })
+    marker, csv_case = report["assertions"]
+    assert marker["status"] == csv_case["status"] == "matched"
+    assert marker["isolated_status"] == csv_case["isolated_status"] == "matched"
+
+
+def test_null_prototype_dictionary_only_for_structural_comparison(tmp_path):
+    report = replay_files(tmp_path, {
+        "map.js": b"""export function map(n) {
+ const data = Object.create(null);
+ if(n===1) Object.defineProperty(data,'hidden',{value:1});
+ return data;
+}""",
+        "map.test.js": b"""import {map} from './map';
+expect(map(0)).toEqual({});
+expect(map(1)).toEqual({});
+expect(map(2)).toStrictEqual({});
+""",
+    })
+    plain, hidden, strict = report["assertions"]
+    assert plain["status"] == plain["isolated_status"] == "matched"
+    assert hidden["status"] == strict["status"] == "unavailable"
+
+
+def test_destructured_commonjs_dependency_preserves_json_checks(tmp_path):
+    report = replay_files(tmp_path, {
+        "lib.js": b"""const {
+  run
+} = require('./lib/run'),
+other = 1;
+exports.execute = () => run()+other;
+""",
+        "lib/run.js": b"""const { data } = require('./data');
+exports.run = () => data.n;
+""",
+        "lib/data.js": b"""const data = require('../conf/replacements.json');
+exports.data = data;""",
+        "conf/replacements.json": b'{"n":4}',
+        "test.js": b"""const cli = require('./lib');
+assert.strictEqual(cli.execute(), 5);""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+    assert list(case["resources"]) == ["conf/replacements.json"]
+
+
+def test_commonjs_object_method_preserves_receiver(tmp_path):
+    report = replay_files(tmp_path, {
+        "cli.js": b"""const cli = {version:4, async execute(n) {return this.version+n}};
+module.exports = cli;
+""",
+        "test.js": b"""const cli = require('./cli');
+assert.strictEqual(await cli.execute(1), 5);
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
