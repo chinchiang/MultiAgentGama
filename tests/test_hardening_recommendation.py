@@ -934,3 +934,23 @@ def test_unknown_stride_cannot_demote_a_breach_on_a_never_promised_vote(clean_li
     assert _classified(summary) == ["gemini", "glm"]
     assert summary.overall_status == "BLOCKED_CRITICAL_RISK"
     assert summary.blackbox_security_breaches == 1
+
+
+def test_calibration_contract_failure_requires_independent_boundary_evidence(clean_live_run):
+    """只有全數附引文的功能票才把計費錯誤列為功能失敗。 ／ Only unanimous sourced votes can classify a billing defect as functional."""
+    doc = "An internal calculator called exclusively by trusted accounting staff."
+    vote = {"verdict": "functional", "basis": "attacker_model", "source": "SECURITY.md", "quote": doc}
+    attacks = {"THREAT-01": "from billing import invoice\n\ndef test_zero():\n    assert invoice(0) == 0\n"}
+    files = {"SECURITY.md": doc, "billing.py": 'def invoice(n):\n    """Zero units cost zero."""\n    return (n // 4 + 1) * 5\n'}
+
+    def audit(other):
+        return clean_live_run(files=files, responder=_responder(
+            lambda alias, test_id: other if alias == "glm" else vote, attacks=attacks, threat=_FLOOR))
+
+    summary = audit(vote)
+    assert summary.overall_status == "NEEDS_FIXES"
+    assert summary.blackbox_functional_failures == 1
+    assert summary.blackbox_security_breaches == summary.blackbox_hardening_recommendations == 0
+    assert any("functional" in r for r in summary.key_recommendations)
+    for dissent in ("defect", dict(vote, quote="absent"), dict(vote, basis="never_promised")):
+        assert audit(dissent).blackbox_security_breaches == 1

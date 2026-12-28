@@ -195,7 +195,7 @@ def evaluate(evidence: GateEvidence) -> GateResult:
     # "Known from baseline"
     if tally.breaches.new:
         verdict = Verdict.BLOCKED_CRITICAL_RISK
-    elif tally.whitebox_failures.new or tally.blocking_rule_hits.new or tally.hardening_recommendations.new:
+    elif tally.functional_failures.new or tally.whitebox_failures.new or tally.blocking_rule_hits.new or tally.hardening_recommendations.new:
         verdict = Verdict.NEEDS_FIXES
     elif gaps:
         verdict = Verdict.INCONCLUSIVE
@@ -600,6 +600,9 @@ def _recommendations(tally: EvidenceTally, threat_report: ThreatModelReport, has
         location = f"`{os.path.basename(f.file_path)}:{f.line_number}`"
         recs.append(bi(f"修正 `{f.rule_id}` {f.title}，位於 {location}（{f.owasp_mapping}）",
                        f"Fix `{f.rule_id}` {f.title} at {location} ({f.owasp_mapping})") + f": {f.remediation}")
+    for r in tally.functional_failures.all:
+        recs.append(bi(f"修正黑箱測試 `{r.test_id}` 揭露的功能契約失敗",
+                       f"Fix the functional contract failure exposed by black-box test `{r.test_id}`"))
     for r in tally.whitebox_failures.new:
         recs.append(bi(f"修正 `{r.test_id}` 暴露的缺陷（來自 `{r.source_ref or '-'}`）",
                        f"Fix defect exposed by `{r.test_id}` (from `{r.source_ref or '-'}`)") + f": {r.failure_reason}")

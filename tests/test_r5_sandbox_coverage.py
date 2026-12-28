@@ -190,6 +190,10 @@ def test_real_container_as_nobody_writes_into_a_nobody_owned_0700_run_dir(tmp_pa
     target = tmp_path / "app"
     target.mkdir()
     (target / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    # 讓容器內的 nobody 能讀取這份合成目標，不依賴主機的 umask。
+    # Make the synthetic target readable to the container's nobody user regardless of the host umask.
+    target.chmod(0o755)
+    (target / "calc.py").chmod(0o644)
     holder = tmp_path / "holder"
     holder.mkdir()
     run_dir = holder / "run"

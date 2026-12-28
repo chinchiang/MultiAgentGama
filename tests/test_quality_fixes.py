@@ -470,7 +470,14 @@ def test_verifier_accepts_quoted_indices_and_rejects_booleans(fake_live):
     ]}))
     result = MultiModelDebater(LLMGateway(CONFIG, execution_mode="live")).arbitrate(findings)
     votes = {f.finding_id: [v.verdict for v in f.verification_votes] for f in result.confirmed_findings}
-    assert votes == {"A": ["confirm", "confirm", "confirm"], "B": []}
+    assert votes == {"A": [], "B": []}
+    # 完整批次仍接受字串索引與大小寫變化。 ／ Complete batches still accept quoted indices and mixed case.
+    fake_live(lambda s, u: json.dumps({"verdicts": [
+        {"index": " 0 ", "verdict": "Confirm "}, {"index": 1, "verdict": "unsure"},
+    ]}))
+    result = MultiModelDebater(LLMGateway(CONFIG, execution_mode="live")).arbitrate(findings)
+    votes = {f.finding_id: [v.verdict for v in f.verification_votes] for f in result.confirmed_findings}
+    assert votes == {"A": ["confirm"] * 3, "B": ["unsure"] * 3}
 
 
 def test_one_crashed_verifier_batch_does_not_abort_arbitration(scripted):

@@ -366,7 +366,7 @@ def mutant_outcome(cases: Optional[Dict[str, List[JunitCase]]]) -> str:
     flat = [case for module_cases in cases.values() for case in module_cases]
     if any(c["outcome"] == "failure" and not _is_harness_failure(c) for c in flat):
         return "killed"
-    if any(c["outcome"] in ("error", "failure") for c in flat) or not flat:
+    if not all(cases.values()) or any(c["outcome"] != "passed" for c in flat):
         return "invalid"
     return "survived"
 

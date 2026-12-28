@@ -9,6 +9,7 @@ import logging
 from typing import Any, Callable, List, Mapping, Optional, Tuple
 
 from vibeharness.core.agent_call import AgentCall, CallContext, CallKind, Channel
+from vibeharness.core.i18n import bi
 from vibeharness.core.model_output import LIST_OF_OBJECTS, OutputSchema
 from vibeharness.core.models import VerificationVote
 
@@ -27,7 +28,8 @@ def parse_index(value: object) -> Optional[int]:
         # 只收 ASCII 十進位數字：Unicode 上標（如 "²"）會讓 isdigit() 為真卻令 int() 拋出 ValueError（#385）
         # Accept ASCII decimal digits only: Unicode superscripts like "²" pass isdigit() yet make int() raise ValueError (#385)
         if text.isascii() and text.isdigit():
-            return int(text)
+            digits = text.lstrip("0") or "0"
+            return int(digits) if len(digits) <= 18 else None
     return None
 
 
@@ -48,7 +50,14 @@ def votes_schema(count: int, vocabulary: Tuple[str, ...], requirement: str) -> O
     vote when it is not empty; the index range depends on how many items this call lists, so each call builds its
     own. `requirement` is the agent's own bilingual text (written out in the agent, so its English half can be
     checked)."""
-    return OutputSchema(required={"verdicts": LIST_OF_OBJECTS(
+    def complete(data: Mapping[str, Any]) -> Optional[str]:
+        votes = data["verdicts"]
+        if (len(votes) == count and all(isinstance(v, dict) and is_usable_vote(v, count, vocabulary) for v in votes)
+                and len({parse_index(v["index"]) for v in votes}) == count):
+            return None
+        return bi(f"每個索引須恰有一張有效票，共 {count} 張", f"Return exactly one valid vote per index, {count} in total")
+
+    return OutputSchema(live_check=complete, required={"verdicts": LIST_OF_OBJECTS(
         usable=lambda item: is_usable_vote(item, count, vocabulary), requirement=requirement,
     )})
 

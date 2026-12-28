@@ -38,6 +38,7 @@ class _SummaryFields(TypedDict):
     new_blackbox_security_breaches: int
     blackbox_hardening_recommendations: int
     new_blackbox_hardening_recommendations: int
+    blackbox_functional_failures: int
     blackbox_tests_failed: int
     blackbox_tests_not_run: int
     untested_threat_ids: List[str]
@@ -53,6 +54,7 @@ class EvidenceTally:
     breaches: Split[TestExecutionResult]
     hardening_recommendations: Split[TestExecutionResult]
     whitebox_failures: Split[TestExecutionResult]
+    functional_failures: Split[TestExecutionResult]
     unclassified_failures: Split[TestExecutionResult]
     whitebox_not_run: Split[TestExecutionResult]
     blackbox_not_run: Split[TestExecutionResult]
@@ -73,6 +75,7 @@ class EvidenceTally:
             new_blackbox_security_breaches=len(self.breaches.new),
             blackbox_hardening_recommendations=len(self.hardening_recommendations.all),
             new_blackbox_hardening_recommendations=len(self.hardening_recommendations.new),
+            blackbox_functional_failures=len(self.functional_failures.all),
             blackbox_tests_failed=len(self.unclassified_failures.all),
             blackbox_tests_not_run=len(self.blackbox_not_run.all),
             untested_threat_ids=list(self.untested_threats.all),
@@ -203,6 +206,7 @@ def tally_evidence(*, wb_results: Sequence[TestExecutionResult] = (),
         breaches=split.breaches,
         hardening_recommendations=split.hardening_recommendations,
         whitebox_failures=split.whitebox_failures,
+        functional_failures=_unsplit([r for r in bb_results if r.is_blackbox_functional_failure]),
         unclassified_failures=_unsplit([r for r in bb_results if r.is_unclassified_failure]),
         whitebox_not_run=_unsplit([r for r in wb_results if r.is_not_run]),
         blackbox_not_run=_unsplit([r for r in bb_results if r.is_not_run]),

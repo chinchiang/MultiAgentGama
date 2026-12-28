@@ -235,7 +235,7 @@ class AutomatedThreatModeler:
         declarations: Optional[Declarations] = None,
         number: int = 1,
     ) -> AgentInput:
-        routes_summary = "See target extract below" if _routes_header(routes) else "General RESTful APIs"
+        routes_summary = "See target extract below" if _routes_header(routes) else "No routes detected"
         prompt: List[Part] = [
             f"System Description: {system_description}\n"
             f"Entrypoints: {entrypoints_summary}\n"
@@ -296,12 +296,14 @@ class AutomatedThreatModeler:
         safe_description = sanitize_prompt_field(system_description) or "Target application"
         cleaned_entrypoints = [ep for raw in (entrypoints or []) if isinstance(raw, str)
                                if (ep := sanitize_prompt_field(raw))]
-        entrypoints_summary = ", ".join(cleaned_entrypoints) if cleaned_entrypoints else "HTTP/REST Endpoints"
+        entrypoints_summary = ", ".join(cleaned_entrypoints) if cleaned_entrypoints else "Unspecified"
 
         system_prompt = (
             "You are a Senior Principal Security Architect and Threat Modeling Specialist.\n"
             "Your mission: Perform rigorous STRIDE (Spoofing, Tampering, Repudiation, Information Disclosure, "
             "Denial of Service, Elevation of Privilege) and OWASP API Top 10 threat modeling on a vibe-coded system.\n\n"
+            "Do not infer HTTP exposure or an upstream service from a local call. Distinguish a functional contract "
+            "error from a security impact. Name the reachable boundary and affected asset for each threat. "
             "Output JSON format matching this exact schema:\n"
             "{\n"
             '  "system_description": "summary",\n'
@@ -317,7 +319,7 @@ class AutomatedThreatModeler:
             '      "title": "Clear threat title",\n'
             '      "description": "Mechanics of the threat",\n'
             '      "asset_at_risk": "Target data/asset",\n'
-            '      "attack_vector": "HTTP endpoint or payload",\n'
+            '      "attack_vector": "Concrete entry point and input",\n'
             '      "trust_boundary_crossed": "Boundary traversed",\n'
             '      "severity": "CRITICAL" | "HIGH" | "MEDIUM",\n'
             '      "attack_scenario": "Concrete steps an adversary would take",\n'

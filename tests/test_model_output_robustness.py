@@ -717,3 +717,31 @@ def test_only_the_final_record_of_a_reasked_call_counts_the_items_it_dropped(scr
     gw = LLMGateway(CONFIG, execution_mode="live", transport=scripted({"*": lambda request: next(answers)}))
     assert gw.generate("whitebox_reviewer_claude", "sys", "user", schema=FINDINGS_SCHEMA).usable
     assert [(c.mode, getattr(c, "dropped_items", None)) for c in gw.call_log] == [("retried", 0), ("live", 2)]
+
+
+@pytest.mark.parametrize("extra", [[], [{"index": "0", "verdict": "reject"}], [{"index": 1, "verdict": "f"}]])
+def test_calibration_live_verifier_requires_one_valid_vote_per_index(scripted, extra):
+    """每個索引都須有唯一且合法的票。 ／ Require one valid vote per index."""
+    from vibeharness.agents.whitebox.debater import verdicts_schema
+    transport = scripted({"*": {"verdicts": [{"index": 0, "verdict": "confirm"}, *extra]}})
+    gw = _live(transport)
+    answer = gw.generate("whitebox_verifier_glm", "sys", "user", schema=verdicts_schema(2))
+    assert answer.mode == "invalid"
+    assert len(transport.requests) == 2
+
+
+def test_calibration_local_only_target_has_no_invented_http_boundary(clean_live_run):
+    """本機函式沒有路由，不應暗示存在外部端點。 ／ A local function supplies no evidence of a web endpoint."""
+    from clean_live import respond
+    prompts = []
+
+    def answer(system, user):
+        if "Threat Modeling Specialist" in system:
+            prompts.append(user)
+        return respond(system, user)
+
+    clean_live_run(responder=answer)
+    assert len(prompts) == 1
+    assert "HTTP/REST Endpoints" not in prompts[0]
+    assert "General RESTful APIs" not in prompts[0]
+    assert "No routes detected" in prompts[0]

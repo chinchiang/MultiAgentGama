@@ -452,3 +452,15 @@ def test_bilingual_doc_pairs_have_the_same_line_count(pair):
     The zh / en document pairs correspond line for line (same line count)."""
     zh, en = (len(_read(*p.split("/")).splitlines()) for p in pair)
     assert zh == en
+
+
+def test_litellm_excludes_malicious_distributions():
+    """原始碼與套件安裝均排除公告版本。 ／ Source and package installs exclude the advisory versions."""
+    import tomllib
+
+    from packaging.requirements import Requirement
+
+    for lines in (tomllib.loads(_read("pyproject.toml"))["project"]["dependencies"], _read("requirements.txt").splitlines()):
+        dep, = [Requirement(line) for line in lines if line.startswith("litellm")]
+        assert not any(version in dep.specifier for version in ("1.82.7", "1.82.8", "1.107.0"))
+        assert _read("requirements.lock").split("litellm==")[1].split()[0] in dep.specifier

@@ -653,3 +653,50 @@ def test_response_cache_lookup_refuses_symlinks_and_invalid_keys(tmp_path):
     cache = ResponseCache(str(cache_dir))
     assert cache.lookup("../secret") is None
     assert cache.lookup(valid_key) is None
+
+
+def test_discovered_model_cannot_change_classification_volume_or_forecast(tmp_path):
+    """目標專案不得縮小批次增加請求，或調低輸出預估。
+    Discovered model settings cannot increase call volume or understate estimated output."""
+    cfg = _config()
+    cfg["models"]["glm"].update(classification_batch_size=3, classification_tokens_per_test=100)
+    path = _write(tmp_path, cfg, "vibeharness.yaml")
+    with pytest.raises(ConfigError) as info:
+        load_settings(path, origin="discovered")
+    assert "models.glm.classification_batch_size" in str(info.value)
+    assert "models.glm.classification_tokens_per_test" in str(info.value)
+
+
+def test_discovered_configuration_cannot_control_calibration(tmp_path):
+    """自動發現的設定不能改動校準身分、並行或高分位。
+    Discovered settings cannot control route checks, concurrency or output tail estimates."""
+    cfg = _config()
+    additions = dict(calibration_backend="GLM-5.4", classification_p95_tokens_per_test=3000,
+                     classification_concurrency=1)
+    cfg["models"]["glm"].update(additions)
+    with pytest.raises(ConfigError) as info:
+        load_settings(_write(tmp_path, cfg, "vibeharness.yaml"), origin="discovered")
+    for key in additions:
+        assert f"models.glm.{key}" in str(info.value)
+
+
+def test_calibration_refuses_cache_override_before_creating_directory(tmp_path):
+    """啟用校準時不得使用命令列指定的本機快取。
+    A command-line cache override cannot bypass calibration checks."""
+    cfg = _config()
+    cfg["models"]["glm"].update(calibration_backend="GLM-5.4", fallback_model=None)
+    cache = tmp_path / "must-not-exist"
+    with pytest.raises(ConfigError, match="calibration_backend"):
+        load_settings(_write(tmp_path, cfg, "custom.yaml"), origin="explicit",
+                      overrides=Overrides(execution_mode="live", cache_dir=str(cache)))
+    assert not cache.exists()
+
+
+@pytest.mark.parametrize("effort,baseline,fallback", [("fast", "medium", None), ("low", "low", None),
+                                                      ("low", "medium", "other"), (None, "high", None)])
+def test_invalid_singleton_recovery_settings_are_rejected(tmp_path, effort, baseline, fallback):
+    cfg = _config()
+    cfg["models"]["glm"].update(classification_recovery_effort=effort, fallback_model=fallback,
+                                extra_params={"reasoning_effort": baseline})
+    with pytest.raises(ConfigError, match="classification_recovery_effort"):
+        load_settings(_write(tmp_path, cfg, "custom.yaml"), origin="explicit")

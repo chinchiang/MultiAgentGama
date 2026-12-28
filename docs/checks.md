@@ -24,3 +24,41 @@
 - 它先在原始檔上跑一次測試（找不到或沒通過的測試，或用 node id 指定、卻沒讀到通過的測試，在改動任何東西之前就結束碼 2；測試參數夾著 pytest 選項或 `@檔案` 會被拒絕，讀不懂的輸出，例如目標的 `addopts = -qq`，也是結束碼 2）。
 - 它再逐項把清單裡的修正改回去，用固定的 pytest 參數跑，列出每一項讓哪些測試變紅、每支失敗的那一行，以及被略過的測試（結果行、摘要與統計行只讀它自己這次執行的，測試裡面跑的 pytest 不算；pytest 以 `--force-short-summary` 跑，紅燈和結果行、統計行對不上時結束碼 2）。
 - 最後從記憶體把檔案寫回去（工作目錄有未 commit 的改動時拒絕執行）。
+
+## 正式盲測驗收（Blind trial）
+
+1. 事前固定抽樣規則、獨立專案來源、題目與參考答案、初始分批、程式版本、模型及設定。封存未曝光的保留組與計畫，將計畫 SHA-256 交獨立稽核者保存。相同套件、衍生專案與共用範本歸在同一專案。不得挑選成功批次、重複檢定直到通過，或把診斷題加入分母。模型不得取得答案。
+2. 計畫 JSON 含 `revision`（40 位 Git SHA）、`config_sha256`、`models`（三個不同的實際後端名稱，包含 `GLM-5.4`）、`cases`（題號對應 `project`、`truth`）和 `roots`（父批編號對應 `model`、有序題號陣列 `ids`）。五類 `functional`、`hardening`、`security`、`conflict`、`pass` 都須具備。除通過控制題外，每題每模型恰在一個同專案父批中。
+3. 使用嚴格線上預檢與 8,192 tokens，保留去識別的原始呼叫、設定、逐票引文查核與結果。以獨立紀錄核對呼叫總數、推理設定、來源、無備援及跨輪回應識別碼。證據 JSON 含相同版本與設定摘要、`protocol_sha256`、`decisions`（題號對應 `breach`、`functional`、`hardening`、`pass` 或 `incomplete`）、`calls`（父批編號對應依序的 1 至 6 次嘗試）。每次含 `ids`、`backend`、`mode`（live）、`cache_hit`（false）、`response_id`（原識別碼 SHA-256）、`finish`（stop、length 或 invalid）及 `votes`（題號對應通過查核的 functional、hardening、security、conflict 或 unsure）。僅 stop 可計票，待修的無效引文不填票。逾時缺乏代理證明時整輪不得驗收。範例見 `tests/test_calibration.py`。
+4. 於揭盲前固定模型輸出，揭盲評分後另存證據摘要。執行 `python scripts/check_calibration.py PLAN PLAN_SHA256 EVIDENCE EVIDENCE_SHA256`。輸出 JSON，0 通過、1 未達標、2 拒收。工具核對已整理的資料，無法證明蒐集者身分、底層權重、專案獨立或未漏記重試。摘要須由受信管道取得。
+5. 非安全兩類判為突破算誤報。首批自然 length 後，同模型取回全部票才算復原。逐題與逐批另依專案彙總，專案任一誤報或任一未復原各算一次失敗。兩種尺度均須滿足單側 95% Clopper–Pearson 誤報上界低於 2%、復原下界至少 95%。零失敗時仍至少需 149 個獨立非安全專案與 59 個獨立自然截斷專案。假設專案獨立同分布，逐筆界限只作輔助。缺票、非全票降級、安全或衝突降級、控制題失敗及功能與強化互判皆阻擋通過。
+
+### 候選專案資格審查
+
+分組前執行 `python scripts/qualify_projects.py REGISTRY REGISTRY_SHA PINS PINS_SHA ARCHIVES OUTPUT`。沿用下方 CSV，每個指定版本準備一份 GitHub 封存檔 `PROJECT_GROUP.zip`。兩份輸入摘要均須獨立保存。PINS 以專案群組為鍵，值為 GitHub GraphQL 儲存庫紀錄，含 `nameWithOwner,isPrivate,isArchived,isDisabled,isTemplate,isFork,parent,templateRepository,licenseInfo{spdxId}` 與提交的 `object{oid tree{oid entries{name mode oid}}}`。範例見 `tests/test_qualify_projects.py`。
+預設只檢查原始碼。請在可拋棄的 Linux 主機加上 `--execute PYTHON_IMAGE_ID NODE_IMAGE_ID`，指定受信任的本機沙箱映像 SHA-256 識別碼。每種執行環境均斷網整批重跑兩次，吻合的呼叫再各自單獨重跑兩次，不安裝相依套件。每個專案最多採用 80 個來自 Python 測試或有長度限制的 JavaScript、TypeScript 斷言的常值呼叫。須人工複核匯入、註解、測試前置設定、模擬物件與狀態。同一實作可能重複犯錯或偽造輸出。
+Python 另支援 pytest 常值參數表前 40 列、反向相等與布林身分比較。兩種環境皆支援有大小限制的串列、字串鍵物件與真值測試，等值比較會檢查巢狀型別。JavaScript 支援匯入別名和嚴格斷言模組。TypeScript 使用 Node 型別轉換，從 .ts 檔案匯入的相對路徑若缺失，僅在本地 .ts 目標唯一時重試。Python 可讀取與套件模組同目錄或與模組同名的小型 JSON 資源。請檢查資源是否洩漏答案。相依套件須另行建入受信任的映像。缺少模組、檔案與執行錯誤仍記為缺口。
+擷取範圍包括 Python 區域匯入、部分 unittest 比較、明確的 await、緊鄰的結果指派、跨行檢查與 Tape、Chai 常值斷言。重播支援特定設值呼叫、瀏覽器模擬值與 PATH 目錄連結下的空白執行檔。須與完整測試核對前置設定。Python 會正規化沿用字串等值比較的子類別，以及非浮點實數型別中能精確表示的安全範圍整數。
+最多追蹤八筆連續指派中的結果別名與常值輸入。Python 呼叫識別碼保留具名引數順序。支援可附字串識別碼的 pytest.param 常值列、簡單的 should 與 assume 比較，以及最多 40 列、緊接單一比較的 test.each 或 it.each 常值表。CommonJS 的 disable 呼叫可重播同一物件緊鄰的 enable 與最多兩次陣列快照。須人工核對測試前置狀態與作用域。根套件自身匯入依匯出宣告或套件進入點解析。缺少 dist/index.js 時，若 tsdown 只宣告 src/index.ts，可採用該來源進行匯入。須另行確認建置結果等價。基準中同一位置的重複項目在樣本上限內保留原有筆數。
+指定測試路徑的 test_kinds 分別統計具執行期特徵、僅編譯期檢查、不適用與未知的檔案。超過大小限制者列為未知。這是啟發式分類。JSX 與 TSX 只盤點檔案。使用統計前須核對未知項目、型別分類及未追蹤的狀態。候選斷言須經實跑確認。
+支援單一斷言的常值迴圈與巢狀引數、最多三張參數不重名的 pytest 表格（共 40 組），以及最多五步公開成員、常值方法或索引存取。呼叫只在容器內執行。部分終端機模擬、色彩控制與代理變數常值納入呼叫識別碼。依前置設定分批重播，呼叫後還原狀態。須核對缺失的前置設定與匯入時的副作用。Python 工作區須同時明列 uv 來源、成員及封存檔內相符的套件。JavaScript 重播可解析唯一的本機無副檔名匯入，在容器內明確建構實例後讀取公開原型讀取器，並註冊明確匯入的本機語系與最多四個明列的外掛。請人工核對匯入順序及建置結果是否等價。
+候選審查與保留組建立均排除本儲存庫及明列的同源上游或範本。審查也在擷取前排除登錄表內與自身釘選提交或原始碼樹相同的副本。仍需另查衍生專案、共同歷史及先前曝光紀錄。審查報告按呼叫列出預期答案衝突的成員識別碼及結果統計。衝突解除前整組不得提供參考答案。重播依明列的設定分批，包括部分環境變數變更、檔案攔截器、終端機替身、暫存檔與具名設定函式。測試目錄只提供已辨識的小型資料庫輸入。核准前須查核資源摘要、套件初始化、主題註冊及替身是否忠實重現原始測試。另可重播部分暫存專案設定、命名空間切換及明列的空白文件替身。Linux 重播將標有 needs_macos 或 needs_windows 的測試列為平台限定（platform_specific），不採用其答案。
+審查將衝突群組標為 excluded_conflict，成員標為 conflicting_reference。無法重建的 make_exes 前置設定列為 unsupported_fixture。受限重播支援部分外部程序失敗、版本查詢、平台與環境變數、快取及文件中繼標籤。容器使用暫存 XDG 目錄。需要瀏覽器模擬時，請將 jsdom 與 css.escape 預裝在可信任映像的 /node_modules。檢查工作區別名、本機 JSON 輸入及替身行為，版本替代須另行記錄。支援固定命令清單及排除目前目錄的搜尋路徑。含數值運算函式庫的映像請設定 OPENBLAS_NUM_THREADS=1 及 OMP_NUM_THREADS=1，避免超出容器程序數上限。若調整重播映像，請用新映像重跑完整樣本，逐筆比對前次已驗證的答案。新增的答案可能掩蓋既有案例的退步。
+Python 動態版本可用 `--versions JSON SHA256`，以專案群組為鍵，內容如 `{"name":"demo","commit":"<完整提交 SHA>","version":"1.2.3"}`。請獨立核實版本與摘要。重播建立套件中繼資料，支援 setuptools_scm（version_file 或 write_to）或 Hatch VCS（version-file）明列的單一套件內 version.py 或 _version.py，禁止覆寫原始碼。
+Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*` 來源別名。若需重試 TypeScript 語法轉譯，可在映像內預裝受信任的 `/node_modules/typescript/lib/typescript.js`，並以 `VIBEHARNESS_QUALIFY_NODE_IMAGE` 指定映像識別碼執行選用回歸測試。請保存映像識別碼與相依鎖檔。替換版本的結果應註記為相容性驗證。
+重跑時可加上 `--baseline REVIEW SHA256`，傳入相同專案識別碼的前次 review.json 與獨立保存的摘要。在每案 80 題限制內優先保留測試路徑、行號、函式、比較方式與輸入相符的項目，重新擷取期望值並實測。整批掛載失敗按來源重試，輸出無效按來源與函式重試，資源限制不變。
+共用來源標記會列出相同程式檔的雙方，範圍為 512 至 256000 位元組的指定 Python 與 JS/TS 副檔名，排除常見測試及發行目錄。分組前須查明重複原因。此篩檢無法證明來源獨立性或授權。
+限制新建輸出目錄的存取權限。回傳 0 表示完成報告，2 表示命令失敗。請檢查 review.json 中的排除原因與覆蓋缺口。只有四次吻合且該呼叫沒有相衝期望值的項目，才會在 references.json 暫列為通過。兩份檔案均不得傳給模型。納入前由兩名審查者確認權限、來源獨立性、過往曝光與標籤。結果分歧仍須查證。
+
+### 盲測自動化（Trial automation）
+
+使用 `python scripts/calibration_trial.py` 加上下列子命令。每份輸入後緊接由獨立管道保存的 SHA-256。成功回傳 0，稽核未達標回傳 1，輸入或執行無效回傳 2。請在受限制的本機目錄保存紀錄，輸出目錄必須尚未存在。
+使用 `controls OUTPUT` 執行五個內建對照案例各兩次，寫入 controls.json。這些標籤範例排除於正式封存之外。命令不執行外部提供的程式碼。
+正式盲測請在 seal 加上 `--reviews MANIFEST SHA256`。私有清單的 registry 與 cases 分別為登錄表和答案檔摘要，projects 以所有保留組識別碼為鍵。每案提供 permission、exposure、independence、execution 四項證據摘要，以及 reviews 兩份審查紀錄的摘要陣列。檔案置於清單旁的 evidence/，以小寫 SHA-256 命名，不加副檔名。每份審查 JSON 含 reviewer、project、registry、cases、decision（approved）及按原題順序排列的 labels。摘要只能核對一致性，身分、權限、獨立性與證據內容須另行查證。
+審查紀錄須保密，僅另送摘要給獲授權的操作人員。完成路由及快取控制查核後，使用 `--live --reviews-sha256 SHA256`。缺少或不符的摘要將阻止線上呼叫。未綁定複核摘要的稽核無法通過。
+
+1. `cohort projects.csv PROJECTS_SHA` 檢查已審核清單。欄位順序為 `project_group,repository,commit_sha,upstream_family,template_family,license,data_use_approved,prior_exposure,domain,reviewer_1,reviewer_2,split,exclusion_reason`。使用 GitHub HTTPS 網址、40 位小寫提交雜湊、兩位不同審查者、yes 授權、no 曝光、空白排除原因，分組限 development、diagnostic、holdout。每一共同來源或共用範本只保留一個代表，無範本者用專案專屬代碼。工具無法代替授權查證與人工審查。
+2. `seal projects.csv PROJECTS_SHA cases.json CASES_SHA sealed` 讀取私有 JSON。以 `revision`、`config_sha256`、`models`（後端名稱對應每批題數）和 `panels`（所有 holdout 代碼對應一個面板）組成。面板含 `source`、`declaration`、選填 `extension`（預設 .py，亦支援 .js、.ts、.jsx、.tsx、.mjs、.cjs）及 `items`。每題含 `name,goal,asset,attacker,boundary,test,failure,truth`，限 pass 的 failure 為空字串。預先實跑斷言並另存證明，人工去除答案提示。只交付 blind.json 與其摘要給執行者，隔離 protocol.json 與原始資料。
+3. `run blind.json BLIND_SHA config.yaml CONFIG_SHA history.json HISTORY_SHA trial` 預設使用固定假回答演練，不執行目標或測試程式。明確設定檔只列三位 whitebox_verifier 代理，各模型指定不同的 calibration_backend、可用憑證環境變數與 8192 輸出上限，停用本機快取及備援。設定 retry_invalid_output 為 5，max_model_calls 為每專案上限。演練使用測試用環境變數。須取得授權並使用乾淨且相符的提交。先檢查各面板首批額度，再做三次額外預檢。摘要的呼叫、費用不含預檢，缺少價格或用量時費用為 null。
+4. 歷史檔是歷次回應 ID 摘要的 JSON 陣列，確實沒有紀錄才用空陣列。依序執行，勿讓多輪共用相同的歷史快照。成功後封存更新的 history.json。若中止，請先比對代理端紀錄並將 attempts.jsonl 中的新識別碼摘要及漏記請求併入歷史，保留該輪失敗紀錄。演練與正式歷史分開。
+5. `audit protocol.json PLAN_SHA blind.json BLIND_SHA history.json HISTORY_SHA trial/evidence.json EVIDENCE_SHA trial/attempts.jsonl LEDGER_SHA` 使用執行前的歷史檔，檢查題包、預檢、回應重播、逐批紀錄與最終有效票，套用前述門檻。收據保存提示與回答的摘要，查核原始引文仍需另存受控原文。演練證據一律拒收。範例見 `tests/test_calibration_trial.py`。

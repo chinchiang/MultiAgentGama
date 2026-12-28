@@ -454,3 +454,38 @@ def test_failed_check_models_line_shows_attempt_budget_from_num_retries(tmp_path
     ok_line = next(ln for ln in lines if ln.startswith("deepseek "))
     assert "up to 3 attempts" in failed_line and "最多 3 次嘗試" in failed_line, failed_line
     assert "attempt" not in ok_line and "嘗試" not in ok_line, ok_line
+
+
+def test_calibration_requires_fresh_attested_backend_on_probe_and_run(tmp_path, monkeypatch, fake_live):
+    """校準預檢及實際請求都要核對後端與快取，不洩漏回應識別碼。
+    Check backend and cache on probes and live requests without exposing response IDs."""
+    from vibeharness.core.llm_gateway import LLMGateway, LLMGatewayError
+    from vibeharness.core.model_check import check_models
+
+    cfg = load_config()
+    cfg["models"]["glm"].update(calibration_backend="GLM-5.4", fallback_model=None)
+    cfg["agents"] = {"whitebox_verifier_glm": {"model_alias": "glm"}}
+    fake_live(lambda *_: "ok")
+    fake = _ModelAwareLiteLLM([])
+    headers = {"x-litellm-model-name": "GLM-5.3", "x-litellm-cache-hit": "false"}
+
+    def complete(**kwargs):
+        reply = fake.completion(**kwargs)
+        reply.id = _LEAKED_KEY
+        reply._hidden_params = {"additional_headers": headers}
+        return reply
+
+    monkeypatch.setattr("vibeharness.core.transport.litellm", SimpleNamespace(completion=complete))
+    gw = LLMGateway(write_config(tmp_path, cfg), execution_mode="live")
+    assert not check_models(gw)[0].ok
+    headers["x-litellm-model-name"] = "GLM-5.4"
+    headers.pop("x-litellm-cache-hit")
+    assert not check_models(gw)[0].ok
+    headers["x-litellm-cache-hit"] = "true"
+    assert not check_models(gw)[0].ok
+    headers["x-litellm-cache-hit"] = "false"
+    assert check_models(gw)[0].ok
+    with pytest.raises(LLMGatewayError) as exc:
+        gw.generate("whitebox_verifier_glm", "system", "question", json_output=False)
+    assert _LEAKED_KEY not in str(exc.value)
+    assert all(c["num_retries"] == 0 and "no-store" in c["extra_headers"]["Cache-Control"] for c in fake.calls)

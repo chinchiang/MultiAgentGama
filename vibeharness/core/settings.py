@@ -312,7 +312,7 @@ _DISCOVERED_SENSITIVE_GLOBAL_KEYS = frozenset({
     "sandbox_provider", "sandbox_node_provider", "cache_dir",
     # 採信哪些宣告文件是操作者的決定，不是目標的（#431，docs/adr/0003）
     # Which declaration documents count is the operator's decision, not the target's (#431, docs/adr/0003)
-    "trust_boundary_docs",
+    "trust_boundary_docs", "tiered_verification",
 })
 _DISCOVERED_SENSITIVE_GLOBAL_PREFIXES = ("docker_", "node_")
 # 套件內的預設設定沒寫、但 harness 有內建預設值的鍵 ／ keys the bundled config omits but the harness defaults
@@ -327,7 +327,9 @@ _DISCOVERED_ALLOWED_GLOBAL_VALUES: Dict[str, Any] = {
 # Keys of models.<alias> that decide the destination or the credentials: the endpoint, the key's environment
 # variable, the AWS profile / region, and extra_params, which is passed straight to litellm
 _DISCOVERED_SENSITIVE_MODEL_KEYS = frozenset({"api_base", "base_url", "api_key_env", "aws_profile_name", "aws_region_name",
-                                              "extra_params"})
+                                              "extra_params", "verifier_json_schema", "classification_batch_size",
+                                              "classification_tokens_per_test", "classification_p95_tokens_per_test",
+                                              "classification_concurrency", "calibration_backend", "classification_recovery_effort"})
 # models.<alias> 裡決定「送到哪個模型」的鍵：litellm 的模型字串本身就帶供應商路由（例如 openai/...），換掉它就能把
 # 套件內設定的金鑰送到另一家供應商，所以自動發現的設定檔只能沿用同一別名的內建值
 # Keys of models.<alias> that decide which model is called: a litellm model string carries the provider routing itself
@@ -580,11 +582,13 @@ KNOWN_GLOBAL_KEYS = frozenset({
     "mutation_min_score", "mutation_testing", "mutation_timeout_seconds", "node_bin", "per_test_timeout_seconds",
     "python_paths", "retry_invalid_output", "sandbox_max_copy_mb", "sandbox_memory_mb", "sandbox_node_provider", "sandbox_provider",
     "sandbox_timeout_seconds",
-    "timeout_seconds", "trust_boundary_docs",
+    "timeout_seconds", "trust_boundary_docs", "tiered_verification",
 })
 KNOWN_MODEL_KEYS = frozenset({
     "model", "fallback_model", "provider", "api_key_env", "api_base", "base_url", "aws_profile_name", "aws_region_name",
     "extra_params", "max_output_tokens", "price_per_million_input", "price_per_million_output", "send_temperature",
+    "verifier_json_schema", "classification_batch_size", "classification_tokens_per_test",
+    "classification_p95_tokens_per_test", "classification_concurrency", "calibration_backend", "classification_recovery_effort",
 })
 KNOWN_AGENT_KEYS = frozenset({"model_alias", "name", "focus", "role", "temperature"})
 
@@ -752,6 +756,9 @@ class GatewaySettings:
     cache_only: bool
     models: Mapping[str, Any]  # 唯讀，形狀與設定檔相同 ／ read-only, the same shape as the config file
     agents: Mapping[str, Any]
+
+    tiered_verification: bool = False
+    schema_verifiers: FrozenSet[str] = frozenset()
 
     def alias_for(self, agent_id: str) -> str:
         """代理的模型別名；沒有 model_alias（或為 null）的代理是 UNCONFIGURED_ALIAS（hybrid 模擬、live 失敗）。
@@ -936,6 +943,10 @@ def load_settings(path: str, *, origin: Origin, overrides: Optional[Overrides] =
         scope = replace(scope, changed_since=overrides.changed_since)
     if overrides.cache_dir:
         gateway = replace(gateway, cache_dir=os.path.abspath(overrides.cache_dir))
+    if any("calibration_backend" in info for info in gateway.models.values()):
+        if gateway.cache_dir or gateway.execution_mode != "live":
+            raise ConfigError(bi("後端校準需要線上模式並停用本機快取",
+                                 "calibration_backend requires live mode without local caching"))
     if prepare_cache and gateway.cache_dir:
         gateway = replace(gateway, cache_dir=prepare_cache_dir(gateway.cache_dir))
     if overrides.cache_only:
@@ -991,7 +1002,12 @@ def _gateway_settings(g: Dict[str, Any], models: Dict[str, Any], agents: Dict[st
     max_output_tokens = _setting_or_default(g, "max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS)
     number(max_output_tokens, "global.max_output_tokens", minimum=1, integer=True)
     _validate_models_and_agents(models, agents, retry_invalid_output)
+    tiered = g.get("tiered_verification", False)
+    if not isinstance(tiered, bool):
+        raise ConfigError(bi("global.tiered_verification 必須是布林值", "global.tiered_verification must be boolean"))
     return GatewaySettings(
+        tiered_verification=tiered,
+        schema_verifiers=frozenset(alias for alias, info in models.items() if info.get("verifier_json_schema")),
         execution_mode=execution_mode, max_model_calls=max_model_calls, max_concurrent_calls=max_concurrent_calls,
         retry_invalid_output=retry_invalid_output, timeout_seconds=timeout_seconds, max_retries=max_retries,
         max_output_tokens=max_output_tokens, cache_dir=cache_dir, cache_only=False,
@@ -1095,6 +1111,35 @@ def _validate_models_and_agents(models: Dict[str, Any], agents: Dict[str, Any], 
         # extra_params is merged into the request after temperature is left out, so a temperature there would put it
         # back: the two settings contradict each other (#429 review)
         extra = info.get("extra_params")
+        if "calibration_backend" in info:
+            backend = info["calibration_backend"]
+            if fallback or not isinstance(backend, str) or not re.fullmatch(r"[A-Za-z0-9._/-]{1,128}", backend):
+                raise ConfigError(bi("校準需要單一後端名稱且不得設定備援",
+                                     "calibration_backend requires one backend name and no fallback_model"))
+        if "classification_batch_size" in info:
+            number(info["classification_batch_size"], f"models.{alias}.classification_batch_size",
+                   minimum=1, maximum=5, integer=True)
+        if "classification_recovery_effort" in info:
+            if (info["classification_recovery_effort"] != "low" or fallback or not isinstance(extra, Mapping)
+                    or extra.get("reasoning_effort") not in ("medium", "high")):
+                raise ConfigError(bi("單題復原限低推理、一般推理為中或高，且不可備援",
+                                     "classification_recovery_effort must be low with medium or high baseline effort and no fallback_model"))
+        if "classification_concurrency" in info:
+            number(info["classification_concurrency"], f"models.{alias}.classification_concurrency",
+                   minimum=1, integer=True)
+        if "classification_p95_tokens_per_test" in info:
+            number(info["classification_p95_tokens_per_test"], f"models.{alias}.classification_p95_tokens_per_test",
+                   minimum=1, integer=True)
+        if "classification_tokens_per_test" in info:
+            number(info["classification_tokens_per_test"], f"models.{alias}.classification_tokens_per_test",
+                   minimum=1, integer=True)
+        native = info.get("verifier_json_schema", False)
+        if not isinstance(native, bool):
+            raise ConfigError(bi(f"models.{alias}.verifier_json_schema 必須是布林值",
+                                 f"models.{alias}.verifier_json_schema must be boolean"))
+        if native and isinstance(extra, Mapping) and "response_format" in extra:
+            raise ConfigError(bi(f"models.{alias}.verifier_json_schema 與 extra_params.response_format 不可同時設定",
+                                 f"models.{alias}.verifier_json_schema conflicts with extra_params.response_format"))
         if not sends_temperature(info) and isinstance(extra, Mapping) and "temperature" in extra:
             raise ConfigError(bi(f"models.{alias}.send_temperature 是 false，extra_params 卻設了 temperature；請刪掉其中一個",
                                  f"models.{alias}.send_temperature is false but extra_params sets temperature; "

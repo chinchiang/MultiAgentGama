@@ -16,8 +16,9 @@ about the pool, the order, cancellation or failure booking."""
 import logging
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
+from functools import partial
 from types import MappingProxyType
 from typing import (
     Any, Callable, Dict, Generic, List, Mapping, NamedTuple, Optional, Sequence, Tuple, TypeVar, Union, cast,
@@ -120,6 +121,7 @@ class AgentCall:
     # The kind of this call: ask hands it to the gateway, which writes it into every call record and every request
     # sent to the transport
     kind: Optional[CallKind] = None
+    singleton: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,6 +142,9 @@ class AgentReply:
     # How many items of the answer's list were dropped as unusable (those that are not objects plus objects that do not
     # fit the schema); the same count the gateway writes into the call record, which the gate reads (#406)
     dropped: int = 0
+    split_retry_available: bool = False
+    retries_used: int = 0
+    truncated: bool = False
 
     @property
     def simulated(self) -> bool:
@@ -194,7 +199,9 @@ def _system_prompt(channels: Tuple[Channel, ...], system: Tuple[str, str], nonce
 
 
 def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, str], prompt: Sequence[Part],
-        context: Any = None) -> AgentReply:
+        context: Any = None, *, split_on_length: bool = False, single_attempt: bool = False,
+        split_child: bool = False, purpose: str = "initial",
+        claim_retry: Optional[Callable[[int], bool]] = None) -> AgentReply:
     """依 `call` 的宣告為 `agent_id` 問一次模型，回傳對應好的 items。
     Asks the model once for `agent_id` as `call` declares it and returns the mapped items."""
     simulated = call.simulated
@@ -203,11 +210,13 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
                               json_output=True,
                               schema=call.schema,
                               simulated=(lambda alias: simulated(agent_id, alias)) if simulated else None,
-                              kind=call.kind)
-    if not answer.usable:
+                              kind=call.kind, split_on_length=split_on_length, single_attempt=single_attempt,
+                              split_child=split_child, purpose=purpose, claim_retry=claim_retry, singleton=call.singleton)
+    if not answer.usable and answer.mode != "partial":
         # 重問後仍無法使用：閘道已經記成 invalid 呼叫，這裡沒有 items 可對應
         # Still unusable after the re-asks: the gateway booked an invalid call, and there are no items to map
-        return AgentReply(status=answer.mode, model_name=answer.model or None)
+        return AgentReply(status=answer.mode, model_name=answer.model or None, retries_used=answer.retries_used,
+                          truncated=answer.truncated)
     ctx = CallContext(context, simulated=answer.simulated, model_name=None if answer.simulated else answer.model)
     try:
         items, dropped = _usable_items(call, answer.data, ctx)
@@ -220,7 +229,8 @@ def ask(gateway: LLMGateway, call: AgentCall, agent_id: str, system: Tuple[str, 
         # 回答已經到手（閘道記下了 live 或 simulated 紀錄）：標明是處理回答時失敗 ／ The answer arrived (the gateway
         # booked a live or simulated record): mark the failure as one while handling the answer
         raise AnswerHandlingError(e) from e
-    return AgentReply(status=answer.mode, items=mapped,
+    return AgentReply(status=answer.mode, items=mapped, retries_used=answer.retries_used,
+                      split_retry_available=answer.mode == "partial",
                       fields=MappingProxyType(dict(answer.data)), model_name=ctx.model_name, dropped=dropped)
 
 
@@ -427,6 +437,7 @@ def ask_batch(
     *,
     agent_id: Union[str, Callable[[_T], str]],
     label: Union[Tuple[str, str], Callable[[_T], Tuple[str, str]]],
+    bisect: Optional[Callable[[_T], Optional[Tuple[_T, _T]]]] = None,
 ) -> List[AgentReply]:
     """對 `items` 裡的每一項建立呼叫輸入並執行 `ask()`，以 `fan_out`（`fallback=NO_REPLY`）並行執行並依序回傳
     `AgentReply` 清單。`call`、`agent_id` 與 `label` 可以是固定值或依 item 計算的函式。
@@ -437,15 +448,119 @@ def ask_batch(
         return []
     calls: List[Call[AgentReply]] = []
     batch_logger: Optional[logging.Logger] = None
-    for item in items:
+    # 分類重試共用扣除所有首批後的餘額。閘道仍對每次真正送出的請求執行總額限制。
+    # Share only the surplus after all initial batches. The gateway still enforces the actual request cap.
+    limit = gateway.max_model_calls
+    surplus = 0 if limit is None else limit - gateway.live_calls_attempted - len(items)
+    lock = threading.Lock()
+
+    def claim_retry(count: int) -> bool:
+        nonlocal surplus
+        with lock:
+            if surplus < count:
+                return False
+            surplus -= count
+            return True
+
+    # 先替各首批保留拆半額度，再讓子批競爭剩餘的重試次數。
+    # Reserve first splits across batches before children compete for deeper retries.
+    defer_splits = gateway.retry_invalid_output >= 4 and (surplus >= 4 or (surplus == 3 and len(items) > 2))
+    splits: List[Optional[Callable[[], AgentReply]]] = [None] * len(items)
+
+    triples: List[Optional[Tuple[_T, _T, _T]]] = [None] * len(items)
+    sweeps: set[int] = set()
+
+    def finish_split(ic: AgentCall, ia: str, halves: Tuple[_T, _T], reply: AgentReply,
+                     claim: Optional[Callable[[int], bool]], pos: int) -> AgentReply:
+        # 只合併已對應且帶來源的發現與投票。每半的成敗獨立寫入紀錄。
+        # Join mapped, attributed drafts or votes only. Both halves retain their own call records.
+        # 每個首批的末段請求依序執行，共用一次額外重問，仍需取得全域額度。
+        # Final subgroups run sequentially per parent. Share one extra retry, subject to the run budget.
+        fifth_available = gateway.retry_invalid_output == 5
+
+        def claim_fifth(count: int) -> bool:
+            nonlocal fifth_available
+            if not fifth_available or count != 1 or (claim and not claim(count)):
+                return False
+            fifth_available = False
+            return True
+
+        def ask_part(part: _T, *, defer: bool = False, final: bool = False) -> AgentReply:
+            sub = prepare(part)
+            child_call = call(part) if callable(call) else ic
+            prompt = list(sub.prompt)
+            if final:
+                if pending == 2:
+                    prompt.append(
+                        "\nBoth groups ran out of usable output. Do not recompute the reported values or "
+                        "simulate the implementation. Check the actual contract and security impact for each "
+                        "assertion. Reuse analysis of shared boundaries but judge each test independently. "
+                        "If evidence is insufficient, vote unsure. Keep reasons under ten words."
+                    )
+                else:
+                    prompt.append(
+                        "\nRestart indices at 0 for this group. Do not recompute the reported values. "
+                        "Check the contract and security impact of each assertion independently. "
+                        "Keep reasons under ten words. If evidence is insufficient, vote unsure."
+                    )
+                prompt.append("\nReturn compact valid JSON for every index. Use the shortest sufficient evidence.")
+            return ask(gateway, child_call, ia, system=sub.system, prompt=prompt, context=sub.context,
+                       split_child=True, split_on_length=defer, single_attempt=final and not fifth_available,
+                       purpose="final" if final else "split", claim_retry=claim_fifth if final else claim)
+
+        triple = triples[pos]
+        if pos in sweeps and triple:
+            pending = 1
+            votes = tuple(vote for part in triple for vote in ask_part(part, final=True).items)
+            return AgentReply(status="split", items=votes, model_name=reply.model_name,
+                              split_retry_available=fifth_available)
+
+        # 至少一半可再拆時，先各問一次，讓唯一失敗的半批使用剩餘兩次額度。
+        # When either half can split, try each once and pool the two remaining slots for a lone failure.
+        defer = (ic.kind == CallKind.HARDENING and gateway.retry_invalid_output >= 4
+                 and bisect is not None and any(bisect(part) is not None for part in halves))
+        children = [ask_part(half, defer=defer) for half in halves]
+        pending = sum(child.status == "split" for child in children)
+        drafts: List[Any] = []
+        for half, child in zip(halves, children, strict=True):
+            if child.status == "split":
+                # 另一半可能已用掉一次逾時重試，不能重複分配。
+                # A sibling may already have spent a slot on a timeout.
+                parts = bisect(half) if pending == 1 and bisect and not any(c.retries_used for c in children) else None
+                # 半批延後處理時已保留一格，再拆才需要第二格。
+                # A deferred half already holds one slot. Only a further split needs a second.
+                if parts and claim and not claim(1):
+                    parts = None
+                for part in parts or (half,):
+                    drafts.extend(ask_part(part, final=True).items)
+            else:
+                drafts.extend(child.items)
+        return AgentReply(status="split", items=tuple(drafts), model_name=reply.model_name,
+                          split_retry_available=fifth_available and ic.kind == CallKind.HARDENING)
+
+    for position, item in enumerate(items):
         item_call = call(item) if callable(call) else call
         item_agent = agent_id(item) if callable(agent_id) else agent_id
         if batch_logger is None and item_call.logger is not None:
             batch_logger = item_call.logger
 
-        def _run_one(item: _T = item, ic: AgentCall = item_call, ia: str = item_agent) -> AgentReply:
+        def _run_one(item: _T = item, ic: AgentCall = item_call, ia: str = item_agent,
+                     pos: int = position) -> AgentReply:
             inp = prepare(item)
-            return ask(gateway, ic, ia, system=inp.system, prompt=inp.prompt, context=inp.context)
+            claim = claim_retry if ic.kind == CallKind.HARDENING and limit is not None else None
+            halves = bisect(item) if bisect else None
+            reply = ask(gateway, ic, ia, system=inp.system, prompt=inp.prompt, context=inp.context,
+                        split_on_length=halves is not None, claim_retry=claim)
+            if reply.status != "split" or halves is None:
+                return reply
+            if defer_splits and claim is not None:
+                if reply.truncated and bisect and not bisect(halves[0]):
+                    pair = bisect(halves[1])
+                    if pair and not any(bisect(part) for part in pair):
+                        triples[pos] = (halves[0], *pair)
+                splits[pos] = partial(finish_split, ic, ia, halves, reply, claim, pos)
+                return reply
+            return finish_split(ic, ia, halves, reply, claim, pos)
 
         calls.append(Call(
             agent_id=item_agent,
@@ -453,9 +568,23 @@ def ask_batch(
             run=_run_one,
             kind=item_call.kind,
         ))
-    return fan_out(
-        gateway, calls, fallback=NO_REPLY, logger=batch_logger or logging.getLogger("VibeHarness.AgentCall")
-    )
+    logger = batch_logger or logging.getLogger("VibeHarness.AgentCall")
+    replies = fan_out(gateway, calls, fallback=NO_REPLY, logger=logger)
+    pending = {i: replace(calls[i], run=run) for i, run in enumerate(splits) if run is not None}
+    # 同一模型多批截斷，額度不足以每批再拆一次時，依原順序加一格直接問三個單題。
+    # For competing triples on one model, spend one extra slot per sweep in input order if not all can split twice.
+    contenders = [i for i in pending if triples[i] and replies[i].model_name]
+    if contenders and len(contenders) == len(pending) and len({replies[i].model_name for i in contenders}) == 1:
+        if len(contenders) > 1 and 0 < surplus < 2 * len(contenders):
+            for i in contenders:
+                if not claim_retry(1):
+                    break
+                sweeps.add(i)
+    if pending:
+        recovered = fan_out(gateway, list(pending.values()), fallback=NO_REPLY, logger=logger)
+        for i, result in zip(pending, recovered, strict=True):
+            replies[i] = result
+    return replies
 
 
 def fan_out(gateway: LLMGateway, calls: Sequence[Call[_T]], *, fallback: _T, logger: logging.Logger) -> List[_T]:

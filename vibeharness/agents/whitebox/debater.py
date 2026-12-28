@@ -9,14 +9,14 @@ from vibeharness.core.agent_call import (
     AgentCall, AgentInput, AgentReply, CallKind, Channel, Content, Part, PlannedCalls, Untrusted, ask_batch,
     scenario_count,
 )
-from vibeharness.core.model_output import OutputSchema
+from vibeharness.core.model_output import OutputSchema, VERIFIER_VERDICTS
 from vibeharness.core.votes import voting_call
 
 logger = logging.getLogger("VibeHarness.Debater")
 
 VERIFIER_PREFIX = "whitebox_verifier_"
 # 驗證者的裁決詞彙 ／ The verifiers' verdict vocabulary
-_VERDICTS = ("confirm", "reject", "unsure")
+_VERDICTS = VERIFIER_VERDICTS
 
 
 class MultiModelDebater:
@@ -156,7 +156,24 @@ class MultiModelDebater:
         asked_models: List[set[str]] = [set() for _ in findings]
         voted_models = [set(authors) for authors in reporter_models]
         any_simulated = False
-        if jobs:
+        # 每一項的前兩位合格驗證者先投票。只有確認已過全體半數才可略過後續批次。
+        # Start with two eligible voters per finding. Only a confirmed full-panel majority can stop early.
+        remaining: List[tuple[str, List[int]]] = []
+        totals = [len(votes[i]) for i in range(len(findings))]
+        if self.gateway.settings.tiered_verification:
+            first: List[tuple[str, List[int]]] = []
+            for agent_id, indices in jobs:
+                early: List[int] = []
+                late: List[int] = []
+                for i in indices:
+                    (early if totals[i] - len(votes[i]) < 2 else late).append(i)
+                    totals[i] += 1
+                if early:
+                    first.append((agent_id, early))
+                if late:
+                    remaining.append((agent_id, late))
+            jobs = first
+        while jobs:
             # 驗證者是彼此獨立的模型，所以它們的呼叫並行執行。一個當掉的批次不能丟掉其他所有批次（已經付費的）票：
             # ask_batch（透過 fan_out）把它記成無效呼叫（這些票是缺漏，而不是 "unsure"）；live 模式的失敗仍會往上傳遞，讓執行大聲地失敗。
             # Verifiers are independent models, so their calls run concurrently. A crashed batch must not discard every
@@ -178,6 +195,14 @@ class MultiModelDebater:
                     if model not in voted_models[idx]:
                         votes[idx].append(vote)
                         voted_models[idx].add(model)
+            if not remaining:
+                break
+            settled = {i for i, vs in votes.items()
+                       if 2 * sum(v.verdict in ("confirm", "corroborated") for v in vs) > totals[i]
+                       and sum(v.verdict == "confirm" for v in vs) >= 2}
+            jobs = [(agent, [i for i in indices if i not in settled]) for agent, indices in remaining
+                    if any(i not in settled for i in indices)]
+            remaining = []
 
         # 只有驗證者真實、可用的裁決才算驗證；仍有驗證批次被分派卻全數失敗時，單靠佐證不算驗證。
         # 但若沒有任何待驗證批次是因為每個非模擬發現都已被全部其他模型獨立佐證（例如雙模型 100% 同意），
@@ -276,8 +301,10 @@ class MultiModelDebater:
         system_prompt = (
             f"You are an independent code-review verifier (model: {alias}).\n"
             "Other AI reviewers reported the findings below. You did not write them. For each one, decide from the "
-            "code whether the defect is real: 'confirm' (the code really has it), 'reject' (the code does not have it, "
-            "or the claim is not supported by the code shown), or 'unsure' (the code shown is insufficient).\n\n"
+            "code whether the defect is real. Use only these JSON string verdicts: 'confirm' when evidence "
+            "establishes the defect, 'reject' only when counterevidence rules it out, 'unsure' when evidence is "
+            "insufficient. A missing contract, dependency or operational measurement needed to decide a claim "
+            "calls for 'unsure'. Absence of proof is not counterevidence. Return one vote per index.\n\n"
             "Output a JSON object:\n"
             "{\n"
             '  "verdicts": [{"index": 0, "verdict": "confirm" | "reject" | "unsure", "reason": "one sentence"}]\n'

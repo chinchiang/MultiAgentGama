@@ -230,8 +230,17 @@ def summary_json(
     sandbox_policy: Optional[Dict[str, Any]],
 ) -> str:
     """從完整報告的摘要投影 CLI 欄位。 ／ Project the CLI fields from the complete audit summary."""
+    from vibeharness.core.models import model_usage
     counts = count_model_calls(summary.agent_calls)
+    attempts = [c for c in summary.agent_calls if not c.cached and c.mode in ("live", "invalid", "retried")]
+    usage = model_usage(attempts)
     payload = {
+        "usage": {
+            "attempts": len(attempts), "prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
+            "reasoning_tokens": usage.reasoning_tokens, "known_cost_usd": usage.cost_usd,
+            "unpriced_attempts": sum(c.cost_usd is None for c in attempts),
+            "missing_token_counts": sum(c.prompt_tokens is None or c.completion_tokens is None for c in attempts),
+        },
         "tool": "vibeharness",
         "version": __version__,
         "verdict": summary.overall_status,
@@ -245,6 +254,7 @@ def summary_json(
         "inconclusive_reasons": list(summary.inconclusive_reasons),
         # 沒有前綴的算全部，new_ 只算決定判定的新項目（#233） ／ Unprefixed is all, new_ only the new ones that decide
         # the Verdict (#233)
+        "functional_failures": getattr(summary, "blackbox_functional_failures", 0),
         "hardening_recommendations": summary.blackbox_hardening_recommendations,
         "new_hardening_recommendations": summary.new_blackbox_hardening_recommendations,
         # 每個缺的套件擋下幾個測試，多的在前；沒有時是 {}（#372） ／ How many tests each missing package stopped, most
@@ -400,6 +410,9 @@ class ReportGenerator:
             else bi("0 — 不是資安突破，但判定至少是 NEEDS_FIXES", "0 — not Breaches, but the Verdict is NEEDS_FIXES or worse")
         md.append(f"| **{bi('黑箱強化建議（不是資安突破）', 'Black-Box Hardening Recommendations (not Breaches)')}** | "
                   f"{hardening} | {hardening_target} |")
+        if summary.blackbox_functional_failures:
+            md.append(f"| **{bi('黑箱功能契約失敗', 'Black-box functional contract failures')}** | "
+                      f"`{summary.blackbox_functional_failures}` | 0 |")
         md.append(f"| **{bi('黑箱測試失敗（未分類）', 'Black-Box Tests Failed (unclassified)')}** | `{summary.blackbox_tests_failed}` | "
                   f"{bi('0 — 失敗的攻擊腳本需人工審查', '0 — failing attack scripts need manual review')} |")
         hits = _new_and_known(summary, KnownProblemKind.STATIC, "個新的 HIGH+", "HIGH+ new")
@@ -495,6 +508,11 @@ class ReportGenerator:
             for f in debate_result.disputed_findings:
                 md.append(f"- [{f.severity.value}] {self._inline(f.title)} ({bi('發現者', 'Identified by')} {self._inline(f.reviewer_name)}) — {self._votes(f)}")
 
+        for f in debate_result.confirmed_findings + debate_result.disputed_findings:
+            if f.related_finding_ids:
+                md.append(f"- {self._code_span(f.finding_id)} {bi('同一算式的獨立回報', 'Separate reports of this expression')} "
+                          f"{self._code_span(', '.join(f.related_finding_ids))}")
+
         md.append(f"\n{HEADING_WHITEBOX_RESULTS}")
         if whitebox_results:
             md.append(WHITEBOX_TABLE_HEADER)
@@ -547,6 +565,7 @@ class ReportGenerator:
                 kind = r.blackbox_failure_kind
                 status_icon = (OUTCOME_VULNERABLE if kind is KnownProblemKind.BREACH
                                else OUTCOME_HARDENING if kind is KnownProblemKind.HARDENING_RECOMMENDATION
+                               else bi("功能失敗", "Functional failure") if r.is_blackbox_functional_failure
                                else self._status_label(r.status))
                 md.append(f"| {self._cell_code(r.test_id)} | {r.test_type} | {status_icon} | `{r.duration_seconds}s` | {self._cell(r.failure_reason) or bi('邊界已防禦', 'Boundary defended')} |")
 
@@ -605,7 +624,7 @@ class ReportGenerator:
         產生的測試程式碼原樣儲存，讓一次執行可被稽核、其測試可被重新執行。
         Machine-readable report with the same content as the Markdown one (provenance and cross-run fingerprints included).
         Generated test code is stored verbatim, so a run can be audited and its tests re-executed."""
-        payload = {
+        payload: dict[str, Any] = {
             "tool": "vibeharness-mas",
             # 欄位更名／移除或語意改變時遞增；新增欄位則保持版本不變
             # Bump when a field is renamed/removed or its meaning changes; additions keep the version
@@ -621,6 +640,18 @@ class ReportGenerator:
             "blackbox_test_results": [r.model_dump() for r in blackbox_results],
             "blackbox_generated_tests": [t.model_dump() for t in blackbox_tests or []],
         }
+        for result in payload["whitebox"]["test_results"] + payload["blackbox_test_results"]:
+            for vote in result["hardening_votes"]:
+                if vote["basis"] != "conflict":
+                    vote.pop("opposing_source")
+                    vote.pop("opposing_quote")
+        for group in ("confirmed_findings", "disputed_findings"):
+            for finding in payload["whitebox"]["debate"][group]:
+                for vote in finding.get("verification_votes", []):
+                    vote.pop("opposing_source", None)
+                    vote.pop("opposing_quote", None)
+                if not finding.get("related_finding_ids"):
+                    finding.pop("related_finding_ids", None)
         annotate_report_payload(
             payload, target_path, summary.static_findings, debate_result.confirmed_findings,
             whitebox_results, blackbox_results, threat_model.threats,

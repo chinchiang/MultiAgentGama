@@ -1,0 +1,2329 @@
+"""專案來源審查與實跑斷言的回歸。
+Regression tests for project provenance and executable assertions."""
+import csv
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import zipfile
+
+import pytest
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def sample(folder, sources=None):
+    table = folder / "registry.csv"
+    fields = ("project_group repository commit_sha upstream_family template_family license data_use_approved "
+              "prior_exposure domain reviewer_1 reviewer_2 split exclusion_reason").split()
+    with table.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(fields)
+        w.writerow(["example", "https://github.com/acme/example", "a" * 40, "acme/example", "", "MIT",
+                    "pending", "unknown", "", "", "", "development", "review required"])
+    files = sources or {"answer.py": b"def answer(n):\n    return n + 1\n",
+             "test_answer.py": b"from answer import answer\n\ndef test_it():\n    assert answer(3) == 4\n"}
+    files = dict(sorted(files.items()))
+    entries = []
+    with zipfile.ZipFile(folder / "example.zip", "w") as z:
+        z.comment = b"a" * 40
+        for name, raw in files.items():
+            z.writestr("example-" + "a" * 40 + "/" + name, raw)
+            oid = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest()
+            entries.append(dict(name=name, mode=33188, type="blob", oid=oid))
+    while any("/" in e["name"] for e in entries):
+        prefix = max((e["name"] for e in entries), key=lambda name: name.count("/")).rsplit("/", 1)[0]
+        children = [e for e in entries if e["name"].startswith(prefix + "/")]
+        data = b"".join(f'{e["mode"]:o} '.encode() + e["name"].split("/")[-1].encode()
+                        + bytes([0]) + bytes.fromhex(e["oid"]) for e in children)
+        subtree = hashlib.sha1(f"tree {len(data)}".encode() + bytes([0]) + data, usedforsecurity=False)
+        entries = [e for e in entries if e not in children]
+        entries.append(dict(name=prefix, mode=16384, type="tree", oid=subtree.hexdigest()))
+        entries.sort(key=lambda e: e["name"] + ("/" if e["type"] == "tree" else ""))
+    tree = b"".join(f'{e["mode"]:o} '.encode() + e["name"].encode() + b"\0" + bytes.fromhex(e["oid"]) for e in entries)
+    tree_id = hashlib.sha1(f"tree {len(tree)}\0".encode() + tree, usedforsecurity=False).hexdigest()
+    record = dict(nameWithOwner="acme/example", isPrivate=False, isArchived=False, isDisabled=False,
+                  isTemplate=False, isFork=False, parent=None, templateRepository=None, licenseInfo={"spdxId": "MIT"},
+                  object={"oid": "a" * 40, "tree": {"oid": tree_id, "entries": entries}})
+    pins = folder / "pins.json"
+    pins.write_text(json.dumps({"example": record}))
+    return table, pins
+
+
+def run(folder, files, name="review"):
+    table, pins = files
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(folder), str(folder / name)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return json.loads((folder / name / "review.json").read_text())["example"]
+
+
+def test_verified_files_are_not_project_approval(tmp_path):
+    """確認版本與檔案內容不代表審查通過。
+    Verified contents do not imply approval."""
+    row = run(tmp_path, sample(tmp_path))
+    assert row["tree_match"] and row["verified_files"] == 2
+    assert {"permission", "exposure", "reviewers", "template"} <= set(row["blockers"])
+    assert row["eligible"] is False
+
+
+def test_upstream_literal_and_target_are_linked(tmp_path):
+    """期望值只能來自獨立測試，且必須能定位受測函式。
+    Expectations must come from a separate test linked to an implementation."""
+    row = run(tmp_path, sample(tmp_path))
+    case, = row["assertions"]
+    assert case["args"] == [3] and case["expected"] == 4
+    assert (case["source"], case["test"], case["line"]) == ("answer.py", "test_answer.py", 4)
+    assert case["status"] == "unexecuted" and not row["eligible"]
+
+
+@pytest.mark.parametrize("failure", ["spoof", "duplicate", "traversal", "directory", "depth", "revision", "fork"])
+def test_unverified_source_never_supplies_a_case(tmp_path, failure):
+    """拒用內容遭竄改、越界或分支不明的封存檔。
+    Never source assertions from tampered, unsafe or forked archives."""
+    table, pins = sample(tmp_path)
+    path = tmp_path / "example.zip"
+    if failure == "fork":
+        pins.write_text(pins.read_text().replace('"isFork": false', '"isFork": true'))
+    else:
+        with zipfile.ZipFile(path) as z:
+            files = [(name, z.read(name)) for name in z.namelist()]
+        with zipfile.ZipFile(path, "w") as z:
+            z.comment = b"a" * 40 if failure != "revision" else b"b" * 40
+            for name, raw in files:
+                z.writestr(name, raw.replace(b"n + 1", b"n + 2") if failure == "spoof" else raw)
+            if failure == "duplicate":
+                with pytest.warns(UserWarning):
+                    z.writestr(*files[0])
+            elif failure == "traversal":
+                z.writestr("example-" + "a" * 40 + "/../outside", b"x")
+            elif failure == "directory":
+                z.writestr("example-" + "a" * 40 + "/../", b"")
+            elif failure == "depth":
+                z.writestr("example-" + "a" * 40 + "/" + "x/" * 110 + "file", b"x")
+    row = run(tmp_path, (table, pins))
+    assert not row["assertions"] and not row["eligible"]
+    assert {"origin", "archive", "tree"} & set(row["blockers"])
+
+
+@pytest.mark.parametrize("ext,definition,check", [
+    ("js", "const plus = require('./index');", "assert.strictEqual(plus(3), 4);"),
+    ("ts", "import { plus } from './index';", "expect(plus(3)).toBe(4);"),
+])
+def test_node_literal_cases_only(tmp_path, ext, definition, check):
+    """只讀明確的靜態輸入與期望，拒絕動態程式碼。
+    Read literal arguments and expectations only. Reject dynamic code."""
+    test = definition + "\n" + check + "\n" + check.replace("(3)", "(dynamic())")
+    files = {"index." + ext: b"export function plus(n) {return n+1}", "index.test." + ext: test.encode()}
+    case, = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert case["source"] == "index." + ext and case["args"] == [3] and case["expected"] == 4
+    assert case["line"] == 2
+
+
+def test_replay_separates_failing_reference_from_pass(tmp_path):
+    """以獨立程序重跑兩次。測試內容可控制預期，不能控制實際值。
+    Replay twice in isolation. A changed reference must not change the observation."""
+    import shutil
+
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
+        if info.returncode:
+            pytest.skip("Docker image unavailable")
+        images.append(info.stdout.strip())
+    table, pins = sample(tmp_path, {
+        "answer.py": b"def answer(n):\n    return n + 1\n",
+        "test_answer.py": b"from answer import answer\ndef test_it():\n    assert answer(3) == 4\n    assert answer(3) == 5\n",
+        "index.js": b"module.exports = n => n+1;",
+        "index.test.js": b"const plus = require('./index');\nassert.strictEqual(plus(3), 4);\n",
+    })
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "output"), "--execute", *images]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "output/review.json").read_text())["example"]
+    assert sorted(c["status"] for c in report["assertions"]) == ["disagreement", "matched", "matched"]
+    assert "reference" in report["blockers"] and not report["eligible"]
+    assert len(report["tree_assertions"]) == 4 and all(v["matched"] for v in report["tree_assertions"])
+    assert "conflicting_reference" in report["blockers"]
+    refs = json.loads((tmp_path / "output/references.json").read_text())
+    ref, = refs.values()
+    assert ref["source"] == "index.js" and ref["answer"] == "pass" and ref["pending_review"]
+    assert len(set(ref["observations"])) == 1 and len(ref["observations"]) == 2
+
+
+def test_qualified_import_and_conservative_scalar_checks(tmp_path):
+    """只解析靜態命名空間與嚴格比較，不能把字串、寬鬆比較或任意程式當成答案。
+    Resolve module imports conservatively. Exclude loose comparisons and dynamic expectations."""
+    files = {
+        "math_demo.py": b"def next_number(n):\n    return n+1\n",
+        "test_numbers.py": b"import math_demo as demo\ndef test_number():\n    assert demo.next_number(3) == 4\n",
+        "index.ts": b"export function plus(n) {return n+1}",
+        "spec.ts": (b"import * as demo from './index';\nexpect(demo.plus(2)).toEqual(3);\n"
+                          b"assert.equal(demo.plus(1),true);\nassert.deepStrictEqual(demo.plus(3),4);\n"),
+    }
+    result = run(tmp_path, sample(tmp_path, files))
+    assert sorted((c["name"], c["expected"]) for c in result["assertions"]) == [
+        ("next_number", 4), ("plus", 3), ("plus", 4)]
+
+
+def test_test_helpers_are_never_treated_as_production_targets(tmp_path):
+    """測試輔助函式不能當成待測產品，也不能阻擋其他有效斷言。
+    Test helpers cannot masquerade as production code or block other assertions."""
+    files = {
+        "test_helpers.js": b"module.exports = n => n;",
+        "index.js": b"module.exports = n => n;",
+        "index.test.js": (b"const helper = require('./test_helpers');\nconst real = require('./index');\n"
+                          b"assert.strictEqual(helper(1), 1);\nassert.strictEqual(real(2), 2);\n"),
+    }
+    case, = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert case["source"] == "index.js"
+
+
+def test_group_state_cannot_certify_a_reference(tmp_path):
+    """只在先前呼叫改變狀態後才成功的斷言，必須排除。
+    Reject observations that only match after a previous call changes state."""
+    import shutil
+
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", "vibeharness-sandbox:latest"],
+                          capture_output=True, text=True)
+    if info.returncode:
+        pytest.skip("Docker image unavailable")
+    image = info.stdout.strip()
+    table, pins = sample(tmp_path, {
+        "counter.py": b"n = 0\ndef tick(step):\n    global n\n    n += step\n    return n\n",
+        "test_counter.py": b"from counter import tick\ndef test_it():\n    assert tick(1) == 1\n    assert tick(2) == 3\n",
+    })
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "output"), "--execute", image, image]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "output/review.json").read_text())["example"]
+    assert [c["status"] for c in report["assertions"]] == ["matched", "isolation_gap"]
+    ref, = json.loads((tmp_path / "output/references.json").read_text()).values()
+    assert ref["expected"] == 1 and ref["isolated_observations"] == ref["observations"]
+
+
+def test_literal_parametrization_preserves_row_identity(tmp_path):
+    """同一行的參數化測試按列區分，拒絕動態引數及被改寫的參數。
+    Preserve each parametrized row and reject computed or reassigned arguments."""
+    files = {
+        "answer.py": b"def ok(n): return n > 0",
+        "test_answer.py": b"""import pytest
+from answer import ok
+
+@pytest.mark.parametrize("n, expected", [(1, True), (0, False), (dynamic(), False)])
+def test_ok(n, expected):
+    assert ok(n) is expected
+
+@pytest.mark.parametrize("n", [2])
+def test_changed(n):
+    n = 0
+    assert ok(n) is False
+
+def test_direct():
+    assert True == ok(3)
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert sorted((c["args"][0], c["expected"]) for c in cases) == [(0, False), (1, True), (3, True)]
+    assert len({c["assertion_id"] for c in cases}) == 3
+
+
+def test_node_strict_import_and_aliases(tmp_path):
+    """辨識明確的嚴格斷言及匯入別名，排除註解與寬鬆比較。
+    Recognize strict imports and aliases without accepting comments or loose equality."""
+    files = {
+        "index.js": b"export function plus(n) { return n+1 }",
+        "index.test.js": b"""import assert from 'node:assert/strict';
+import {plus as add} from './index.js';
+assert.equal(add(1), 2);
+expect(add(2)).to.equal(3);
+expect(add(3)).toBe(true);
+/*
+expect(add(4)).toBe(5);
+*/
+""",
+        "unit.test.js": b"""const assert = require('assert');
+const {plus: add} = require('./index.js');
+assert.equal(add(5), 6);
+assert.strictEqual(add(6), 7);
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert sorted((c["args"][0], c["expected"]) for c in cases) == [(1, 2), (2, 3), (3, True), (6, 7)]
+
+
+def test_structured_literal_cases(tmp_path):
+    """接受簡單陣列和物件，拒絕指令運算式及同名鍵。
+    Accept literal arrays and objects without expressions or duplicate keys."""
+    files = {
+        "answer.py": b"def items(data): return data['items']",
+        "test_answer.py": b"""from answer import items
+def test_data():
+    assert items({'items': [0, True]}) == [0, True]
+    assert items({'items': [0], 'items': [1]}) == [1]
+    assert items({'items': unsafe()}) == []
+""",
+        "index.js": b"export function first(a) {return a[0]}",
+        "index.test.js": b"""import {first} from './index.js';
+expect(first([1,2])).toBe(1);
+assert.deepStrictEqual(first([{"id":1}]), {"id":1});
+expect(first([1+2])).toBe(3);
+expect(first([{"id":1,"id":2}])).toEqual({"id":2});
+expect(first([{"id":1}])).toBe({"id":1});
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert len(cases) == 3
+    assert [c["expected"] for c in cases] == [1, {"id": 1}, [0, True]]
+
+
+def replay_files(tmp_path, files, node_image="vibeharness-sandbox-node:latest"):
+    import shutil
+
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    images = []
+    for tag in ("vibeharness-sandbox:latest", node_image):
+        info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
+        if info.returncode:
+            pytest.skip("Docker image unavailable")
+        images.append(info.stdout.strip())
+    table, pins = sample(tmp_path, files)
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "output"), "--execute", *images]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return json.loads((tmp_path / "output/review.json").read_text())["example"]
+
+
+def test_structured_replay_compares_nested_types(tmp_path):
+    """巢狀值也要分辨布林與整數，禁止替換成序列化後的近似值。
+    Nested booleans must not match integers or lossy serialization."""
+    report = replay_files(tmp_path, {
+        "answer.py": b"def items(data): return [data]",
+        "test_answer.py": b"""from answer import items
+def test_data():
+    assert items(True) == [1]
+    assert items({'a': 2}) == [{'a': 2}]
+""",
+        "index.js": b"export function first(a) {return a[0]}",
+        "index.test.js": b"""import {first} from './index.js';
+assert.deepStrictEqual(first([{"id":1}]), {"id":1});
+""",
+    })
+    assert sorted(c["status"] for c in report["assertions"]) == ["disagreement", "matched", "matched"]
+
+
+def test_typescript_local_dependency_and_missing_package(tmp_path):
+    """唯讀沙箱解析本地型別模組，缺失的外部套件須保留缺口。
+    Resolve local TypeScript dependencies and retain missing package gaps."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "helper.ts": b"export enum Offset { ONE = 1 }",
+        "math.ts": b"import {Offset} from './helper.js'; export function plus(n:number) {return n+Offset.ONE}",
+        "missing.ts": b"import 'absent-package'; export function other() {return 2}",
+        "index.test.ts": b"""import {plus} from './math.ts';
+import {other} from './missing.ts';
+expect(plus(1)).toBe(2);
+expect(other()).toBe(2);
+""",
+    })
+    good, bad = report["assertions"]
+    assert good["status"] == "matched"
+    assert bad["status"] == "unavailable" and bad["reason"] == "missing_module"
+    assert not report["eligible"]
+
+
+def test_param_rows_do_not_displace_direct_checks(tmp_path):
+    """重複參數不占用多個名額，保留後面的直接斷言。
+    Duplicate parameters must not consume the budget and hide later checks."""
+    files = {
+        "answer.py": b"def plus(n): return n + 1",
+        "test_answer.py": (b"import pytest\nfrom answer import plus\n"
+                           b"@pytest.mark.parametrize('x', [" + b"1," * 40 +
+                           b"])\ndef test_rows(x):\n    assert plus(x) == 2\n"
+                           b"def test_direct():\n    assert plus(9) == 10\n"),
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [c["expected"] for c in cases] == [2, 10]
+
+
+def test_package_json_resource_is_data_only(tmp_path):
+    """只讀取已核實的套件資源，測試資料仍不得掛載。
+    Read verified package resources while keeping fixtures outside the sandbox."""
+    report = replay_files(tmp_path, {
+        "catalog.py": (b"import json, pathlib\ndef lookup():\n"
+                       b"    assert not pathlib.Path('test_data.json').exists()\n"
+                       b"    return json.loads(pathlib.Path('catalog.json').read_text())['count']"),
+        "catalog.json": b'{"count": 2}',
+        "test_data.json": b'{"count": 9}',
+        "test_catalog.py": b"from catalog import lookup\ndef test_data():\n    assert lookup() == 2\n",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_shared_sources_block_both_projects(tmp_path):
+    """不同提交與擁有者若共用完整原始檔，兩案都須回到來源複核。
+    Flag both owners when distinct revisions share production files."""
+    table, pins = sample(tmp_path, {"answer.py": b"data = '" + b"a"*512 + b"'",
+                                   "test_answer.py": b"def test_it(): pass"})
+    rows = list(csv.reader(table.open()))
+    row = rows[-1].copy()
+    row[:4] = ["second", "https://github.com/other/second", "b"*40, "other/second"]
+    with table.open("a", newline="") as f:
+        csv.writer(f).writerow(row)
+    records = json.loads(pins.read_text())
+    second = json.loads(json.dumps(records["example"]))
+    second["object"]["oid"] = row[2]
+    second["nameWithOwner"] = row[3]
+    pins.write_text(json.dumps(dict(records, second=second)))
+    with zipfile.ZipFile(tmp_path / "example.zip") as src, zipfile.ZipFile(tmp_path / "second.zip", "w") as dest:
+        dest.comment = row[2].encode()
+        for path in src.namelist():
+            dest.writestr("second-" + row[2] + "/" + path.partition("/")[2], src.read(path))
+    run(tmp_path, (table, pins))
+    reports = json.loads((tmp_path / "review/review.json").read_text())
+    for item in reports.values():
+        assert item["tree_match"] and "shared_source" in item["blockers"]
+        assert item["shared_source_files"] == 1
+
+
+def test_predicate_semantics_do_not_create_scalar_conflicts(tmp_path):
+    """真值與等值比較分開，保留各語言對空陣列的判定。
+    Separate truth tests from equality and honor runtime-specific empty array truth."""
+    result = replay_files(tmp_path, {
+        "values.py": b"def values(): return []",
+        "test_values.py": b"""from values import values
+def test_value():
+    assert not values()
+    assert values() == []
+""",
+        "index.js": b"export function values() {return []}",
+        "index.test.js": b"""import {values} from './index';
+expect(values()).toBeTruthy();
+expect(values()).toEqual([]);
+""",
+    })
+    assert len(result["assertions"]) == 4
+    assert all(c["status"] == "matched" for c in result["assertions"])
+    assert "conflicting_reference" not in result["blockers"]
+
+
+def test_staging_gap_does_not_block_other_targets(tmp_path):
+    """個別目標不能掛載時，同批其他來源仍應執行。
+    An unstaged target must not suppress other verified modules."""
+    report = replay_files(tmp_path, {
+        "index.js": b"module.exports = n => n+1",
+        "odd name.js": b"module.exports = n => n",
+        "test.js": b"""const plus = require('./index.js');
+const other = require('./odd name.js');
+assert.strictEqual(plus(1), 2);
+assert.strictEqual(other(1), 1);
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "staging_gap"]
+
+
+def test_pinned_baseline_keeps_late_direct_assertions(tmp_path):
+    """前輪的斷言即使排序在後面也應保留，結果與答案不得沿用。
+    Reserve previously sampled assertions without carrying forward their status."""
+    files = {
+        "answer.py": b"def plus(n): return n + 1",
+        "test_answer.py": (b"from answer import plus\ndef test_direct():\n"
+                           + b"".join(f"    assert plus({n}) == {n+1}\n".encode() for n in range(100))),
+    }
+    table, pins = sample(tmp_path, files)
+    initial = run(tmp_path, (table, pins))
+    assert len(initial["assertions"]) == 80
+    baseline = tmp_path / "baseline.json"
+    previous = dict(initial["assertions"][0], line=102, args=[99], expected=999, status="matched")
+    baseline.write_text(json.dumps({"example": {"assertions": [previous]}}))
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "out"),
+           "--baseline", str(baseline), sha(baseline)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    report = json.loads((tmp_path / "out/review.json").read_text())["example"]
+    assert len(report["assertions"]) == 80
+    late, = [c for c in report["assertions"] if c["args"] == [99]]
+    assert late["status"] == "unexecuted" and late["expected"] == 100
+
+
+def test_backtick_in_string_does_not_hide_real_checks(tmp_path):
+    """引號內的反引號不應遮蔽真正的檢查，樣板字串內的假斷言仍須忽略。
+    A quoted backtick must not hide checks or expose template contents."""
+    tick = bytes([96])
+    result = run(tmp_path, sample(tmp_path, {
+        "index.js": b"module.exports = n => n",
+        "index.test.js": (b"const f = require('./index');\nconst quoted = '" + tick +
+                          b"';\nassert.strictEqual(f(1), 1);\nconst sample = " + tick +
+                          b"\nassert.strictEqual(f(2), 2);\n" + tick + b";\n"),
+    }))
+    assert [c["args"] for c in result["assertions"]] == [[1]]
+
+
+def test_template_url_does_not_open_a_comment(tmp_path):
+    """樣板字串的網址不會讓後續斷言被誤認為註解。
+    Slashes inside template URLs cannot hide subsequent checks."""
+    tick = bytes([96])
+    result = run(tmp_path, sample(tmp_path, {
+        "index.js": b"module.exports = n => n",
+        "index.test.js": (b"const f = require('./index');\nconst url = " + tick +
+                          b"https://example.test" + tick + b";\nassert.strictEqual(f(1), 1);\n"),
+    }))
+    assert [c["args"] for c in result["assertions"]] == [[1]]
+
+
+def test_multiline_test_frameworks_and_bound_results(tmp_path):
+    """支援跨行匯入與相鄰的常數結果，不接受動態計算及已改寫的變數。
+    Accept multiline imports and adjacent constant bindings without evaluating expressions."""
+    files = {
+        "math.js": b"export function inc(n) { return n+1 }",
+        "math.spec.js": b"""import {
+  inc as add,
+} from './math';
+expect(
+  add(1)
+).toBe(2);
+const result = add(3);
+expect(result).toEqual(4);
+t.same(add(4), 5);
+it('next', () => expect(add(6)).toBe(7));
+let changed = add(8);
+changed = 5;
+expect(changed).toBe(5);
+expect(
+  add(run())
+).toBe(100);
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [(c["line"], c["expected"]) for c in cases] == [(4, 2), (8, 4), (9, 5), (10, 7)]
+
+
+def test_python_local_imports_and_unittest_predicates(tmp_path):
+    """不同測試不可共用區域匯入，也不還原已變更的中間結果。
+    Keep local imports scoped and avoid replaying modified intermediate results."""
+    files = {"even.py": b"def even(n): return n % 2 == 0",
+             "test_even.py": b"""class TestEven:
+    def test_predicate(self):
+        from even import even as check
+        self.assertTrue(check(2))
+        self.assertFalse(check(3))
+        result = check(4)
+        self.assertEqual(result, True)
+        result = False
+        assert result == False
+    def test_other(self):
+        assert check(5) == False
+"""}
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [(c["args"], c["expected"], c["predicate"]) for c in cases] == [
+        ([2], True, True), ([3], False, True), ([4], True, False)]
+
+
+def test_async_framework_checks_await_only_explicit_promises(tmp_path):
+    """明確等待完成的測試可擷取，拒絕將未等待的承諾視為回傳值。
+    Await explicit asynchronous tests without treating promises as scalar values."""
+    report = replay_files(tmp_path, {
+        "math.js": b"export async function add(n) {return n+1}",
+        "test.js": b"""import {add} from './math.js';
+await expect(add(1)).resolves.toBe(2);
+expect(await add(2)).toEqual(3);
+assert.strictEqual(await add(3), 4);
+expect(add(4)).toBe(5);
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 3 + ["unavailable"]
+
+
+def test_same_module_setup_is_replayed_inside_each_container(tmp_path):
+    """重播同一模組明確的前置呼叫，保留獨立執行及無前置的對照。
+    Replay the explicit same-module setter in isolation and retain the plain control."""
+    report = replay_files(tmp_path, {
+        "prefix.ts": b"""let x = '';
+export function setInfo(data: unknown, value: string) {x = value}
+export function getPrefix() {return x}
+""",
+        "test.ts": b"""import { setInfo, getPrefix } from './prefix';
+expect(getPrefix()).toBe('');
+setInfo(null as any, 'abc');
+expect(getPrefix()).toBe('abc');
+""",
+    })
+    first, second = report["assertions"]
+    assert first["status"] == second["status"] == "matched"
+    assert second["isolated_status"] == "matched"
+    assert first["call_id"] != second["call_id"]
+    assert second["setup"] == {"name": "setInfo", "args": [None, "abc"]}
+
+
+def test_package_metadata_and_string_subclass(tmp_path):
+    """只採用已核實的版本宣告，純字串子類別須保留原始文字。
+    Use verified package metadata and preserve the text of string subclasses."""
+    report = replay_files(tmp_path, {
+        "pyproject.toml": b'[project]\nname = "counter-example"\nversion = "1.4.2"\n',
+        "counter.py": b"""from importlib.metadata import version
+class Label(str):
+    pass
+def label():
+    return Label(version("counter-example"))
+""",
+        "test_counter.py": b"from counter import label\ndef test_label():\n    assert label() == '1.4.2'\n",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_dynamic_versions_must_match_commit_and_distribution(tmp_path):
+    """拒收其他版本及套件的動態版本紀錄。
+    Reject version records for unrelated commits and distributions."""
+    table, pins = sample(tmp_path, {
+        "pyproject.toml": b'[project]\nname = "example"\ndynamic = ["version"]\n',
+        "answer.py": b"def example(): return 4",
+        "test_answer.py": b"from answer import example\ndef test_answer():\n    assert example() == 4\n",
+    })
+    versions = tmp_path / "versions.json"
+    for index, (name, rev, expected) in enumerate([("example", "a", 0), ("example", "b", 2), ("other", "a", 2)]):
+        versions.write_text(json.dumps({"example": dict(name=name, version="1.2.dev3", commit=rev*40)}))
+        folder = tmp_path / str(index)
+        cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+               str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(folder),
+               "--versions", str(versions), sha(versions)]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        assert result.returncode == expected, result.stderr
+        if not expected:
+            row = json.loads((folder / "review.json").read_text())["example"]
+            assert row["assertions"][0]["distribution"]["version"] == "1.2.dev3"
+
+
+def test_exact_integer_results_preserve_fractional_gaps(tmp_path):
+    """精確整數可比對，非整數不得截短成整數。
+    Match exact integer-valued real numbers without truncating fractions."""
+    report = replay_files(tmp_path, {
+        "numbers_demo.py": b"from fractions import Fraction\ndef half(n): return Fraction(n, 2)",
+        "test_demo.py": b"""from numbers_demo import half
+def test_values():
+    assert half(4) == 2
+    assert half(5) == 2
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "unavailable"]
+
+
+def test_typescript_type_only_import_with_pinned_compiler(tmp_path):
+    """受信任的映像內編譯器須移除僅用於型別的匯入。
+    The image-provided compiler must elide imports used only as types."""
+    import os
+
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    report = replay_files(tmp_path, {
+        "types.ts": b"export interface User { count: number }",
+        "math.ts": (b"import {User} from './types'; export function total(n:number) {"
+                    b"const u:User = {count:n}; return u.count}"),
+        "math.test.ts": b"import {total} from './math';\nexpect(total(2)).toBe(2);",
+    }, image)
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_local_workspace_does_not_need_an_installed_copy(tmp_path):
+    """套件可引用同一封存檔中明確宣告的相依套件，不安裝外部副本。
+    Resolve declared workspace dependencies from verified local sources."""
+    report = replay_files(tmp_path, {
+        "packages/ui/package.json": b'{"name":"@demo/ui","dependencies":{"@demo/value":"workspace:*"}}',
+        "packages/ui/index.ts": b"import {n} from '@demo/value'; export function next() {return n+1}",
+        "packages/value/package.json": b'{"name":"@demo/value","main":"./index.ts"}',
+        "packages/value/index.ts": b"export const n = 1;",
+        "packages/ui/test.ts": b"import {next} from './index';\nexpect(next()).toBe(2);",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_tape_and_javascript_object_literals(tmp_path):
+    """只接受固定的物件與串列，忽略套件的描述文字和動態屬性。
+    Parse literal Tape checks, without evaluating messages, getters or computed properties."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "index.js": b"module.exports = n => n",
+        "index.test.js": b"""const test = require('tape');
+const echo = require('./index');
+t.equal(echo('abc'), 'abc', 'label');
+t.equal(echo('def'), 'def');
+t.deepEqual(echo({tags: ['a', false, null]}), {tags: ['a', false, null]}, 'copy');
+expect(echo({foo: 1})).toEqual({foo: 1});
+expect(echo({foo: run()})).toEqual({foo: 1});
+expect(echo({['a']: 1})).toEqual({a: 1});
+expect(echo({foo: 1, foo: 2})).toEqual({foo: 2});
+expect(echo({__proto__: {}})).toEqual({});
+""",
+    }))["assertions"]
+    assert [c["expected"] for c in cases] == ["abc", "def", {"tags": ["a", False, None]}, {"foo": 1}]
+
+
+def test_typescript_package_metadata_and_declared_alias(tmp_path):
+    """TypeScript 可讀取套件資訊，只解析宣告的本地路徑別名。
+    Read package metadata and resolve the exact local alias declared by the project."""
+    report = replay_files(tmp_path, {
+        "packages/demo/package.json": b'{"name":"demo","version":"1.0.1","type":"module"}',
+        "packages/demo/tsconfig.json": b'{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',
+        "packages/demo/src/add.ts": b"export function add(n:number) {return n+1}",
+        "packages/demo/src/index.ts": (b"import pkg from '../package.json'; import {add} from '@/add';"
+                                       b"export function name(n:number) {return pkg.version + add(n)}"),
+        "packages/demo/test.ts": b"import {name} from './src/index';\nexpect(name(1)).toBe('1.0.12');",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_async_python_and_unittest_collections(tmp_path):
+    """只等待顯式 await，確認串列及空值斷言語意。
+    Resolve explicit awaits, list equality and None assertions."""
+    report = replay_files(tmp_path, {
+        "reading.py": (b"async def read(n): return [n]\n"
+                       b"def stop(): return None\n"),
+        "test_reading.py": b"""from reading import read, stop
+class TestReader:
+    async def test_read(self):
+        self.assertListEqual(await read(3), [3])
+        assert await read(4) == [4]
+        self.assertIsNone(stop())
+""",
+    })
+    assert len(report["assertions"]) == 3
+    assert all(c["status"] == "matched" for c in report["assertions"])
+
+
+def test_local_index_import_and_navigation_fixture(tmp_path):
+    """支援明確的瀏覽器模擬值，還原前置狀態，不改變其他斷言。
+    Bind a literal user agent to one assertion and restore the previous state."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "index.ts": b"export function isExample() {return navigator.userAgent === 'Example/1.0'}",
+        "caller.ts": b"import { isExample } from '.'; export function called() {return isExample()}",
+        "test.ts": b"""import {called} from './caller';
+const browser =
+    "Example/1.0";
+jest.spyOn(navigator, "userAgent", "get").mockReturnValue(
+  browser
+);
+expect(called()).toBe(true);
+expect(called()).toBe(false);
+""",
+    })
+    cases = report["assertions"]
+    assert len(cases) == 2 and all(c["status"] == "matched" for c in cases)
+    assert cases[0]["call_id"] != cases[1]["call_id"]
+
+
+def test_typescript_named_package_version(tmp_path):
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module","version":"2.0.0"}',
+        "index.ts": b"import {version} from './package.json'; export function read() {return version}",
+        "test.ts": b"import {read} from './index';\nexpect(read()).toBe('2.0.0');",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_temporary_path_fixture(tmp_path):
+    """只重建空白檔案與目錄連結，避免污染下一個測試。
+    Restore a temporary command search path after one call."""
+    report = replay_files(tmp_path, {
+        "lookup.py": b"""import os, shutil
+def found():
+    return bool(os.path.islink(os.environ['PATH']) and shutil.which('demo_cmd'))
+""",
+        "tests/conftest.py": b"""def make_exes(directory, names):
+    for name in names:
+        exe = directory / name
+        exe.touch()
+        exe.chmod(0o755)
+""",
+        "tests/test_lookup.py": b"""from lookup import found
+from .conftest import make_exes
+def test_search(tmp_path, monkeypatch):
+    real = tmp_path / 'bin'
+    real.mkdir()
+    make_exes(real, ['demo_cmd'])
+    link = tmp_path / 'link'
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.delenv('EDITOR', raising=False)
+    monkeypatch.setenv('PATH', str(link))
+    assert found() == True
+def test_plain():
+    assert found() == False
+""",
+    })
+    a, b = report["assertions"]
+    assert a["status"] == b["status"] == "matched"
+    assert a["call_id"] != b["call_id"]
+
+
+def test_chai_literals_and_end_of_line_comments(tmp_path):
+    """區分 Chai 的嚴格布林值和真值判斷，略過註解內容。
+    Separate Chai boolean checks from truthiness and ignore commented checks."""
+    files = {
+        "index.js": b"module.exports = v => v;",
+        "index.test.js": b"""const echo = require('./index'); // implementation
+expect(echo('https://example.org')).to.be.ok; // truthiness
+expect(echo(false)).to.be.false;
+expect(echo(true)).to.be.true;
+expect(echo(null)).to.be.null;
+expect(echo([1])).to.deep.equal([1]);
+// expect(echo('extra')).to.be.ok;
+expect(echo(1)).not.to.be.true;
+expect(echo([2])).to.equal([2]);
+""",
+    }
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [(c["expected"], c["predicate"]) for c in cases] == [
+        (True, True), (False, False), (True, False), (None, False), ([1], False)]
+
+
+def test_unreadable_batch_output_retries_by_source(tmp_path):
+    """其他模組輸出雜訊時，仍可重試乾淨的來源。雜訊本身不能被採認。
+    Recover unaffected sources while rejecting output polluted by another module."""
+    report = replay_files(tmp_path, {
+        "clean.js": b"module.exports = n => n",
+        "noisy.js": b"console.log('noise'); module.exports = n => n",
+        "test.js": b"""const clean = require('./clean');
+const noisy = require('./noisy');
+assert.strictEqual(clean(1), 1);
+assert.strictEqual(noisy(2), 2);
+""",
+    })
+    clean, noisy = report["assertions"]
+    assert clean["status"] == clean["isolated_status"] == "matched"
+    assert noisy["status"] == "execution_gap"
+
+
+def test_invalid_output_isolated_within_one_module(tmp_path):
+    """同檔函式分組重試，仍拒絕無效輸出。
+    Retry distinct functions in one module and reject the noisy group."""
+    report = replay_files(tmp_path, {
+        "lib.js": b"exports.clean = n => n; exports.noisy = n => {console.log('noise'); return n}",
+        "test.js": b"""const lib = require('./lib');
+assert.strictEqual(lib.clean(1), 1);
+assert.strictEqual(lib.noisy(2), 2);
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "execution_gap"]
+
+
+def test_local_values_and_keyword_arguments(tmp_path):
+    """還原純常值和具名引數，拒絕動態展開及改寫。
+    Resolve literal bindings and keywords, rejecting dynamic expansion and reassignment."""
+    files = {"calc.py": b"def add(n, *, step): return n+step",
+             "test_calc.py": b"""from calc import add
+def test_add():
+    n = 2
+    delta = 3
+    assert add(n, step=delta) == 5
+    assert add(2, step=4) == 6
+    assert add(2, **options) == 8
+def test_change():
+    n = 1
+    n = 2
+    assert add(n, step=7) == 9
+def test_unknown():
+    delta = source()
+    assert add(1, step=delta) == 3
+"""}
+    cases = run(tmp_path, sample(tmp_path, files))["assertions"]
+    assert [(c["args"], c["kwargs"]) for c in cases] == [([2], {"step": 3}), ([2], {"step": 4})]
+    assert len({c["call_id"] for c in cases}) == 2
+
+
+def test_javascript_bound_arguments_and_escapes(tmp_path):
+    """只代換整個引數，不改寫字串內容或運算式。
+    Substitute whole arguments only, preserving strings and rejecting expressions."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.js": b"exports.join = (x, y) => x + y",
+        "test.js": br"""const { join } = require('./lib');
+const first = "a";
+const last = 'b';
+expect(join(first, last)).toBe('ab');
+t.is(join('\n', 'last'), '\nlast');
+const x = make();
+expect(join(x, 'a')).toBe('a');
+const y = 'yes';
+expect(join(y + '!', 'a')).toBe('yes!a');
+const z = 'bad';
+mutate();
+expect(join(z, 'a')).toBe('bada');
+""",
+    }))["assertions"]
+    assert [c["args"] for c in cases] == [["a", "b"], ["\n", "last"]]
+
+
+def test_indirect_results_respect_assignment_boundaries(tmp_path):
+    """透過相鄰別名回溯函式，遇到其他敘述即停止。
+    Trace adjacent result aliases without crossing unrelated statements."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "calc.py": b"def add(n, *, step): return n+step",
+        "test_calc.py": b"""from calc import add
+def test_add():
+    n = 2
+    result = add(n, step=3)
+    output = result
+    assert output == 5
+    other = add(0, step=4)
+    mutate()
+    assert other == 4
+""",
+        "lib.js": b"module.exports = n => n+1;",
+        "test.js": b"""const next = require('./lib');
+const n = 4;
+const value = next(n);
+const result = value;
+assert.strictEqual(result, 5);
+const v = next(2);
+mutate();
+t.is(v, 3);
+""",
+    }))["assertions"]
+    assert sorted((c["args"], c["expected"]) for c in cases) == [([2], 5), ([4], 5)]
+
+
+def test_should_and_assume_positive_checks(tmp_path):
+    """正向斷言可追溯來源，否定式與未匯入的同名函式不採用。
+    Keep positive assertions only and require an explicit assume import."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "index.js": b"exports.isOne = n => n === 1;",
+        "test/a.js": b"""var assume = require('assume')
+  , lib = require('../');
+var answer = lib.isOne(1);
+answer.should.equal(true);
+answer.should.not.equal(false);
+assume(lib.isOne(2)).to.be.false();
+assume(lib.isOne(3)).not.to.be.true();
+lib.isOne(4).should.be.false();
+""",
+        "test/b.js": b"const lib = require('..');\nassume(lib.isOne(5)).to.be.false();",
+    }))["assertions"]
+    assert [(c["args"], c["expected"]) for c in cases] == [([1], True), ([2], False), ([4], False)]
+
+
+def test_package_self_import_requires_a_declared_entry(tmp_path):
+    """只接受套件自身及明確宣告的來源，不猜測未建置的路徑。
+    Resolve only declared self imports and explicit build sources."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "package.json": b'{"name":"demo","exports":{".":{"default":"./dist/index.js"},"./tool":"./tool.js"}}',
+        "tsdown.config.ts": b'const config = {\n  entry: ["src/index.ts"],\n};\nexport default defineConfig(config);',
+        "src/index.ts": b"export function inc(n:number) {return n+1}",
+        "tool.js": b"exports.next = n => n+1;",
+        "test.ts": b"""import { inc } from "demo";
+const {next} = require('demo/tool');
+import { wrong } from "other";
+import { hidden } from "demo/private";
+expect(inc(2)).toBe(3);
+expect(next(1)).toBe(2);
+expect(wrong(0)).toBe(1);
+expect(hidden(0)).toBe(1);
+""",
+        "private.js": b"exports.hidden = n => n+1;",
+    }))["assertions"]
+    assert [c["source"] for c in cases] == ["src/index.ts", "tool.js"]
+
+
+def test_pytest_named_rows_and_reassigned_locals(tmp_path):
+    """只採用具靜態識別碼且沒有標記的參數列。
+    Keep literal rows with optional static IDs, excluding marks and rewritten parameters."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.py": b"def inc(n): return n+1",
+        "test_lib.py": b"""import pytest
+from lib import inc
+@pytest.mark.parametrize("n, expected", [
+    pytest.param(1, 2, id="first"),
+    pytest.param(3, 4, marks=pytest.mark.skip),
+    pytest.param(5, 6, id=dynamic()),
+])
+def test_rows(n, expected):
+    assert inc(n) == expected
+def test_shadow(n):
+    n = 7
+    assert inc(n) == 8
+""",
+    }))["assertions"]
+    assert [c["args"] for c in cases] == [[1]]
+
+
+def test_literal_each_tables(tmp_path):
+    """逐列驗證參數與預期值，不代入動態資料或修改後的參數。
+    Bind literal each rows without accepting dynamic data or mutated parameters."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.js": b"exports.inc = n => n+1;",
+        "test.js": b"""import {inc} from './lib';
+test.each([
+  [1, 2],
+  [3, 4],
+])('increment', (value, expected) => {
+  expect(inc(value)).toBe(expected);
+});
+it.each([{input: 6, output: 7}])("add", ({ input, output }) => {
+  expect(inc(input)).toEqual(output);
+});
+test.each([[run(), 9]])('dynamic', (n, y) => {
+  expect(inc(n)).toBe(y);
+});
+test.each([[0, 1]])('changed', (n, y) => {
+  n = 8;
+  expect(inc(n)).toBe(y);
+});
+""",
+    }))["assertions"]
+    assert [(c["line"], c["args"], c["expected"]) for c in cases] == [
+        (6, [1], 2), (6, [3], 4), (9, [6], 7)]
+
+
+def test_baseline_keeps_conflicting_rows_at_one_location(tmp_path):
+    """樣本額滿時保留同一呼叫的相衝答案，避免遺漏阻擋原因。
+    Keep conflicting rows at one location even when the sample is full."""
+    table, pins = sample(tmp_path, {
+        "lib.py": b"def inc(n): return n+1",
+        "test_lib.py": (b"import pytest\nfrom lib import inc\ndef test_early():\n"
+                        + b"".join(f"    assert inc({n}) == {n+1}\n".encode() for n in range(80))
+                        + b"@pytest.mark.parametrize('x, y', [(99, 100), (99, 101)])\n"
+                        + b"def test_late(x, y):\n    assert inc(x) == y\n"),
+    })
+    entry = dict(test="test_lib.py", source="lib.py", name="inc", args=[99], line=86, predicate=False)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"example": {"assertions": [dict(entry, expected=y) for y in (100, 101)]}}))
+    subprocess.run([sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+                    str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "out"),
+                    "--baseline", str(baseline), sha(baseline)], check=True)
+    report = json.loads((tmp_path / "out/review.json").read_text())["example"]
+    assert "conflicting_reference" in report["blockers"]
+    assert len(report["assertions"]) == 80
+
+
+def test_replay_bound_values_and_self_imports(tmp_path):
+    """實跑時保留具名引數、呼叫識別碼及來源。
+    Verify keyword delivery, distinct call identities and self imports in isolation."""
+    report = replay_files(tmp_path, {
+        "lib.py": b"def add(n, *, step): return n+step",
+        "test_lib.py": b"""from lib import add
+def test_steps():
+    value = 2
+    result = add(value, step=3)
+    assert result == 5
+    assert add(2, step=4) == 6
+""",
+        "package.json": b'{"name":"demo","main":"./index.js"}',
+        "index.js": b"exports.add = (x, y) => x+y;",
+        "test.js": b"""const {add} = require('demo');
+const n = 3;
+const a = add(n, 1);
+a.should.equal(4);
+""",
+    })
+    cases = report["assertions"]
+    assert len({c["call_id"] for c in cases}) == 3
+    assert all(c["status"] == c["isolated_status"] == "matched" for c in cases)
+
+
+def test_commonjs_state_before_indirect_result(tmp_path):
+    """保留同一 CommonJS 物件的前置設定，不能跨越其他呼叫。
+    Preserve setup on the same CommonJS receiver without crossing an intervening call."""
+    report = replay_files(tmp_path, {
+        "src/index.js": b"module.exports = require('./factory')()",
+        "src/factory.js": b"""module.exports = () => ({
+  names: [], skips: [],
+  enable(s) { this.value = s; },
+  disable() { const value = this.value; this.value = ''; return value; }
+});""",
+        "test.js": b"""const service = require('./src');
+service.enable('one');
+const first = service.disable();
+assert.deepStrictEqual(first, 'one');
+service.enable('two');
+const saved = [...service.names];
+const second = service.disable();
+assert.deepStrictEqual(second, 'two');
+service.enable('three');
+reset();
+const third = service.disable();
+assert.deepStrictEqual(third, 'three');
+""",
+    })
+    first, second, third = report["assertions"]
+    assert first["isolated_status"] == second["isolated_status"] == "matched"
+    assert first["call_id"] != second["call_id"]
+    assert "setup" not in third and third["status"] != "matched"
+
+
+def test_bounded_loop_rows_and_structured_arguments(tmp_path):
+    """只展開有界常值列與單一斷言，不執行產生器或改寫。
+    Expand bounded literal rows with one check and no generators or mutation."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.py": b"def read(data): return data['items'][0]",
+        "test_lib.py": b"""from lib import read
+def test_data():
+    for n, expected in [(1, 1), (2, 2), (source(), 3)]:
+        assert read({'items': [n]}) == expected
+    for n in factory():
+        assert read({'items': [n]}) == 9
+    for n in [3]:
+        n += 1
+        assert read({'items': [n]}) == 4
+""",
+        "lib.js": b"exports.read = data => data.x;",
+        "test.js": b"""const {read} = require('./lib');
+const rows = [[{x: 4}, 4], [{x: 5}, 5]];
+for (const [obj, expected] of rows) {
+  expect(read(obj)).toEqual(expected);
+}
+for (const [obj, expected] of factory()) {
+  expect(read(obj)).toEqual(expected);
+}
+""",
+    }))["assertions"]
+    assert sorted(c["expected"] for c in cases) == [1, 2, 4, 5]
+    assert next(c for c in cases if c["expected"] == 2)["args"] == [{"items": [2]}]
+
+
+def test_replay_member_paths_and_instances(tmp_path):
+    """保留索引與方法的呼叫身分，排除動態路徑、私有欄位和原型。
+    Include indices and methods in call identity and reject dynamic paths and prototypes."""
+    cases = replay_files(tmp_path, {
+        "lib.py": b"""class Box:
+    def __init__(self, n): self.n = n
+    def read(self, delta): return {'values': [self.n, self.n + delta]}
+""",
+        "test_lib.py": b"""from lib import Box
+def test_read():
+    item = Box(3)
+    assert item.read(2)['values'][1] == 5
+    assert Box(3).n == 3
+    assert Box(3).__dict__ == {}
+    assert Box(3).read(1)[key] == 2
+""",
+        "index.js": b"""exports.make = () => ({values: [4,5]});
+exports.Box = class { constructor(n) {this.n=n} read(d) {return [this.n+d]} };""",
+        "test.js": b"""const {make, Box} = require('./index');
+expect(make().values[0]).toBe(4);
+const result = make();
+expect(result.values[1]).toBe(5);
+expect(new Box(4).read(2)[0]).toBe(6);
+expect(make().values[key]).toBe(7);
+expect(make().__proto__).toEqual({});
+""",
+    })["assertions"]
+    assert sorted(c["expected"] for c in cases) == [3, 4, 5, 5, 6]
+    assert len({c["call_id"] for c in cases}) == 5
+    assert all(c["isolated_status"] == "matched" for c in cases)
+
+
+def test_scoped_terminal_and_proxy_fixtures(tmp_path):
+    """以不同呼叫身分隔離終端機模擬與代理變數，不能注入任意環境設定。
+    Isolate terminal mocks and proxy variables without forwarding arbitrary environment keys."""
+    cases = replay_files(tmp_path, {
+        "display.py": b"""import sys, os
+def flag(): return sys.stdout.isatty() or bool(os.environ.get('FORCE_COLOR'))
+""",
+        "test_display.py": b"""import os
+from display import flag
+def test_tty(monkeypatch):
+    monkeypatch.setattr(os, 'isatty', lambda fd: True)
+    monkeypatch.setattr('sys.stdout.isatty', lambda: True)
+    monkeypatch.setattr('sys.stdout.fileno', lambda: 1)
+    assert flag() is True
+def test_color(monkeypatch):
+    monkeypatch.setenv('FORCE_COLOR', 'yes')
+    assert flag() is True
+def test_plain():
+    assert flag() is False
+""",
+        "lib.js": b"exports.proxy = () => process.env.HTTP_PROXY || '';",
+        "test.js": b"""const {proxy} = require('./lib');
+it('one', () => {
+  process.env.HTTP_PROXY = 'http://example.invalid';
+  assert.strictEqual(proxy(), 'http://example.invalid');
+});
+it('two', () => {
+  assert.strictEqual(proxy(), '');
+});
+""",
+    })["assertions"]
+    assert len({c["call_id"] for c in cases}) == 5
+    assert all(c["isolated_status"] == "matched" for c in cases)
+
+
+def test_test_kind_inventory_excludes_type_checks_and_helpers(tmp_path):
+    """編譯期程式與輔助檔不可增加可重播樣本。
+    Exclude type tests and helper-only files from runtime coverage."""
+    report = run(tmp_path, sample(tmp_path, {
+        "lib.ts": b"export function inc(n: number) {return n+1}",
+        "tests/runtime.ts": b"import {inc} from '../lib';\nexpect(inc(1)).toBe(2);",
+        "index.test-d.ts": b"import {inc} from './lib';\nexpect(inc(2)).toBe(3);",
+        "lib.type.test.ts": b"import type {X} from './lib';\ntype Y = X;",
+        "tests/helper.ts": b"export const demo = () => 3;",
+        "test/__init__.py": b"",
+    }))
+    assert report["test_kinds"] == {"runtime": 1, "compile_only": 2, "not_applicable": 2, "unknown": 0}
+    assert [c["args"] for c in report["assertions"]] == [[1]]
+
+
+def test_declared_python_workspace_source(tmp_path):
+    """只啟用明確列出的工作區套件，其他目錄不得進入搜尋路徑。
+    Resolve explicit workspace members without exposing undeclared sibling packages."""
+    cases = replay_files(tmp_path, {
+        "pyproject.toml": b"""[tool.uv.workspace]
+members = ["src/local-types", "src/unused"]
+[tool.uv.sources]
+local-types = {workspace = true}
+""",
+        "src/local-types/pyproject.toml": b'[project]\nname="local-types"\nversion="1.0"',
+        "src/local-types/local_types/__init__.py": b"N = 6",
+        "src/unused/unused/__init__.py": b"N = 8",
+        "src/lib.py": b"""def run():
+    from local_types import N
+    return N
+def unknown():
+    from unused import N
+    return N
+""",
+        "test_lib.py": b"from lib import run, unknown\ndef test_data():\n    assert run() == 6\n    assert unknown() == 8",
+    })["assertions"]
+    assert cases[0]["status"] == "matched"
+    assert cases[1]["reason"] == "missing_module"
+
+
+def test_multiline_loop_and_structured_member_result(tmp_path):
+    """多行表與巢狀物件仍須以常值完整解析，不採用含函式的欄位。
+    Require literal multiline tables and nested inputs without computed fields."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.js": b"exports.echo = x => x;",
+        "test.js": b"""const {echo} = require('./lib');
+const rows = [
+  ['abc', 'abc'],
+  ['xyz', 'xyz'],
+];
+for (const [input, expected] of rows) {
+  expect(echo(input)).toBe(expected);
+}
+expect(echo({values: [3]}).values[0]).toBe(3);
+expect(echo({values: [unknown()]}).values[0]).toBe(8);
+""",
+    }))["assertions"]
+    assert [c["expected"] for c in cases] == [3, "abc", "xyz"]
+
+
+def test_fixture_covers_await_and_returned_method(tmp_path):
+    """等待及回傳物件的方法必須保留同一模擬環境。
+    Keep the fixture active across await and member invocation."""
+    cases = replay_files(tmp_path, {
+        "display.py": b"""import os
+async def flag(): return os.environ.get('NO_COLOR')
+class View:
+    def read(self): return os.environ.get('NO_COLOR')
+""",
+        "test_display.py": b"""from display import flag, View
+async def test_await(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', 'enabled')
+    assert await flag() == 'enabled'
+def test_method(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', 'enabled')
+    assert View().read() == 'enabled'
+""",
+    })["assertions"]
+    assert len(cases) == 2 and all(c["status"] == "matched" for c in cases)
+
+
+def test_stacked_rows_and_reversed_input_preserve_baseline(tmp_path):
+    """組合互異的純量參數表，反向比較仍可讀取原始輸入。
+    Combine distinct literal tables and retain reversed comparisons with local inputs."""
+    cases = run(tmp_path, sample(tmp_path, {
+        "lib.py": b"def echo(x): return x",
+        "test_lib.py": b"""import pytest
+from lib import echo
+def test_reverse():
+    data = {'items': [2]}
+    assert data == echo(data)
+@pytest.mark.parametrize('key', ['NO_COLOR', 'ANSI_COLORS_DISABLED'])
+@pytest.mark.parametrize('value', ['1', '0'])
+def test_env(monkeypatch, key, value):
+    monkeypatch.setenv(key, value)
+    assert echo(1) == 1
+""",
+    }))["assertions"]
+    assert cases[0]["args"] == [{"items": [2]}]
+    assert len({c["call_id"] for c in cases}) == 5
+    assert all("fixture" in c for c in cases[1:])
+
+
+def test_javascript_extension_resolution_and_class_getter(tmp_path):
+    """只有唯一的相對來源與明確建構實例的公開讀取器可重播。
+    Resolve unique relative sources and public getters on explicit class instances."""
+    cases = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "const.js": b"export const n = 3;",
+        "box.js": b"""import {n} from './const';
+export class Box { get size() {return n} }
+export function create() {return {get size() {return n}}}
+""",
+        "test.js": b"""import {Box, create} from './box.js';
+const box = new Box();
+expect(box.size).toBe(3);
+expect(create().size).toBe(3);
+""",
+    })["assertions"]
+    assert cases[0]["status"] == "matched"
+    assert cases[1]["reason"] == "runtime_error"
+
+
+def test_explicit_locale_registration(tmp_path):
+    """只重播確實匯入的本地語系模組，不能猜測缺失的註冊。
+    Replay local locale imports without inventing a registration."""
+    cases = replay_files(tmp_path, {
+        "package.json": b'{"name":"example","type":"module","main":"bundle.js"}',
+        "src/index.js": b"""const active = new Set();
+export default function create() {
+    return {locale: name => active.has(name)};
+}
+create.register = name => active.add(name);""",
+        "src/locale/fr.js": b"import create from 'example'; create.register('fr'); export default 'fr';",
+        "src/locale/de.js": b"import create from 'example'; create.register('de'); export default 'de';",
+        "test.js": b"""import create from './src'
+import fr from './src/locale/fr'
+expect(create().locale('fr')).toBe(true);
+expect(create().locale('de')).toBe(false);
+""",
+    })["assertions"]
+    assert len(cases) == 2 and all(c["status"] == "matched" for c in cases)
+
+
+def test_explicit_generated_version_paths(tmp_path):
+    """只接受明列的版本檔，且不能覆寫既有原始碼。
+    Honor declared version files without replacing existing sources."""
+    for i, (tool, path) in enumerate([
+        ('[tool.hatch.build.hooks.vcs]\nversion-file', 'lib/_version.py'),
+        ('[tool.setuptools_scm]\nwrite_to', 'lib/version.py'),
+    ]):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        table, pins = sample(folder, {
+            "pyproject.toml": f'[project]\nname="example"\ndynamic=["version"]\n{tool}="{path}"'.encode(),
+            "lib/__init__.py": b"def read(): return 1",
+            "test_lib.py": b"from lib import read\ndef test_read(): assert read() == 1",
+        })
+        versions = folder / "versions.json"
+        versions.write_text(json.dumps({"example": dict(name="example", version="2.3", commit="a"*40)}))
+        subprocess.run([sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+                        str(table), sha(table), str(pins), sha(pins), str(folder), str(folder / "out"),
+                        "--versions", str(versions), sha(versions)], check=True)
+        row = json.loads((folder / "out/review.json").read_text())["example"]
+        assert row["assertions"][0]["distribution"]["generated"] == path
+
+
+def test_side_effect_locale_and_explicit_extension(tmp_path):
+    """只套用測試頂層明列的本地擴充，不能載入未啟用的模組。
+    Apply explicit local extensions and side-effect locale imports only."""
+    cases = replay_files(tmp_path, {
+        "package.json": b'{"name":"example","type":"module"}',
+        "src/index.js": b"""const active = new Set();
+export default function create() {return {locale: name => active.has(name) && create.ready}}
+create.register = name => active.add(name);
+create.extend = plugin => plugin(create);""",
+        "src/locale/fr.js": b"import create from 'example'; create.register('fr');",
+        "src/plugin/main/index.js": b"export default api => {api.ready = !api.ready};",
+        "src/plugin/unused/index.js": b"export default api => {api.ready = false};",
+        "test.js": b"""import create from './src'
+import main from './src/plugin/main'
+import unused from './src/plugin/unused'
+import './src/locale/fr'
+create.extend(main)
+expect(create().locale('fr')).toBe(true);
+""",
+    })["assertions"]
+    assert cases[0]["status"] == "matched"
+
+
+def test_self_project_excluded_before_replay(tmp_path):
+    """自身專案不得提供盲測答案。
+    Exclude our repository before collecting holdout answers."""
+    table, pins = sample(tmp_path)
+    for path in (table, pins):
+        path.write_text(path.read_text().replace("acme/example", "chinchiang/multiagentgama"))
+    row = run(tmp_path, (table, pins))
+    assert "self_project" in row["blockers"] and not row["eligible"]
+    assert not row["assertions"]
+
+
+def test_grouped_diagnostics_keep_unresolved_conflicts(tmp_path):
+    """即使有吻合的觀察，也要標明衝突群組且不採用答案。
+    Group contradictory expectations and withhold even matching observations."""
+    row = replay_files(tmp_path, {
+        "f.py": b"def f(): return 1",
+        "test_f.py": b"from f import f\ndef test_f():\n    assert f() == 1\n    assert f() == 2",
+    })
+    group, = row["conflicts"]
+    assert group["call_id"] == row["assertions"][0]["call_id"]
+    assert set(group["members"]) == {x["assertion_id"] for x in row["assertions"]}
+    assert group["outcomes"] == {"matched": 1, "disagreement": 1}
+    assert not json.loads((tmp_path / "output/references.json").read_text())
+
+
+def test_replay_environment_transitions(tmp_path):
+    """只重播明列的環境變數，辨識清除與後續覆寫。
+    Bind explicit environment deletion and reassignment to call identity."""
+    row = replay_files(tmp_path, {
+        "a.js": b"exports.value = () => process.env.TIMING || 'unset'",
+        "test.js": b"""const {value} = require('./a')
+it('env', () => {
+  delete process.env.TIMING;
+  expect(value()).toBe('unset');
+  process.env.TIMING = '12';
+  expect(value()).toBe('12');
+  process.env.TIMING = '13';
+  expect(value()).toBe('13');
+})
+""",
+    })
+    assert len({c["call_id"] for c in row["assertions"]}) == 3
+    assert all(c["isolated_status"] == "matched" for c in row["assertions"])
+
+
+def test_literal_proxy_and_runner_controls(tmp_path):
+    """本機代理助手與執行器的明列條件應可分辨。
+    Distinguish explicit proxy helper and runner controls."""
+    report = replay_files(tmp_path, {
+        "a.js": b"""exports.proxy = () => process.env.NO_PROXY === process.env.no_proxy && process.env.NO_PROXY
+exports.runner = () => process.env.npm_config_user_agent || process.argv[1]""",
+        "test.js": b"""const {proxy, runner} = require('./a')
+const setNoProxy = (value) => {
+  process.env.no_proxy = value;
+  process.env.NO_PROXY = value;
+};
+it('a', () => {
+  setNoProxy('example.org');
+  expect(proxy()).toBe('example.org');
+})
+it('b', () => {
+  const savedAgent = process.env.npm_config_user_agent
+  delete process.env.npm_config_user_agent
+  process.argv[1] = '/usr/local/bin/runner'
+  expect(runner()).toBe('/usr/local/bin/runner')
+})
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "matched"]
+
+
+def test_scoped_python_mock_controls(tmp_path):
+    """重播沒有檔案描述元的輸出與明列的設定目錄。
+    Replay a stream without a descriptor and a literal config directory."""
+    report = replay_files(tmp_path, {
+        "a.py": b"""import os, sys
+def color():
+    try: return os.isatty(sys.stdout.fileno())
+    except OSError: return sys.stdout.isatty()
+def config(): return os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
+""",
+        "test_a.py": b"""import pytest
+from a import color, config
+@pytest.mark.parametrize('flag', [True, False])
+def test_color(monkeypatch, flag):
+    class MockStdout:
+        def fileno(self):
+            raise OSError
+        def isatty(self):
+            return flag
+    monkeypatch.setattr('sys.stdout', MockStdout())
+    assert color() == flag
+def test_home(monkeypatch):
+    monkeypatch.setenv('XDG_CONFIG_HOME', '/home/tester/config')
+    assert config() == '/home/tester/config'
+def test_default(monkeypatch):
+    monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)
+    monkeypatch.setattr('os.path.expanduser', lambda _path: '/home/tester/.config')
+    assert config() == '/home/tester/.config'
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 4
+    assert not report["conflicts"]
+
+
+def test_package_resource_in_isolation(tmp_path):
+    """單獨重播也需要套件初始化資料，禁止帶入答案。
+    Stage package initialization data in isolation without answer files."""
+    report = replay_files(tmp_path, {
+        "demo/__init__.py": b"""from pathlib import Path
+data = Path(__file__).with_name('index.toml').read_text()
+assert not Path(__file__).with_name('expected.json').exists()
+""",
+        "demo/tools/__init__.py": b"",
+        "demo/tools/f.py": b"from demo import data\ndef f(): return data",
+        "demo/index.toml": b"limit=10",
+        "demo/expected.json": b"{}",
+        "test_f.py": b"from demo.tools.f import f\ndef test_f(): assert f() == 'limit=10'",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+    assert case["resources"] == {"demo/index.toml": hashlib.sha256(b"limit=10").hexdigest()}
+
+
+def test_local_interceptor_replay(tmp_path):
+    """只呼叫同目錄中明確匯入的攔截器。
+    Replay a directly imported sibling interceptor."""
+    report = replay_files(tmp_path, {
+        "externalDataInterceptor.js": b"exports.externalDataInterceptor={interceptFile(k,v){this[k]=v}}",
+        "readFile.js": b"exports.readFile=async k=>require('./externalDataInterceptor').externalDataInterceptor[k]",
+        "test.js": b"""import { externalDataInterceptor } from "./externalDataInterceptor";
+import { readFile } from "./readFile";
+it("reads", async () => {
+  externalDataInterceptor.interceptFile("abc", "text");
+
+  expect(await readFile("abc")).toEqual("text");
+});
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+
+
+def test_declared_mini_database(tmp_path):
+    """僅掛載明列的小型資料庫輸入，不執行測試設定檔。
+    Replay just the declared mini database inputs without running conftest."""
+    report = replay_files(tmp_path, {
+        "wn/__init__.py": b"""from pathlib import Path
+class Config: pass
+config = Config()
+class Database:
+    def clear_connections(self): pass
+_db = Database()
+def add(path):
+    assert not path.with_name('answers.xml').exists()
+    with (config.data_directory / 'db').open('a') as stream: stream.write(path.read_text())
+def query(): return (config.data_directory / 'db').read_text()
+""",
+        "tests/conftest.py": b"""import pytest
+raise RuntimeError()
+@pytest.fixture(scope="session")
+def datadir():
+    return Path(__file__).parent / "data"
+@pytest.fixture(scope="session")
+def mini_db_dir(datadir, tmp_path_factory):
+    dir = tmp_path_factory.mktemp("wn_data_mini")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(wn.config, "data_directory", dir)
+        wn.add(datadir / "mini-lmf-1.0.xml")
+        wn.add(datadir / "mini-ili.tsv")
+        wn._db.clear_connections()
+    return Path(dir)
+@pytest.fixture
+def mini_db(monkeypatch, mini_db_dir):
+    with monkeypatch.context() as m:
+        m.setattr(wn.config, "data_directory", mini_db_dir)
+        yield
+        wn._db.clear_connections()
+""",
+        "tests/data/mini-lmf-1.0.xml": b"x",
+        "tests/data/mini-ili.tsv": b"y",
+        "tests/data/answers.xml": b"no",
+        "tests/test_query.py": b"""import pytest
+import wn
+@pytest.mark.usefixtures("mini_db")
+def test_query():
+    assert wn.query() == "xy"
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+    assert set(case["resources"]) == {"tests/data/mini-lmf-1.0.xml", "tests/data/mini-ili.tsv"}
+
+
+def test_declared_theme_entry(tmp_path):
+    """從宣告的版本來源與主題進入點取得本機主題。
+    Use the declared version source and theme entry point for local themes."""
+    report = replay_files(tmp_path, {
+        "pyproject.toml": b"""[project]
+name = "mkdocs"
+dynamic = ["version"]
+[tool.hatch.version]
+path = "mkdocs/__init__.py"
+[project.entry-points."mkdocs.themes"]
+mkdocs = "mkdocs.themes.mkdocs"
+""",
+        "mkdocs/__init__.py": b"__version__ = '1.6.1'",
+        "mkdocs/themes/mkdocs/__init__.py": b"",
+        "mkdocs/themes/mkdocs/mkdocs_theme.yml": b"{}",
+        "mkdocs/templates/sitemap.xml": b"data",
+        "mkdocs/theme.py": b"""from importlib.metadata import entry_points
+from pathlib import Path
+def theme(name):
+    entry, = entry_points(group="mkdocs.themes", name=name)
+    return Path(entry.load().__file__).with_name("mkdocs_theme.yml").read_text()
+""",
+        "test_theme.py": b"from mkdocs.theme import theme\ndef test_theme(): assert theme(name='mkdocs') == '{}'",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+
+
+def test_replay_type_checker_stub(tmp_path):
+    """依常值重建暫存檔與型別檢查器替身，不啟動外部檢查器。
+    Rebuild literal files and a type checker stub without running external tools."""
+    report = replay_files(tmp_path, {
+        "mutmut/__init__.py": b"",
+        "mutmut/configuration.py": b"def reset_config(): pass",
+        "mutmut/type_checking.py": b"""from collections import namedtuple
+TypeCheckingError = namedtuple('TypeCheckingError', 'file_path line_number error_description')
+""",
+        "mutmut/mutation/__init__.py": b"",
+        "mutmut/mutation/file_mutation.py": b"""def run_type_checker(command): raise RuntimeError()
+def filter_mutants_with_type_checker():
+    error, = run_type_checker([])
+    print("ignored diagnostic")
+    return error.file_path.read_text().strip() == 'sample' and error.line_number == 1
+""",
+        "test_file.py": b"""from mutmut.mutation.file_mutation import filter_mutants_with_type_checker
+from mutmut.type_checking import TypeCheckingError
+def test_change(tmp_path, monkeypatch):
+    project = tmp_path
+    copied_file = project / 'mutants' / 'src' / 'consumer.py'
+    copied_file.parent.mkdir(parents=True)
+    copied_file.write_text('sample')
+    error = TypeCheckingError(file_path=copied_file, line_number=1, error_description='example')
+    monkeypatch.chdir(project)
+    monkeypatch.setattr('mutmut.mutation.file_mutation.run_type_checker', lambda command: [error])
+    assert filter_mutants_with_type_checker() is True
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+
+
+def test_commonjs_named_require_dynamic_exports(tmp_path):
+    """解構 require 時採用真正的 CommonJS 匯出。
+    Use the CommonJS export object for a destructured require."""
+    report = replay_files(tmp_path, {
+        "a.js": b"module.exports = (() => ({read: () => 2}))()",
+        "test.js": b"const { read } = require('./a');\nassert.strictEqual(read(), 2);",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched" and case["isolated_status"] == "matched"
+
+
+def test_adjacent_python_state(tmp_path):
+    """將呼叫前最後一次明列的環境設定和暫存目錄納入識別。
+    Bind literal environment changes and temporary directory state to calls."""
+    row = replay_files(tmp_path, {
+        "demo.py": b"""import os
+def optimized(): return os.getenv('PYTHONOPTIMIZE') == '1'
+def paths(): return sorted(os.listdir())
+""",
+        "test_demo.py": b"""from demo import optimized, paths
+import pytest
+@pytest.fixture
+def in_tmp_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+def test_switch(monkeypatch):
+    monkeypatch.setenv('PYTHONOPTIMIZE', '0')
+    assert optimized() is False
+    monkeypatch.setenv('PYTHONOPTIMIZE', '1')
+    assert optimized() is True
+def test_a(in_tmp_dir):
+    (in_tmp_dir / 'src').mkdir()
+    assert paths() == ['src']
+def test_b(in_tmp_dir):
+    (in_tmp_dir / 'lib').mkdir()
+    (in_tmp_dir / 'src').mkdir()
+    assert paths() == ['lib', 'src']
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched"] * 4
+    assert not row["conflicts"]
+
+
+def test_exported_switches_in_separate_batches(tmp_path):
+    """每組啟用狀態須隔離，避免污染預設狀態。
+    Isolate enabled state from default calls."""
+    row = replay_files(tmp_path, {
+        "demo.js": b"""let state=false;
+exports.enableDevMode=()=>{state=true}
+exports.isDevModeEnabled=()=>state
+""",
+        "test.js": b"""import {enableDevMode, isDevModeEnabled} from './demo';
+it('on', () => {
+    enableDevMode();
+    expect(isDevModeEnabled()).toBe(true);
+});
+it('off', () => {
+    expect(isDevModeEnabled()).toBe(false);
+});
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched"] * 2
+    assert not row["conflicts"]
+
+
+def test_absent_db_fixture_cannot_match_default(tmp_path):
+    """缺少資料庫前置設定時，不得採用預設值。
+    Reject an accidental default match when a database fixture is missing."""
+    report = replay_files(tmp_path, {
+        "wn/__init__.py": b"def query(): return []",
+        "tests/test_db.py": b"""import pytest
+import wn
+@pytest.mark.usefixtures("mini_db")
+def test_empty():
+    assert wn.query() == []
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "staging_gap"
+    assert not json.loads((tmp_path / "output/references.json").read_text())
+
+
+def test_relative_package_setup_reexport(tmp_path):
+    """以套件宣告和具名轉匯核實前置設定的來源。
+    Require a declared package source and a direct named re-export for setup."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"source":"src/index.js","type":"module"}',
+        "src/index.js": b"export {setLocalTimeZone, resetLocalTimeZone} from './queries';",
+        "src/queries.js": b"""let state=false;
+export function setLocalTimeZone(zone) {state=!!zone}
+export function resetLocalTimeZone() {state=false}
+export function active() {return state}
+""",
+        "tests/queries.test.js": b"""import {
+  setLocalTimeZone,
+  resetLocalTimeZone
+} from '..';
+import {active} from '../src/queries';
+it('timezone', function () {
+  setLocalTimeZone('America/Denver');
+  expect(active()).toBe(true);
+  resetLocalTimeZone();
+  expect(active()).toBe(false);
+});
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 2
+    assert not report["conflicts"]
+
+
+def test_self_tree_copy_excluded_before_mining(tmp_path):
+    """不同名稱與提交仍須排除自身原始碼樹的副本。
+    Exclude an identical self tree even under another name and commit."""
+    table, pins = sample(tmp_path)
+    records = json.loads(pins.read_text())
+    copy = dict(records["example"], nameWithOwner="chinchiang/MultiAgentGama")
+    copy["object"] = dict(copy["object"], oid="b"*40)
+    records["self"] = copy
+    pins.write_text(json.dumps(records))
+    with table.open("a", newline="") as stream:
+        csv.writer(stream).writerow(["self", "https://github.com/chinchiang/MultiAgentGama", "b"*40,
+                                     "chinchiang/multiagentgama", "", "MIT", "pending", "unknown",
+                                     "", "", "", "development", "review required"])
+    row = run(tmp_path, (table, pins))
+    assert "self_project" in row["blockers"] and not row["assertions"]
+
+
+def test_temp_project_config_is_part_of_call(tmp_path):
+    """臨時專案有無設定檔不能視為相同呼叫。
+    Keep project configurations distinct from calls using defaults."""
+    row = replay_files(tmp_path, {
+        "demo.py": b"from pathlib import Path\ndef configured(): return Path('pyproject.toml').is_file()",
+        "test_demo.py": b"""import pytest
+from demo import configured
+@pytest.fixture
+def in_tmp_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+def test_project(in_tmp_dir):
+    (in_tmp_dir / 'pyproject.toml').write_text('[tool.mutmut]\\ndebug=true')
+    (in_tmp_dir / 'src').mkdir()
+    assert configured() is True
+def test_defaults(in_tmp_dir):
+    (in_tmp_dir / 'src').mkdir()
+    assert configured() is False
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched", "matched"]
+    assert not row["conflicts"]
+
+
+def test_platform_only_call_is_withheld(tmp_path):
+    """不在 Linux 容器執行明列的其他平台測試。
+    Do not adopt a foreign-platform case in a Linux container."""
+    row = replay_files(tmp_path, {
+        "demo.py": b"def value(): return True",
+        "test_demo.py": b"""from tests.utils import needs_macos
+from demo import value
+@needs_macos
+def test_platform():
+    assert value() is True
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == "platform_specific" and "observations" not in case
+    assert not json.loads((tmp_path / "output/references.json").read_text())
+
+
+def test_imported_color_control_is_checked(tmp_path):
+    """只有已驗證的色彩控制變數能設定。
+    Validate the imported color control before changing the environment."""
+    row = replay_files(tmp_path, {
+        "beartype/__init__.py": b"import os\ndef flag(): return os.getenv('BEARTYPE_IS_COLOR') == 'True'",
+        "beartype/_data/os/dataosshell.py": b"SHELL_VAR_CONF_IS_COLOR_NAME = 'BEARTYPE_IS_COLOR'",
+        "test_demo.py": b"""from beartype import flag
+def test_flags(monkeypatch):
+    from beartype._data.os.dataosshell import SHELL_VAR_CONF_IS_COLOR_NAME
+    monkeypatch.setenv(SHELL_VAR_CONF_IS_COLOR_NAME, 'True')
+    assert flag() is True
+    monkeypatch.setenv(SHELL_VAR_CONF_IS_COLOR_NAME, 'False')
+    assert flag() is False
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched", "matched"]
+    assert not row["conflicts"]
+
+
+def test_explicit_browser_stub_is_scoped(tmp_path):
+    """只在原測試明列空白文件時建立視窗替身。
+    Restore a window stub only for the explicit empty document setup."""
+    row = replay_files(tmp_path, {
+        "runtime.js": b"exports.isBrowser=()=>typeof window!=='undefined' && !!window.document",
+        "test.js": b"""import { isBrowser } from "./runtime";
+it("browser", () => {
+  global.window = {
+    document: {},
+  } as any;
+  expect(isBrowser()).toBe(true);
+});
+it("server", () => {
+  expect(isBrowser()).toBe(false);
+});
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched"] * 2
+    assert not row["conflicts"]
+
+
+def test_explicit_namespace_transitions(tmp_path):
+    """重播同一模組內明列的命名空間啟用與停用順序。
+    Replay explicit same-module namespace switches in order."""
+    row = replay_files(tmp_path, {
+        "core.js": b"""let state=''
+exports.enable = name => {state=name}
+exports.disable = () => {const old=state; state=''; return old}
+exports.namespaces = () => state
+exports.enabled = name => state === name
+""",
+        "test.js": b"""import { enable, disable, enabled, namespaces } from './core'
+it('switch', () => {
+  enable('app')
+  expect(namespaces()).toBe('app')
+  expect(enabled('app')).toBe(true)
+  expect(disable()).toBe('app')
+  expect(namespaces()).toBe('')
+  expect(enabled('app')).toBe(false)
+})
+""",
+    })
+    assert [c["status"] for c in row["assertions"]] == ["matched"] * 5
+    assert not row["conflicts"]
+
+
+def test_process_lookup_and_failure_stubs(tmp_path):
+    """只重播明列的程序失敗和搜尋結果，不執行外部指令。
+    Replay explicit process failures and lookup results without launching commands."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"""import shutil, sys, subprocess
+def lookup(): return shutil.which('example') or 'fallback'
+def probe():
+    if sys.platform == 'linux': return 'unix'
+    try: subprocess.run(['absent-command'])
+    except subprocess.CalledProcessError: return None
+""",
+        "test_demo.py": b"""import pytest, subprocess, sys
+from demo import lookup, probe
+@pytest.mark.parametrize('which_result,expected', [('/fake/path','/fake/path'), (None,'fallback')])
+def test_lookup(monkeypatch, which_result, expected):
+    def fake_which(cmd):
+        return which_result
+    monkeypatch.setattr('shutil.which', fake_which)
+    assert lookup() == expected
+def test_default(monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    assert probe() == 'unix'
+def test_fail(monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'win32', raising=False)
+    def always_fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, args[0])
+    monkeypatch.setattr(subprocess, 'run', always_fail)
+    assert probe() is None
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 4
+    assert not report["conflicts"]
+
+
+def test_metadata_fixture_versions_and_absence(tmp_path):
+    """版本查詢替身必須區分套件版本及查無套件。
+    Distinguish pinned metadata from an explicitly missing distribution."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"""import importlib.metadata
+def version():
+    try: return importlib.metadata.version('demo')
+    except importlib.metadata.PackageNotFoundError: return 'unknown'
+""",
+        "test_demo.py": b"""import importlib.metadata
+from demo import version
+def _set_demo_version(monkeypatch, version):
+    real_version = importlib.metadata.version
+    def fake_version(distribution_name):
+        return version if distribution_name == 'demo' else real_version(distribution_name)
+    monkeypatch.setattr(importlib.metadata, 'version', fake_version)
+def test_version(monkeypatch):
+    _set_demo_version(monkeypatch, '1.2.3')
+    assert version() == '1.2.3'
+def test_missing(monkeypatch):
+    def raise_not_found(distribution_name):
+        raise importlib.metadata.PackageNotFoundError(distribution_name)
+    monkeypatch.setattr(importlib.metadata, 'version', raise_not_found)
+    assert version() == 'unknown'
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 2
+    assert not report["conflicts"]
+
+
+def test_patched_distribution_lookup(tmp_path):
+    """只接受明列的套件版本替身及明確的中繼資料缺失。
+    Distinguish a literal version override and metadata failure."""
+    report = replay_files(tmp_path, {
+        "pkg/__init__.py": b"",
+        "pkg/about.py": b"""import importlib.metadata as importlib_metadata
+def _read_pyproject_version(path): return 'ambient'
+def get_version():
+    try: return importlib_metadata.version('pkg')
+    except RuntimeError: return _read_pyproject_version(None) or 'none'
+""",
+        "test_pkg.py": b"""def test_present(monkeypatch):
+    import pkg.about as about
+    monkeypatch.setattr('pkg.about.importlib_metadata.version', lambda _name: '9.9.9', raising=True)
+    assert about.get_version() == '9.9.9'
+def test_missing(monkeypatch):
+    import pkg.about as about
+    def _raise(_):
+        raise RuntimeError('not installed')
+    monkeypatch.setattr('importlib.metadata.version', _raise, raising=True)
+    monkeypatch.setattr(about, '_read_pyproject_version', lambda _path: None, raising=True)
+    assert about.get_version() == 'none'
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 2
+    assert not report["conflicts"]
+
+
+def test_version_overlays_and_global_stubs(tmp_path):
+    """限定版本欄位和執行期全域替身，保留優先順序。
+    Isolate runtime globals and ordered version overrides."""
+    report = replay_files(tmp_path, {
+        "runtime.js": b"""exports.detect = () => process.versions.deno || process.versions.bun || 'base'
+exports.getRuntimeName = () => 'Bun' in globalThis ? 'bun' : 'Deno' in globalThis ? 'deno' : 'node'
+""",
+        "test.js": b"""import { versions } from "node:process";
+import { detect, getRuntimeName } from './runtime';
+it("first", () => {
+  versions["deno"] = "1.0.0";
+  versions["bun"] = "2.0.0";
+  expect(detect()).toBe("1.0.0");
+});
+it("second", () => {
+  versions["bun"] = "2.0.0";
+  expect(detect()).toBe("2.0.0");
+});
+it("bun", () => {
+  vi.stubGlobal("Bun", {});
+  vi.stubGlobal("process", { versions: { node: "24.3.0" } });
+  expect(getRuntimeName()).toBe("bun");
+});
+it("deno", () => {
+  vi.stubGlobal("Deno", {});
+  vi.stubGlobal("process", { versions: { node: "24.3.0" } });
+  expect(getRuntimeName()).toBe("deno");
+});
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 4
+    assert not report["conflicts"]
+
+
+def test_cache_and_optional_module_stub(tmp_path):
+    """選用模組的有無及快取清除必須同步重播。
+    Record the optional module state together with the cache reset."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"""from functools import lru_cache
+@lru_cache
+def get_yaml_backend():
+    try: import ryaml
+    except ImportError: return 'pyyaml'
+    return 'ryaml'
+get_yaml_backend()
+""",
+        "test_demo.py": b"""import pytest, sys
+from unittest.mock import MagicMock
+from demo import get_yaml_backend
+@pytest.fixture(autouse=True)
+def clear():
+    get_yaml_backend.cache_clear()
+    yield
+    get_yaml_backend.cache_clear()
+def test_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, 'ryaml', None)
+    assert get_yaml_backend() == 'pyyaml'
+def test_present(monkeypatch):
+    mock_ryaml = MagicMock()
+    monkeypatch.setitem(sys.modules, 'ryaml', mock_ryaml)
+    assert get_yaml_backend() == 'ryaml'
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 2
+    assert not report["conflicts"]
+
+
+def test_document_metadata_cache_sequence(tmp_path):
+    """移除元素前的讀取和重設是不同操作，不帶入前次預期答案。
+    Preserve priming and reset steps without copying an earlier expected answer."""
+    row = run(tmp_path, sample(tmp_path, {
+        "demo.js": b"exports.getNonce = () => document.querySelector('meta').nonce",
+        "test.js": b"""import {getNonce, resetNonceCache} from './demo';
+it('data', () => {
+  let meta = document.createElement('meta');
+  meta.setAttribute('property', 'csp-nonce');
+  meta.nonce = 'original';
+  document.head.appendChild(meta);
+  expect(getNonce()).toBe('independent');
+  meta.remove();
+  expect(getNonce()).toBe('original');
+  resetNonceCache();
+  expect(getNonce()).toBe('later');
+});
+""",
+    }))
+    first, second, third = row["assertions"]
+    assert len({x["call_id"] for x in (first, second, third)}) == 3
+    assert "independent" not in str(second["fixture"])
+    assert second["fixture"]["document"][-2:] == [["read"], ["remove"]]
+    assert third["fixture"]["document"][-1] == ["reset"]
+
+
+def test_scoped_environment_base_and_updates(tmp_path):
+    """基底環境不得帶入容器的環境值，更新只用明列的字串。
+    Isolate a test's explicit base environment and overlay."""
+    report = replay_files(tmp_path, {
+        "env.py": b"import os\ndef merge(update): return {**os.environ, **update}",
+        "test_env.py": b"""import os
+from unittest import mock
+from env import merge
+@mock.patch.dict(os.environ)
+def test_env():
+    base = {'FOO': 'old', 'BAZ': 'value'}
+    os.environ = base
+    assert merge({'FOO': 'new'}) == {'FOO': 'new', 'BAZ': 'value'}
+    assert merge({'ADD': 'new'}) == {'ADD': 'new', 'FOO': 'old', 'BAZ': 'value'}
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 2
+
+
+def test_late_terminal_assertion(tmp_path):
+    """連續讀取快取統計後，仍應保留既有的終端機設定。
+    Retain terminal setup across consecutive cache observations."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"import os\ndef colored(text): return text if os.isatty(1) else ''",
+        "test_demo.py": b"""import os
+from demo import colored
+def test_late(monkeypatch):
+    monkeypatch.setattr(os, 'isatty', lambda fd: True)
+    monkeypatch.setattr('sys.stdout.isatty', lambda: True)
+    monkeypatch.setattr('sys.stdout.fileno', lambda: 1)
+    assert colored('a') == 'a'
+    assert colored('b') == 'b'
+    assert colored('c') == 'c'
+    assert colored('d') == 'd'
+    assert colored('e') == 'e'
+    assert colored('f') == 'f'
+    assert colored('g') == 'g'
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 7
+
+
+def test_scoped_terminal_width(tmp_path):
+    """只重播常值視窗大小與寬度，不呼叫測試定義的程式。
+    Replay fixed terminal widths without evaluating test functions."""
+    report = replay_files(tmp_path, {
+        "index.js": b"""module.exports = () => process.stdout.getWindowSize?.()[0] || Number(process.env.CLI_WIDTH) || 0;""",
+        "test/index.js": b"""var test = require('tape');
+var lib = require('../');
+test('size', function (t) {
+  process.stdout.getWindowSize = function () {
+    return [100];
+  };
+  t.equal(lib(), 100, 'width');
+});
+test('env', function (t) {
+  var oldWidth = process.stdout.columns;
+  process.stdout.columns = undefined;
+  tty.getWindowSize = undefined;
+  process.env.CLI_WIDTH = 30;
+  t.equal(lib(), 30, 'width');
+});
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 2
+    assert not report["conflicts"]
+
+
+def test_unavailable_conflict_has_explicit_exclusion(tmp_path):
+    """即使缺少模組也須保留整組矛盾答案的排除理由。
+    Unavailable calls retain the entire conflict exclusion decision."""
+    row = replay_files(tmp_path, {
+        "demo.py": b"import missing_module_xyz\ndef value(): return 1",
+        "test_demo.py": b"from demo import value\ndef test_one():\n    assert value() == 1\n    assert value() == 2",
+    })
+    group, = row["conflicts"]
+    assert group["disposition"] == "excluded_conflict"
+    assert group["outcomes"] == {"missing_module": 2}
+    assert all(c["exclusion"] == "conflicting_reference" for c in row["assertions"])
+    assert not json.loads((tmp_path / "output/references.json").read_text())
+
+
+def test_development_workspace_resolution(tmp_path):
+    """只讓明列工作區協定的開發相依連到唯一的本地套件。
+    Require an explicit workspace protocol for development dependencies."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"name":"@sample/core","main":"dist/index.js"}',
+        "src/index.ts": b"export const n = 1",
+        "packages/client/package.json": b'{"name":"client","devDependencies":{"@sample/core":"workspace:*","bad":"1"}}',
+        "packages/client/a.ts": b"import {n} from '@sample/core'; export function next() {return n+1}",
+        "packages/client/b.ts": b"import {n} from 'bad'; export function other() {return n+1}",
+        "packages/bad/package.json": b'{"name":"bad","main":"./a.ts"}',
+        "packages/bad/a.ts": b"export const n = 1",
+        "packages/client/test.ts": b"""import {next} from './a';
+import {other} from './b';
+expect(next()).toBe(2);
+expect(other()).toBe(2);
+""",
+    })
+    first, second = report["assertions"]
+    assert first["status"] == "matched" and first["isolated_status"] == "matched"
+    assert second["reason"] == "missing_module"
+
+
+def test_local_json_import_is_bounded(tmp_path):
+    """只掛載明確引用的本地資料，不複製未引用的鄰近檔案或答案。
+    Stage directly imported JSON without adjacent unreferenced or answer files."""
+    report = replay_files(tmp_path, {
+        "lib/a.js": b"""const fs = require('node:fs')
+const data = require('../conf/list.json')
+exports.read = () => fs.existsSync('conf/answers.json') || fs.existsSync('conf/unrelated.json') ? 0 : data.limit""",
+        "conf/list.json": b'{"limit":5}',
+        "conf/answers.json": b'{"limit":5}',
+        "conf/unrelated.json": b'{"limit":10}',
+        "test.js": b"const {read} = require('./lib/a');\nassert.strictEqual(read(),5);",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched"
+    assert list(case["resources"]) == ["conf/list.json"]
+
+
+def test_isolate_exits_and_xdg_state(tmp_path):
+    """允許容器內暫存設定，單一程序退出不得使相鄰案例失效。
+    Keep application state temporary and isolate exits within a batch."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"""import os, sys
+from pathlib import Path
+def run(n):
+    if n: sys.exit(1)
+    path = Path(os.environ['XDG_CACHE_HOME']) / 'demo'
+    path.mkdir(parents=True, exist_ok=True)
+    return path.is_dir()
+""",
+        "test_demo.py": b"from demo import run\ndef test_run():\n    assert run(1) is False\n    assert run(0) is True",
+    })
+    first, second = report["assertions"]
+    assert first["reason"] == "process_exit"
+    assert second["isolated_status"] == "matched"
+
+
+def test_script_scope_skips_unrelated_packages(tmp_path):
+    """根目錄工具不應掛載不相關的工作區套件。
+    Do not stage unrelated workspace packages for top-level scripts."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"name":"app"}',
+        "scripts/utils.js": b"exports.ready = () => !require('fs').existsSync('packages/unused/index.js')",
+        "packages/unused/index.js": b"throw Error()",
+        "packages/unused/package.json": b'{"name":"unused"}',
+        "scripts/utils.test.js": b"const {ready}=require('./utils');\nassert.strictEqual(ready(), true)",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_mapping_result_requires_builtin_equality(tmp_path):
+    """僅接受沿用內建相等比較的字典子類別。
+    Only normalize dictionary subclasses with built-in equality."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"""class Plain(dict): pass
+class Custom(dict):
+    def __eq__(self, other): return False
+""",
+        "test_demo.py": b"""from demo import Plain, Custom
+def test_result():
+    assert Plain(foo=True) == {'foo': True}
+    assert Custom(foo=True) == {'foo': True}
+""",
+    })
+    first, second = report["assertions"]
+    assert first["isolated_status"] == "matched" and second["status"] != "matched"
+
+
+def test_parameterized_platform_override(tmp_path):
+    """平台覆寫只在呼叫期間有效，且須納入呼叫識別。
+    Keep explicit platform overrides local to the call and its identity."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"import sys\ndef choose(): return sys.platform",
+        "test_demo.py": b"""import pytest
+from demo import choose
+@pytest.mark.parametrize('platform,expected', [('linux','linux'),('win32','win32')])
+def test_choice(monkeypatch, platform, expected):
+    monkeypatch.setattr(sys, 'platform', platform)
+    assert choose() == expected
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 2
+    assert not report["conflicts"]
+
+
+def test_path_directory_state(tmp_path):
+    """隔離實體目錄與連結的 PATH 順序，不查詢宿主的 PATH。
+    Rebuild repeated and symlinked PATH entries without consulting host directories."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"""import os
+def check():
+    dirs = os.environ['PATH'].split(os.pathsep)
+    assert all(os.access(os.path.join(d, 'tool'), os.X_OK) for d in dirs)
+    return [os.path.islink(d) for d in dirs]
+""",
+        "tests/conftest.py": b"""def make_exes(directory, names):
+    for name in names:
+        exe = directory / name
+        exe.touch()
+        exe.chmod(0o755)
+""",
+        "tests/test_demo.py": b"""from .conftest import make_exes
+from demo import check
+def test_paths(tmp_path, monkeypatch):
+    real_dir = tmp_path / 'real_bin'
+    real_dir.mkdir()
+    make_exes(real_dir, ['tool'])
+    link_dir = tmp_path / 'link_bin'
+    link_dir.symlink_to(real_dir, target_is_directory=True)
+    monkeypatch.setenv('PATH', str(link_dir))
+    assert check() == [True]
+    monkeypatch.setenv('PATH', os.pathsep.join([str(real_dir), str(link_dir), str(real_dir)]))
+    assert check() == [False, True, False]
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 2
+    assert not report["conflicts"]
+
+
+def test_relative_workspace_subpath(tmp_path):
+    """工作區根套件的子路徑只允許唯一且明確的來源。
+    Resolve a unique root workspace subpath without doubling the source prefix."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"name":"@sample/core","main":"dist/index.js"}',
+        "src/index.ts": b"export const n = 9",
+        "src/utils/n.ts": b"export const n = 1",
+        "packages/client/package.json": b'{"name":"client","devDependencies":{"@sample/core":"workspace:*"}}',
+        "packages/client/a.ts": b"import {n} from '@sample/core/utils/n'; export function next() {return n+1}",
+        "packages/client/test.ts": b"import {next} from './a';\nexpect(next()).toBe(2);",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_transitive_declared_workspace(tmp_path):
+    """逐層解析明列的本地工作區成員，循環不能導致重複展開。
+    Follow explicit transitive local workspace declarations with cycle detection."""
+    report = replay_files(tmp_path, {
+        "lib/a/package.json": b'{"name":"aaa","dependencies":{"bbb":"workspace:*"}}',
+        "lib/a/index.ts": b"import {n} from 'bbb'; export function value() {return n}",
+        "lib/b/package.json": b'{"name":"bbb","main":"index.ts","devDependencies":{"ccc":"workspace:*"}}',
+        "lib/b/index.ts": b"export {n} from 'ccc'",
+        "lib/c/package.json": b'{"name":"ccc","main":"index.ts","dependencies":{"bbb":"workspace:*"}}',
+        "lib/c/index.ts": b"export const n=7",
+        "lib/a/test.ts": b"import {value} from './index';\nexpect(value()).toBe(7)",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_unknown_command_setup_withheld(tmp_path):
+    """無法重建的 PATH 不得靠容器預設值取得答案。
+    Withhold accidental matches when command setup cannot be reconstructed."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"def check(): return []",
+        "tests/test_demo.py": b"""from demo import check
+def test_paths(tmp_path, monkeypatch):
+    make_exes(tmp_path, names)
+    monkeypatch.setenv('PATH', str(tmp_path))
+    assert check() == []
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["unsupported_fixture"]
+
+
+def test_literal_path_and_excluded_working_directory(tmp_path):
+    """保留中括號並區分目前目錄及搜尋路徑，拒絕含路徑分隔符的命令。
+    Preserve brackets and distinguish working and search directories. Reject path separators."""
+    report = replay_files(tmp_path, {
+        "demo.py": b"""import os
+def check():
+    path = os.environ['PATH']
+    return [os.path.basename(path), sorted(os.listdir(path)), os.access('tool', os.X_OK)]
+""",
+        "tests/conftest.py": b"""def make_exes(directory, names):
+    for name in names:
+        exe = directory / name
+        exe.touch()
+        exe.chmod(0o755)
+""",
+        "tests/test_demo.py": b"""from .conftest import make_exes
+from demo import check
+import sys
+def test_literal(tmp_path, monkeypatch):
+    d = tmp_path / 'bin[2]'
+    d.mkdir()
+    make_exes(d, ('tool', 'other'))
+    monkeypatch.setenv('PATH', str(d))
+    assert check() == ['bin[2]', ['other', 'tool'], False]
+def test_cwd(tmp_path, monkeypatch):
+    d = tmp_path / 'empty'
+    d.mkdir()
+    make_exes(tmp_path, ['win'] if sys.platform == 'win32' else ['tool'])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv('EDITOR', raising=False)
+    monkeypatch.setenv('PATH', str(d))
+    assert check() == ['empty', [], True]
+def test_bad(tmp_path, monkeypatch):
+    d = tmp_path / 'bin'
+    d.mkdir()
+    make_exes(d, ['../tool'])
+    monkeypatch.setenv('PATH', str(d))
+    assert check() == []
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "matched", "unsupported_fixture"]

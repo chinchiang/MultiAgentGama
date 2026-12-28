@@ -781,3 +781,40 @@ def test_eligible_tests_joins_by_test_id_regardless_of_order():
         TestExecutionResult(test_id="WB-1", test_type="whitebox_unit", status="FAILED"),
     ]
     assert [t.test_id for t in eligible_tests([t1, t2], results)] == ["WB-2"]
+
+
+@pytest.mark.parametrize("count,exit_code,extra", [
+    (1, 0, '<testcase classname="test_vh_000" name="test_b"><skipped/></testcase>'),
+    (2, 0, ""),
+    (1, 3, ""),
+])
+def test_survival_requires_complete_success(tmp_path, count, exit_code, extra):
+    """略過、漏跑或異常結束都無法證明存活。 ／ Skips, missing modules and abnormal exits cannot prove survival."""
+    sandbox = _JunitSandbox(_junit(PASS_CASE, extra), exit_code)
+    tests = [_test(f"T{i}", "def test_a(): pass", "F1") for i in range(count)]
+    assert TestSuiteExecutor(sandbox).run_mutant_batch(tests, str(tmp_path), 7) == "invalid"
+
+
+def test_skipped_mutant_is_inconclusive():
+    """只有略過的案例沒有判定依據。 ／ A skipped case alone is inconclusive."""
+    skipped = '<testcase classname="test_vh_000" name="test_a"><skipped/></testcase>'
+    assert mutant_outcome(parse_junit(_junit(skipped))) == "invalid"
+    assert mutant_outcome(parse_junit(_junit(skipped, FAIL_CASE))) == "killed"
+
+
+def test_nested_mutations_respect_function_boundaries():
+    """巢狀定義只變異一般函式本體。 ／ Only ordinary function bodies are eligible inside nested definitions."""
+    source = """def outer():
+    class Inner:
+        flag = True
+        def __init__(self):
+            self.value = 1
+        @wrap(1)
+        def method(self, x: T[0] = 1):
+            value: T[1] = 0
+            return x + value
+    return False
+"""
+    assert [(s.line, s.original) for s in mut.find_mutation_sites(source, 1, 10)] == [
+        (8, "0"), (9, "+"), (10, "False"),
+    ]

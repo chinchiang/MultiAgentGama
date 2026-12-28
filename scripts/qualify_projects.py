@@ -1,0 +1,2678 @@
+"""依封存的登錄表與 GitHub Git tree 核實候選專案。詳見 docs/checks.md。
+Verify candidate archives against a frozen registry and GitHub trees. See docs/checks.en.md."""
+import argparse
+import ast
+from collections import Counter
+import csv
+import hashlib
+import io
+from itertools import chain, islice, product
+import json
+from pathlib import Path
+import re
+import posixpath
+import stat
+import subprocess
+import tempfile
+import threading
+import tomllib
+import zipfile
+
+from calibration_trial import COLUMNS, canonical, dump, self_project
+from check_calibration import load, require, unique
+
+
+def object_id(kind, raw):
+    """按 Git 物件格式計算識別碼。外部封存資料另外核對 SHA-256。
+    Compute Git object IDs for interoperability. External manifests are pinned separately with SHA-256."""
+    return hashlib.sha1(f"{kind} {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest()
+
+
+def tree_id(entries):
+    ordered = sorted(entries, key=lambda e: (e["name"] + ("/" if e["mode"] == 0o40000 else "")).encode())
+    return object_id("tree", b"".join(f'{e["mode"]:o} {e["name"]}\0'.encode() + bytes.fromhex(e["oid"])
+                                     for e in ordered))
+
+
+def inspect_tree(archive, revision, tree):
+    """不解壓縮到磁碟。逐層驗證子樹，只有符合獨立根目錄清單的檔案可使用。
+    Never extract to disk. Rebuild subtrees and use files only under independently matched root entries."""
+    require(archive.comment == revision.encode(), "revision")
+    entries = tree["entries"]
+    require(tree_id(entries) == tree["oid"], "pin")
+    roots = {e["name"]: (e["mode"], e["oid"]) for e in entries}
+    require(len(roots) == len(entries), "pin")
+    require(len(archive.filelist) <= 150000 and sum(i.file_size for i in archive.filelist) <= 3072 << 20, "size")
+    dirs = {"": {}}
+    files = {}
+    prefix = None
+    for info in archive.filelist:
+        root, sep, path = info.filename.partition("/")
+        prefix = prefix or root
+        require(sep and root == prefix and root.endswith("-" + revision) and "\\" not in path
+                and info.orig_filename == info.filename and info.file_size <= 128 << 20, "path")
+        if info.is_dir():
+            require(not path or not {"", ".", ".."}.intersection(path[:-1].split("/")), "directory")
+            continue
+        parts = path.split("/")
+        require(not {"", ".", ".."}.intersection(parts) and len(parts) <= 100, "path")
+        parent = ""
+        for part in parts[:-1]:
+            child = parent + "/" + part
+            if child not in dirs:
+                require(part not in dirs[parent], "duplicate")
+                dirs[parent][part] = None
+                dirs[child] = {}
+            parent = child
+        require(parts[-1] not in dirs[parent], "duplicate")
+        mode = info.external_attr >> 16
+        kind = 0o120000 if stat.S_ISLNK(mode) else (0o100755 if mode & 0o111 else 0o100644)
+        raw = archive.read(info)
+        dirs[parent][parts[-1]] = kind, object_id("blob", raw)
+        if kind != 0o120000:
+            files[path] = info
+    for directory in reversed(dirs):
+        if directory:
+            parent, _, name = directory.rpartition("/")
+            content = [dict(name=k, mode=v[0], oid=v[1]) for k, v in dirs[directory].items()]
+            dirs[parent][name] = 0o40000, tree_id(content)
+    matches = {k for k in roots if roots[k] == dirs[""].get(k)}
+    verified = {p: v for p, v in files.items() if p.split("/")[0] in matches}
+    checks = [dict(entry=k, expected=roots.get(k), actual=dirs[""].get(k), matched=k in matches)
+              for k in sorted(roots.keys() | dirs[""].keys())]
+    return dirs[""] == roots, verified, checks
+
+
+def literal(node, depth=0, scope=None):
+    if scope and isinstance(node, ast.Name) and node.id in scope:
+        return literal(scope[node.id], depth)
+    require(depth <= 5, "depth")
+    if isinstance(node, ast.List):
+        require(len(node.elts) <= 32, "array")
+        return [literal(item, depth + 1, scope) for item in node.elts]
+    if isinstance(node, ast.Dict):
+        require(len(node.keys) <= 32, "object")
+        pairs = []
+        for key, item in zip(node.keys, node.values, strict=True):
+            require(isinstance(key, ast.Constant) and isinstance(key.value, str), "key")
+            pairs.append((literal(key, depth + 1), literal(item, depth + 1, scope)))
+        return unique(pairs)
+    require(isinstance(node, (ast.Constant, ast.UnaryOp)), "scalar")
+    value = ast.literal_eval(node)
+    require(type(value) in (int, str, bool, type(None)) and len(str(value)) <= 256, "literal")
+    if type(value) is int:
+        require(abs(value) < 2**53, "integer")
+    if isinstance(value, str):
+        value.encode("utf-8")
+    return value
+
+
+def bindings(fn):
+    """最多組合三張無重名的靜態表，總計四十列。
+    Combine up to three disjoint literal tables and cap the product at forty rows."""
+    yield {}
+    if not 1 <= len(fn.decorator_list) <= 3:
+        return
+    tables = [list(parameter_rows(fn, dec)) for dec in reversed(fn.decorator_list)]
+    for parts in islice(product(*tables), 40):
+        row = {k: v for part in parts for k, v in part.items()}
+        if len(row) == sum(map(len, parts)):
+            yield row
+
+
+def parameter_rows(fn, dec):
+    if not (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
+            and dec.func.attr == "parametrize" and isinstance(dec.func.value, ast.Attribute)
+            and dec.func.value.attr == "mark" and isinstance(dec.func.value.value, ast.Name)
+            and dec.func.value.value.id == "pytest" and len(dec.args) == 2 and not dec.keywords
+            and isinstance(dec.args[1], (ast.List, ast.Tuple))):
+        return
+    fields, table = dec.args
+    if isinstance(fields, ast.Constant) and isinstance(fields.value, str):
+        names = [n.strip() for n in fields.value.split(",")]
+    elif isinstance(fields, (ast.List, ast.Tuple)) and all(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) for n in fields.elts):
+        names = [n.value for n in fields.elts]
+    else:
+        return
+    if not names or len(set(names)) != len(names) or not set(names) <= {a.arg for a in fn.args.args}:
+        return
+    if any(isinstance(n, ast.Name) and n.id in names and not isinstance(n.ctx, ast.Load) for n in ast.walk(fn)):
+        return
+    for row in table.elts[:40]:
+        if isinstance(row, ast.Call):
+            if not (isinstance(row.func, ast.Attribute) and row.func.attr == "param"
+                    and isinstance(row.func.value, ast.Name) and row.func.value.id == "pytest"
+                    and len(row.keywords) <= 1 and all(kw.arg == "id" and isinstance(kw.value, ast.Constant)
+                        and isinstance(kw.value.value, str) for kw in row.keywords)):
+                continue
+            values = row.args
+        else:
+            values = [row] if len(names) == 1 else row.elts if isinstance(row, (ast.List, ast.Tuple)) else []
+        if len(values) == len(names):
+            yield dict(zip(names, values, strict=True))
+
+
+def local_literals(fn, index):
+    """只用斷言前連續、無重複指派的常值。
+    Read a bounded sequence of consecutive literal assignments."""
+    values = {}
+    for stmt in reversed(fn.body[max(0, index - 8):index]):
+        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
+            break
+        name = stmt.targets[0].id
+        if name in values or any(isinstance(arg, ast.arg) and arg.arg == name for arg in ast.walk(fn.args)):
+            return {}
+        try:
+            literal(stmt.value)
+        except (ValueError, TypeError, SyntaxError):
+            break
+        values[name] = stmt.value
+    return values
+
+
+def test_statements(fn):
+    """只展開單一斷言與固定列數的迴圈。
+    Expand only single-assertion loops over literal rows."""
+    for index, stmt in enumerate(fn.body):
+        if not isinstance(stmt, ast.For):
+            yield index, stmt, None
+            continue
+        if (stmt.orelse or len(stmt.body) != 1 or not isinstance(stmt.body[0], ast.Assert)
+                or not isinstance(stmt.iter, (ast.List, ast.Tuple))):
+            continue
+        single = isinstance(stmt.target, ast.Name)
+        fields = [stmt.target] if single else getattr(stmt.target, "elts", [])
+        names = [x.id for x in fields if isinstance(x, ast.Name)]
+        if not names or len(names) > 32 or len(set(names)) != len(fields):
+            continue
+        for row in stmt.iter.elts[:40]:
+            values = [row] if single else getattr(row, "elts", []) if isinstance(row, (ast.List, ast.Tuple)) else []
+            if len(values) != len(fields):
+                continue
+            try:
+                for value in values:
+                    literal(value)
+            except (ValueError, TypeError, SyntaxError):
+                continue
+            yield index, stmt.body[0], dict(zip(names, values, strict=True))
+
+
+def python_result(target, fn, start, modules):
+    """回溯相鄰指派與公開成員，僅記錄可在容器重播的步驟。
+    Trace adjacent bindings and public result operations for container replay."""
+    steps = []
+    for _ in range(8):
+        if isinstance(target, ast.Name) and start:
+            stmt = fn.body[start - 1]
+            if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == target.id):
+                break
+            target = stmt.value
+            start -= 1
+        elif isinstance(target, ast.Subscript):
+            key = literal(target.slice)
+            require((type(key) is int and 0 <= key <= 1024) or isinstance(key, str), "index")
+            steps.append(["index", key])
+            target = target.value
+        elif isinstance(target, ast.Attribute):
+            require(not target.attr.startswith("_"), "attribute")
+            steps.append(["attribute", target.attr])
+            target = target.value
+        elif isinstance(target, ast.Call) and isinstance(target.func, ast.Attribute):
+            callee = target.func
+            if isinstance(callee.value, ast.Name) and callee.value.id in modules:
+                break
+            require(not callee.attr.startswith("_") and not target.keywords and len(target.args) <= 8, "method")
+            steps.append(["method", callee.attr, [literal(arg) for arg in target.args]])
+            target = callee.value
+        else:
+            break
+    require(len(steps) <= 5 and len(json.dumps(steps)) <= 1024, "steps")
+    return target, start, steps[::-1]
+
+
+def version_helpers(module):
+    """只辨識有單一發行套件條件和原始查詢備援的版本替身。
+    Recognize a single-distribution version stub with an explicit fallback."""
+    helpers = {}
+    for fn in module.body:
+        if not (isinstance(fn, ast.FunctionDef) and not fn.decorator_list and len(fn.body) == 3
+                and [a.arg for a in fn.args.args] == ["monkeypatch", "version"]):
+            continue
+        assign, nested, patch = fn.body
+        if (not isinstance(nested, ast.FunctionDef) or nested.name != "fake_version" or nested.decorator_list
+                or len(nested.body) != 1 or ast.unparse(assign) != "real_version = importlib.metadata.version"
+                or ast.unparse(patch) != "monkeypatch.setattr(importlib.metadata, 'version', fake_version)"):
+            continue
+        match = re.fullmatch(r"return version if distribution_name == '([\w.-]{1,64})' else real_version\(distribution_name\)",
+                             ast.unparse(nested.body[0]))
+        if match:
+            helpers[fn.name] = match[1] if fn.name not in helpers else None
+    return helpers
+
+
+def system_fixture(prefix, scope, helpers):
+    """只描述固定的系統呼叫結果，不執行測試提供的函式。
+    Describe fixed system responses without running test-supplied functions."""
+    if not 1 <= len(prefix) <= 3:
+        return {}
+    while prefix and isinstance(prefix[-1], ast.Assert):
+        prefix = prefix[:-1]
+    if len(prefix) == 1:
+        match = re.fullmatch(r"(\w+)\(monkeypatch, '([0-9][\w.+-]{0,80})'\)", ast.unparse(prefix[0]))
+        if match and helpers.get(match[1]):
+            return {"metadata": [helpers[match[1]], match[2]]}
+    if len(prefix) not in (2, 3):
+        return {}
+    fn = prefix[-2]
+    if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or len(fn.body) != 1:
+        return {}
+    body, patch = ast.unparse(fn.body[0]), ast.unparse(prefix[-1])
+    if len(prefix) == 3:
+        if (ast.unparse(prefix[0]) == "monkeypatch.setattr(sys, 'platform', 'win32', raising=False)"
+                and patch == f"monkeypatch.setattr(subprocess, 'run', {fn.name})"
+                and body == "raise subprocess.CalledProcessError(1, args[0])" and fn.args.vararg
+                and fn.args.vararg.arg == "args"):
+            return {"failed_process": True}
+    elif (patch == f"monkeypatch.setattr('shutil.which', {fn.name})" and body == "return which_result"
+          and "which_result" in scope):
+        path = literal(scope["which_result"])
+        if path is None or (type(path) is str and re.fullmatch(r"/[\w/-]{1,120}", path)):
+            return {"which": path}
+    elif (patch == f"monkeypatch.setattr(importlib.metadata, 'version', {fn.name})"
+          and body == "raise importlib.metadata.PackageNotFoundError(distribution_name)"):
+        return {"metadata": [None, None]}
+    return {}
+
+
+def distribution_fixture(fn, start, package):
+    """只比對查詢本機版本、讀取常值專案設定及模擬不存在的三種形式。
+    Match version lookup, literal project fallback and explicit absence."""
+    prefix = fn.body[int(ast.get_docstring(fn) is not None):start]
+    if len(prefix) not in (2, 4, 6) or ast.unparse(prefix[0]) != f"import {package} as about":
+        return {}
+    lines = [ast.unparse(stmt) for stmt in prefix]
+    version = re.fullmatch(r"monkeypatch\.setattr\('([\w.]+)\.importlib_metadata\.version', lambda _name: "
+                           r"'([0-9][\w.+-]{0,80})', raising=True\)", lines[1])
+    if len(prefix) == 2 and version and version[1] == package:
+        return {"metadata": [package.split(".")[0], version[2]]}
+    if (len(prefix) < 4 or not isinstance(prefix[1], ast.FunctionDef) or prefix[1].name != "_raise"
+            or [ast.unparse(stmt) for stmt in prefix[1].body] != ["raise RuntimeError('not installed')"]
+            or lines[2] != "monkeypatch.setattr('importlib.metadata.version', _raise, raising=True)"):
+        return {}
+    if len(prefix) == 4 and lines[3] == (
+            "monkeypatch.setattr(about, '_read_pyproject_version', lambda _path: None, raising=True)"):
+        return {"project_fallback": None}
+    if len(prefix) == 6 and isinstance(prefix[3], ast.Expr) and isinstance(prefix[3].value, ast.Call):
+        write = prefix[3].value
+        if (ast.unparse(write.func) == "(tmp_path / 'pyproject.toml').write_text"
+                and len(write.args) == 1 and [ast.unparse(k) for k in write.keywords] == ["encoding='utf-8'"]
+                and lines[4] == f"fake_location: Path = tmp_path / '{package.split('.')[0]}' / '__about__.py'"
+                and lines[5] == "monkeypatch.setattr(Path, 'resolve', lambda _self, strict=False: fake_location)"):
+            text = literal(write.args[0])
+            if type(text) is str and re.fullmatch(r"\[project\]\nname = '[\w-]+'\nversion = '[\w.+-]+'\n?", text):
+                return {"project_fallback": text}
+    return {}
+
+
+def terminal_fixture(fn, start, scope, helpers):
+    """只接受完整的終端機模擬或明列的色彩環境變數。
+    Recognize complete terminal mocks or literal color control variables."""
+    for decorator in fn.decorator_list:
+        if isinstance(decorator, ast.Name) and decorator.id in ("needs_macos", "needs_windows"):
+            return {"platform": decorator.id.removeprefix("needs_")}
+    if (2 <= start <= 8 and [ast.unparse(d) for d in fn.decorator_list] == ["mock.patch.dict(os.environ)"]
+            and isinstance(fn.body[0], ast.Assign) and len(fn.body[0].targets) == 1
+            and ast.unparse(fn.body[0].targets[0]) == "base" and ast.unparse(fn.body[1]) == "os.environ = base"
+            and all(isinstance(stmt, ast.Assert) for stmt in fn.body[2:start])):
+        base = literal(fn.body[0].value)
+        if type(base) is dict and set(base) <= {"FOO", "BAZ", "BAR"} and all(type(v) is str for v in base.values()):
+            return {"base_env": base}
+    if not any(a.arg == "monkeypatch" for a in fn.args.args):
+        return {}
+    prefix = fn.body[:start]
+    if ast.get_docstring(fn) is not None:
+        prefix = prefix[1:]
+    if len(prefix) == 1 and ast.unparse(prefix[0]) == "monkeypatch.setattr(sys, 'platform', platform)":
+        if "platform" not in scope:
+            raise ValueError()
+        platform = literal(scope["platform"])
+        if platform not in ("linux", "win32", "darwin"):
+            raise ValueError()
+        return {"mock_platform": platform}
+    mock = system_fixture(prefix, scope, helpers)
+    if mock:
+        return mock
+    if prefix:
+        color = re.fullmatch(r"monkeypatch\.setenv\(SHELL_VAR_CONF_IS_COLOR_NAME, '(True|False|None)'\)",
+                             ast.unparse(prefix[-1]))
+        if color and any(isinstance(stmt, ast.ImportFrom) and stmt.module == "beartype._data.os.dataosshell"
+                         and any(a.name == "SHELL_VAR_CONF_IS_COLOR_NAME" and not a.asname for a in stmt.names)
+                         for stmt in prefix):
+            return {"color_control": color[1]}
+        match = re.fullmatch(r"monkeypatch[.]setenv[(]'PYTHONOPTIMIZE', '([a-zA-Z0-9 .]{1,80})'[)]",
+                             ast.unparse(prefix[-1]))
+        if match:
+            return {"env": {"PYTHONOPTIMIZE": match[1]}}
+    if not 1 <= len(prefix) <= 24:
+        return {}
+    if any(not isinstance(s, ast.Assert) for s in prefix[3:]):
+        return {}
+    if len(prefix) == 2:
+        first, second = map(ast.unparse, prefix)
+        if first == "monkeypatch.delenv('XDG_CONFIG_HOME', raising=False)":
+            match = re.fullmatch(r"monkeypatch\.setattr\('os\.path\.expanduser', lambda \w+: '(/[\w./-]+)'\)", second)
+            if match:
+                return {"unset_config": True, "expanduser": match[1]}
+        if isinstance(prefix[0], ast.ClassDef) and second == "monkeypatch.setattr('sys.stdout', MockStdout())":
+            match = re.fullmatch(r"class MockStdout: def fileno\(self\)(?: -> None)?: raise OSError "
+                                 r"def isatty\(self\)(?: -> bool)?: return (\w+)", " ".join(first.split()))
+            if match:
+                flag = literal(ast.parse(match[1], mode="eval").body, scope=scope)
+                if type(flag) is bool:
+                    return {"unsupported_fileno": flag}
+    if len(prefix) == 1:
+        expr = prefix[0]
+        if isinstance(expr, ast.Expr) and isinstance(expr.value, ast.Call):
+            call = expr.value
+            if ast.unparse(call.func) == "monkeypatch.setenv" and len(call.args) == 2 and not call.keywords:
+                key = literal(call.args[0], scope=scope)
+                if key not in ("NO_COLOR", "FORCE_COLOR", "ANSI_COLORS_DISABLED", "XDG_CONFIG_HOME"):
+                    return {}
+                value = literal(call.args[1], scope=scope)
+                if type(value) is str and chr(0) not in value:
+                    return {"env": {key: value}}
+        return {}
+    if len(prefix) < 3:
+        return {}
+    patterns = (r"monkeypatch.setattr\(os, 'isatty', lambda fd: (\w+)\)",
+                r"monkeypatch.setattr\('sys.stdout.isatty', lambda: (\w+)\)",
+                r"monkeypatch.setattr\('sys.stdout.fileno', lambda: (1)\)")
+    matches = [re.fullmatch(pattern.replace(".", r"\."), ast.unparse(stmt))
+               for pattern, stmt in zip(patterns, prefix[:3], strict=True)]
+    if all(matches) and matches[0][1] == matches[1][1]:
+        name = matches[0][1]
+        value = literal(ast.parse(name, mode="eval").body, scope=scope)
+        if type(value) is bool:
+            return {"tty": value}
+    return {}
+
+
+def proxy_fixture(lines, start, helper):
+    """僅允許同一測試內明列的代理設定，不傳遞其他環境值。
+    Accept only explicit proxy controls within one test."""
+    values, controls = {}, {}
+    for i in range(start - 1, max(0, start - 32), -1):
+        line = lines.get(i)
+        if line is None:
+            break
+        if not line or _CHECK.fullmatch(line):
+            continue
+        if re.fullmatch(rf"(?:it|test)\({_VALUE},\s*\(\)\s*=>\s*\{{", line):
+            return {"env": values, **controls} if values else {}
+        if re.fullmatch(r"const \w+ = process\.argv\[1\];?", line):
+            continue
+        argv = re.fullmatch(rf"process\.argv\[1\] = ({_VALUE});?", line)
+        if argv:
+            path = js_literal(argv[1])
+            if type(path) is not str or not re.fullmatch(r"/[\w/-]{1,100}", path):
+                break
+            controls.setdefault("argv1", path)
+            continue
+        if re.fullmatch(r"const \w+ = process\.env\.npm_(config_user_agent|execpath);?", line):
+            continue
+        if helper:
+            call = re.fullmatch(rf"setNoProxy\(({_VALUE})\);?", line)
+            if call:
+                value = js_literal(call[1])
+                if type(value) is not str or "@" in value or chr(0) in value:
+                    break
+                for key in ("no_proxy", "NO_PROXY"):
+                    values.setdefault(key, value)
+                continue
+        unset = re.fullmatch(r"delete process\.env\.(TIMING|npm_config_user_agent|npm_execpath);?", line)
+        if unset:
+            values.setdefault(unset[1], None)
+            continue
+        match = re.fullmatch(rf"process\.env\.([A-Za-z_]+)\s*=\s*({_VALUE});?", line)
+        if not match or (match[1].lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+                         and match[1] not in ("TIMING", "npm_config_user_agent", "npm_execpath")):
+            break
+        value = js_literal(match[2])
+        if type(value) is not str or "@" in value or chr(0) in value:
+            break
+        values.setdefault(match[1], value)
+    return {}
+
+
+def checker_fixture(fn, start):
+    """僅重建單一暫存原始檔、行號與固定的檢查器替身。
+    Recreate one temporary source, its spans and a fixed checker stub."""
+    prefix = fn.body[:start]
+    if ast.get_docstring(fn) is not None:
+        prefix = prefix[1:]
+    if len(prefix) not in (7, 8) or [a.arg for a in fn.args.args] != ["tmp_path", "monkeypatch"]:
+        return {}
+    lines = [ast.unparse(x) for x in prefix]
+    path = re.fullmatch(r"(\w+) = project / 'mutants' / 'src' / '(\w+[.]py)'", lines[1])
+    if (not path or lines[0] != "project = tmp_path" or lines[2] != path[1] + ".parent.mkdir(parents=True)"
+            or lines[5] != "monkeypatch.chdir(project)"
+            or lines[-1] != "monkeypatch.setattr('mutmut.mutation.file_mutation.run_type_checker', lambda command: [error])"):
+        return {}
+    write = prefix[3]
+    if not (isinstance(write, ast.Expr) and isinstance(write.value, ast.Call)
+            and ast.unparse(write.value.func) == path[1] + ".write_text"
+            and len(write.value.args) == 1 and not write.value.keywords):
+        return {}
+    node = write.value.args[0]
+    parts = []
+    for part in node.values if isinstance(node, ast.JoinedStr) else [node]:
+        if isinstance(part, ast.Constant) and type(part.value) is str:
+            parts.append(part.value)
+        elif isinstance(part, ast.FormattedValue) and ast.unparse(part) == "{GENERATED_MARKER}":
+            parts.append(None)
+        else:
+            return {}
+    error = re.fullmatch(r"error = TypeCheckingError\(file_path=(\w+), line_number=(\d{1,4}), error_description=(.+)\)", lines[4])
+    if not error or error[1] != path[1] or len(json.dumps(parts)) > 2048:
+        return {}
+    description = ast.literal_eval(error[3])
+    if type(description) is not str or len(description) > 256:
+        return {}
+    stub = dict(file=path[2], parts=parts, line=int(error[2]), description=description)
+    if len(lines) == 8:
+        span = re.fullmatch(r"MutantLineSpans\(path='src/(\w+[.]py)', span_by_function_name=\{'(\w+)': "
+                            r"LineSpan\((\d{1,4}), (\d{1,4})\)\}\)\.save\(\)", lines[6])
+        if not span or span[1] != path[2]:
+            return {}
+        stub["span"] = [span[2], int(span[3]), int(span[4])]
+    return {"checker": stub}
+
+
+def database_fixture(fn, start):
+    """只辨識單一明列的資料庫前置設定，重設前須先載入資料。
+    Recognize a single declared database fixture and require the load before reset."""
+    if len(fn.decorator_list) != 1:
+        return {}
+    dec = ast.unparse(fn.decorator_list[0])
+    for name in ("mini_db", "mini_db_1_1"):
+        if dec == f"pytest.mark.usefixtures('{name}')":
+            return {"database": name}
+    if dec == "pytest.mark.usefixtures('empty_db')":
+        prefix = [ast.unparse(stmt) for stmt in fn.body[:start]]
+        if (len(prefix) == 3 and prefix[0] == "wn.add(datadir / 'mini-lmf-1.0.xml')"
+                and isinstance(fn.body[1], ast.Assert) and prefix[2] == "wn.reset_database(rebuild=False)"):
+            return {"database": "empty_db"}
+    return {}
+
+
+def database_inputs(archive, files, name):
+    """只接受核對過的資料載入順序，拒絕其他設定步驟。
+    Match the exact data-loading sequence and reject other setup steps."""
+    config = files.get("tests/conftest.py")
+    if not config or config.file_size > 65536:
+        return []
+    try:
+        tree = ast.parse(archive.read(config).decode())
+        funcs = [ast.unparse(fn) for fn in tree.body if isinstance(fn, ast.FunctionDef)]
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    loaders = ["mini-lmf-1.0.xml"]
+    expected = ["@pytest.fixture(scope='session')\ndef datadir():\n    return Path(__file__).parent / 'data'"]
+    if name == "empty_db":
+        expected.append("""@pytest.fixture(scope='session')
+def empty_db(tmp_path_factory):
+    dir = tmp_path_factory.mktemp('wn_data_empty')
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(wn.config, 'data_directory', dir)
+        yield""")
+    else:
+        suffix = name.removeprefix("mini_db")
+        loaders.append("mini-lmf-1.1.xml" if suffix else "mini-ili.tsv")
+        expected.extend([f"""@pytest.fixture(scope='session')
+def {name}_dir(datadir, tmp_path_factory):
+    dir = tmp_path_factory.mktemp('wn_data_mini{suffix}')
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(wn.config, 'data_directory', dir)
+        wn.add(datadir / 'mini-lmf-1.0.xml')
+        wn.add(datadir / '{loaders[1]}')
+        wn._db.clear_connections()
+    return Path(dir)""", f"""@pytest.fixture
+def {name}(monkeypatch, {name}_dir):
+    with monkeypatch.context() as m:
+        m.setattr(wn.config, 'data_directory', {name}_dir)
+        yield
+        wn._db.clear_connections()"""])
+    paths = ["tests/data/" + file for file in loaders]
+    if (all(funcs.count(item) == 1 for item in expected)
+            and all(p in files and files[p].file_size <= 65536 for p in paths)):
+        return paths
+    return []
+
+
+def python_cases(text, paths):
+    """只採用明確匯入、常值引數與單一等值比較。
+    Accept explicit imports, literal arguments and one equality comparison."""
+    module = ast.parse(text)
+    helpers = version_helpers(module)
+    yaml_cache = any(isinstance(n, ast.FunctionDef) and [ast.unparse(d) for d in n.decorator_list]
+                     == ["pytest.fixture(autouse=True)"] and
+                     [ast.unparse(stmt) for stmt in n.body if isinstance(stmt, ast.Expr)
+                      and ast.unparse(stmt) in ("get_yaml_backend.cache_clear()", "yield")]
+                     == ["get_yaml_backend.cache_clear()", "yield", "get_yaml_backend.cache_clear()"]
+                     for n in module.body)
+    temp_dirs = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "in_tmp_dir"]
+    has_temp = (len(temp_dirs) == 1 and [ast.unparse(d) for d in temp_dirs[0].decorator_list] == ["pytest.fixture"]
+                and [ast.unparse(stmt) for stmt in temp_dirs[0].body[int(ast.get_docstring(temp_dirs[0]) is not None):]]
+                == ["monkeypatch.chdir(tmp_path)", "return tmp_path"])
+    imports, modules = {}, {}
+
+    def register(stmt, imports, modules):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                base = alias.name.replace(".", "/")
+                matches = [(path, parent) for parent in ("", "src/") for suffix in (".py", "/__init__.py")
+                           if (path := parent + base + suffix) in paths]
+                if len(matches) == 1:
+                    modules[alias.asname or alias.name] = (*matches[0], alias.name)
+        if isinstance(stmt, ast.ImportFrom) and not stmt.level and stmt.module:
+            relative = stmt.module.replace(".", "/")
+            options = [(path, parent) for parent in ("", "src/") for suffix in (".py", "/__init__.py")
+                       if (path := parent + relative + suffix) in paths]
+            if len(options) == 1:
+                for alias in stmt.names:
+                    imports[alias.asname or alias.name] = (*options[0], stmt.module, alias.name)
+
+    for stmt in module.body:
+        register(stmt, imports, modules)
+    globals_ = imports, modules
+    for fn in ast.walk(module):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not fn.name.startswith("test"):
+            continue
+        imports, modules = (table.copy() for table in globals_)
+        for index, stmt, loop in test_statements(fn):
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                register(stmt, imports, modules)
+                continue
+            predicate = identity = False
+            if (isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.Compare)
+                    and len(stmt.test.ops) == 1 and isinstance(stmt.test.ops[0], (ast.Eq, ast.Is))):
+                identity = isinstance(stmt.test.ops[0], ast.Is)
+                target, expected = stmt.test.left, stmt.test.comparators[0]
+            elif isinstance(stmt, ast.Assert) and isinstance(stmt.test, (ast.Call, ast.Await)):
+                predicate = True
+                target, expected = stmt.test, ast.Constant(True)
+            elif (isinstance(stmt, ast.Assert) and isinstance(stmt.test, ast.UnaryOp)
+                  and isinstance(stmt.test.op, ast.Not)):
+                predicate = True
+                target, expected = stmt.test.operand, ast.Constant(False)
+            elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                  and isinstance(stmt.value.func, ast.Attribute)
+                  and stmt.value.func.attr in ("assertTrue", "assertFalse", "assertIsNone")
+                  and isinstance(stmt.value.func.value, ast.Name) and stmt.value.func.value.id == "self"
+                  and len(stmt.value.args) == 1 and not stmt.value.keywords):
+                predicate = stmt.value.func.attr != "assertIsNone"
+                target = stmt.value.args[0]
+                expected = ast.Constant(stmt.value.func.attr == "assertTrue" if predicate else None)
+            elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                  and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr in
+                  ("assertEqual", "assertListEqual", "assertDictEqual")
+                  and len(stmt.value.args) == 2):
+                target, expected = stmt.value.args
+                if stmt.value.func.attr == "assertListEqual" and not isinstance(expected, ast.List):
+                    continue
+                if stmt.value.func.attr == "assertDictEqual" and not isinstance(expected, ast.Dict):
+                    continue
+            else:
+                continue
+            if isinstance(target, ast.Name) and isinstance(expected, ast.Call):
+                target, expected = expected, target
+            try:
+                target, start, steps = python_result(target, fn, index if loop is None else 0, modules)
+            except (TypeError, ValueError, SyntaxError):
+                continue
+            if not steps and not isinstance(target, ast.Call) and isinstance(expected, ast.Call):
+                target, expected = expected, target
+            awaited = isinstance(target, ast.Await)
+            if awaited:
+                target = target.value
+            if not isinstance(target, ast.Call):
+                continue
+            names = [kw.arg for kw in target.keywords]
+            if None in names or len(names) != len(set(names)) or len(names) > 32:
+                continue
+            callee = target.func
+            if isinstance(callee, ast.Name) and callee.id in imports:
+                source, parent, package, name = imports[callee.id]
+            elif (isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name)
+                  and callee.value.id in modules):
+                source, parent, package = modules[callee.value.id]
+                name = callee.attr
+            else:
+                continue
+            nodes = [*target.args, *(kw.value for kw in target.keywords), expected]
+            local = {}
+            if loop is not None:
+                if any(isinstance(x, ast.Name) and x.id in loop for x in ast.walk(callee)):
+                    continue
+                rows = [loop]
+            elif (any(isinstance(x, ast.Name) for n in nodes for x in ast.walk(n))
+                  or any(a.arg == "monkeypatch" for a in fn.args.args)):
+                local = local_literals(fn, start)
+                rows = bindings(fn)
+            else:
+                rows = [{}]
+            for row in rows:
+                try:
+                    scope = {**row, **local}
+                    fixture = terminal_fixture(fn, start, scope, helpers)
+                    if yaml_cache and name == "get_yaml_backend" and start in (1, 2):
+                        setup = [ast.unparse(stmt) for stmt in fn.body[:start]]
+                        if setup == ["monkeypatch.setitem(sys.modules, 'ryaml', None)"]:
+                            fixture = {"ryaml": False}
+                        elif setup == ["mock_ryaml = MagicMock()", "monkeypatch.setitem(sys.modules, 'ryaml', mock_ryaml)"]:
+                            fixture = {"ryaml": True}
+                    if name == "get_version" and any(a.arg == "monkeypatch" for a in fn.args.args):
+                        fixture = distribution_fixture(fn, start, package) or fixture
+                    if has_temp and 1 <= start <= 2 and any(a.arg == "in_tmp_dir" for a in fn.args.args):
+                        dirs = [re.fullmatch(r"\(in_tmp_dir / '(lib|src)'\)\.mkdir\(\)", ast.unparse(stmt))
+                                for stmt in fn.body[:start]]
+                        if all(dirs):
+                            fixture = {"dirs": [d[1] for d in dirs]}
+                        elif start == 2 and dirs[1] and isinstance(fn.body[0], ast.Expr):
+                            write = fn.body[0].value
+                            if (isinstance(write, ast.Call) and len(write.args) == 1 and not write.keywords
+                                    and ast.unparse(write.func) == "(in_tmp_dir / 'pyproject.toml').write_text"
+                                    and isinstance(write.args[0], ast.Constant)):
+                                content = write.args[0].value
+                                if (type(content) is str and len(content) <= 2048
+                                        and re.fullmatch(r"\s*\[tool\.mutmut\][^\x00]*", content)):
+                                    fixture = {"dirs": [dirs[1][1]], "project_config": content}
+                    if package == "mutmut.mutation.file_mutation" and name == "filter_mutants_with_type_checker":
+                        fixture = checker_fixture(fn, start)
+                    if source == "wn/__init__.py" and package == "wn":
+                        fixture = database_fixture(fn, start) or fixture
+                    *inputs, value = [literal(n, scope=scope) for n in nodes]
+                    args = inputs[:len(target.args)]
+                    kwargs = dict(zip(names, inputs[len(args):], strict=True))
+                except (ValueError, TypeError, SyntaxError):
+                    continue
+                if len(json.dumps([args, value, kwargs] if kwargs else [args, value])) > 1024:
+                    continue
+                if identity and value is not None and type(value) is not bool:
+                    continue
+                yield dict(source=source, root=parent, module=package, name=name, args=args,
+                           expected=value, line=stmt.lineno, runtime="python", predicate=predicate, awaited=awaited,
+                           **({"fixture": fixture} if fixture else {}),
+                           **({"steps": steps} if steps else {}),
+                           **({"kwargs": kwargs} if kwargs else {}))
+
+
+_JS = (".js", ".cjs", ".mjs", ".ts", ".cts", ".mts")
+_ID = r"[a-zA-Z_$][a-zA-Z0-9_$]*"
+_VALUE = (r"""(?:true|false|null|-?(?:0|[1-9][0-9]{0,14})|"""
+          r"""'(?:[^'\\\r\n]|\\['"\\nrtbf]){0,256}'|"(?:[^"\\\r\n]|\\["\\nrtbf]){0,256}")""")
+_CALL = rf"({_ID}(?:\.{_ID})?)\(\s*((?:{_VALUE}(?:\s*,\s*{_VALUE})*)?)\s*\)"
+_CHECK = re.compile(rf"(?:expect\({_CALL}\)\.(?:toBe|toEqual|toStrictEqual|to\.equal|to\.be\.equal)\(\s*({_VALUE})\s*\)|"
+                    rf"(?:assert|t)\.(?:strictEqual|deepStrictEqual|is)\(\s*{_CALL}\s*,\s*({_VALUE})\s*\))\s*;?")
+
+
+_STRUCTURED = re.compile(rf"(?:expect\(({_ID}(?:\.{_ID})?)\((.*)\)\)\.(toEqual|toStrictEqual|toBe)\((.*)\)|"
+                         rf"assert\.(deepStrictEqual|strictEqual)\(({_ID}(?:\.{_ID})?)\((.*)\),\s*(.*)\))\s*;?")
+
+
+_JS_TOKEN = re.compile(rf"""({_VALUE})|({_ID})(?=\s*:)|([,:\[\]{{}}\s]+)""")
+_TAPE = re.compile(r"""(?:import\s+\w+\s+from\s+['"]tape['"]|(?:const|var|let)\s+\w+\s*=\s*require\(['"]tape['"]\));?""")
+
+
+def js_data(text):
+    try:
+        return json.loads(text, object_pairs_hook=unique)
+    except json.JSONDecodeError:
+        pass
+    tokens = []
+    offset = 0
+    while offset < len(text):
+        match = _JS_TOKEN.match(text, offset)
+        require(match is not None, "literal")
+        raw, name, punctuation = match.groups()
+        if raw:
+            tokens.append(json.dumps(js_literal(raw)))
+        else:
+            tokens.append(json.dumps(name) if name else punctuation)
+        offset = match.end()
+    return json.loads("".join(tokens), object_pairs_hook=unique)
+
+
+def structured(line):
+    if not ("[" in line or "{" in line) or len(line) > 1024:
+        return None
+    match = _STRUCTURED.fullmatch(line)
+    if not match:
+        return None
+    alias, params, kind, expected, other, name, args, value = match.groups()
+    if other:
+        alias, params, kind, expected = name, args, other, value
+    try:
+        data = js_data("[" + params + "]")
+        result = js_data(expected)
+        if kind in ("toBe", "strictEqual") and isinstance(result, (list, dict)):
+            return None
+        if "__proto__" in json.dumps([data, result]):
+            return None
+        for item in (data, result):
+            literal(ast.parse(repr(item), mode="eval").body)
+        return alias, data, result
+    except (ValueError, TypeError, SyntaxError, RecursionError):
+        return None
+
+
+def js_literal(token):
+    return ast.literal_eval(token) if token.startswith("'") else json.loads(token)
+
+
+_STRICT = re.compile(r"""(?:import\s+assert\s+from\s+['"](?:node:)?assert/strict['"]|"""
+                     r"""const\s+assert\s*=\s*require\(['"](?:node:)?assert/strict['"]\));?""")
+
+
+def js_lines(text):
+    """略過跨行註解與樣板字串。保留原始行號。
+    Skip block comments and template strings without shifting locations."""
+    end = None
+    for number, line in enumerate(text.splitlines(), 1):
+        hidden = end is not None
+        offset = 0
+        while offset < len(line):
+            char = line[offset]
+            if end:
+                if line.startswith(end, offset):
+                    offset += len(end)
+                    end = None
+                elif end != "*/" and char == chr(92):
+                    offset += 2
+                else:
+                    offset += 1
+                continue
+            if line.startswith("//", offset):
+                line = line[:offset]
+                break
+            if line.startswith("/*", offset):
+                end = "*/"
+                hidden = True
+                offset += 2
+                continue
+            if char in ("'", '"', chr(96)):
+                end = char
+                hidden |= char == chr(96)
+            offset += 1
+        if not hidden and len(line) <= 4096:
+            yield number, line.strip()
+        if end in ("'", '"') and not line.endswith(chr(92)):
+            end = None
+
+
+def statements(text):
+    """只合併連續且有界的測試敘述，不跨越註解、區塊或缺行。
+    Join bounded test statements without crossing hidden lines or blocks."""
+    lines = list(js_lines(text))
+    for i, (number, line) in enumerate(lines):
+        if line.startswith(("import {", "const {", "expect(", "assert.", "t.")):
+            for j in range(i + 1, min(len(lines), i + 16)):
+                row, part = lines[j]
+                if (row != number + j - i or len(line) + len(part) >= 4096 or
+                        not (line.endswith(("(", ",", "{", "[", ".")) or part.startswith((")", "]", ".")))):
+                    break
+                line += part if part.startswith(".") else " " + part
+        yield number, line
+
+
+_ARGUMENT = rf"(?:{_ID}|{_VALUE})"
+_BOUND_CALL = re.compile(rf"((?:expect|assert[.]\w+|t[.]\w+|assume)\(\s*(?:await\s+)?{_ID}(?:\.{_ID})?\()"
+                         rf"\s*({_ARGUMENT}(?:\s*,\s*{_ARGUMENT}){{0,31}})\s*(\).*)")
+_DECLARATION = re.compile(rf"(?:const|var)\s+({_ID})\s*=\s*({_VALUE});?")
+
+
+def bound_arguments(line, number, lines):
+    """僅展開相鄰的純量宣告，遇到其他敘述或不明名稱便停止。
+    Substitute adjacent scalar declarations without evaluating expressions."""
+    if not _DECLARATION.fullmatch(lines.get(number - 1, "")):
+        return line
+    call = _BOUND_CALL.fullmatch(line)
+    if not call:
+        return line
+    values = {}
+    for i in range(number - 1, number - 9, -1):
+        assignment = _DECLARATION.fullmatch(lines.get(i, ""))
+        if not assignment:
+            break
+        if assignment[1] in values or assignment[1] in ("true", "false", "null"):
+            return line
+        values[assignment[1]] = assignment[2]
+    args = [values.get(token, token) for token in re.findall(_ARGUMENT, call[2])]
+    return call[1] + ", ".join(args) + call[3]
+
+
+_RESULT = re.compile(rf"((?:expect|assert[.](?:deepStrictEqual|strictEqual)|t[.](?:is|same|deepEqual))\(\s*)"
+                     rf"({_ID})(\s*[,)].*)")
+_RESULT_BINDING = re.compile(rf"(?:const|var)\s+({_ID})\s*=\s*({_ID}|{_ID}(?:\.{_ID})?\(.{{0,1024}}\));?")
+
+
+def indirect_result(line, number, lines):
+    """僅追蹤同一段連續宣告，拒絕循環別名。
+    Trace only adjacent result declarations and reject cycles."""
+    match = _RESULT.fullmatch(line)
+    if not match:
+        return line, number
+    name = match[2]
+    visited = set()
+    for i in range(number - 1, number - 9, -1):
+        binding = _RESULT_BINDING.fullmatch(lines.get(i, ""))
+        if not binding or binding[1] != name or name in visited:
+            break
+        visited.add(name)
+        name = binding[2]
+        if "(" in name:
+            return match[1] + name + match[3], i
+    return line, number
+
+
+def framework_check(line):
+    """辨識常見框架的簡單比較。
+    Normalize simple framework checks."""
+    inline = re.fullmatch(r"""(?:it|test)\((?:'[^']*'|"[^"]*"),\s*\(\)\s*=>\s*(expect\(.*\))\);?""", line)
+    if inline:
+        line = inline[1]
+    chai = re.fullmatch(r"(expect\(.*\))\.to\.be\.(true|false|null|ok);?", line)
+    if chai:
+        line = chai[1] + (".toBeTruthy()" if chai[2] == "ok" else f".toBe({chai[2]})")
+    line = re.sub(r"^(expect\(.*\))\.to\.deep\.equal\(", r"\1.toStrictEqual(", line)
+    line = re.sub(r"^t\.(?:same|deepEqual)\(", "assert.deepStrictEqual(", line)
+    line = re.sub(r"^expect\(\s+", "expect(", line)
+    return re.sub(r"\)\s+\)\.(?=to\w+\([^()]*\);?$)", ")).", line)
+
+
+def navigation_fixtures(lines):
+    """只還原直接相鄰且來源唯一的 userAgent 常數模擬值。
+    Restore only immediately preceding userAgent mocks with a unique literal binding."""
+    values, fixtures = {}, {}
+    for number, text in lines.items():
+        if text.startswith("const "):
+            if text.endswith("="):
+                text += lines.get(number + 1, "")
+            item = re.fullmatch(rf"const\s+({_ID})\s*=\s*({_VALUE});?", text)
+            if item:
+                value = js_literal(item[2])
+                values[item[1]] = value if item[1] not in values else None
+        if text.startswith(("jest.spyOn(", "vi.spyOn(")):
+            for size in range(1, 4):
+                sample = "".join(lines.get(n, "") for n in range(number, number + size))
+                call = re.fullmatch(rf"""(?:vi|jest)\.spyOn\(navigator,\s*['"]userAgent['"],\s*['"]get['"]\)"""
+                                    rf"""\.mockReturnValue\(\s*({_ID})\s*\);?""", sample)
+                if call and isinstance(values.get(call[1]), str):
+                    fixtures[number + size] = values[call[1]]
+                    break
+    return fixtures
+
+
+_ASSUME = re.compile(r"""(?:const|var)\s+assume\s*=\s*require\(['"]assume['"]\);?""")
+_SHOULD = re.compile(rf"({_ID}(?:\.{_ID})?\(.*\)|{_ID})\.should\."
+                     rf"(?:equal\(({_VALUE})\)|be\.(true|false)\(\));?")
+
+
+def positive_check(line, assume):
+    if assume:
+        check = re.fullmatch(r"assume\((.*)\)\.to\.be\.(true|false)\(\);?", line)
+        if check:
+            return f"expect({check[1]}).toBe({check[2]})"
+    check = _SHOULD.fullmatch(line)
+    if check:
+        return f"expect({check[1]}).toBe({check[2] or check[3]})"
+    return line
+
+
+def package_entries(archive, files):
+    """只依根套件宣告解析自身匯入，拒絕萬用字元及未知條件。
+    Resolve root package self imports without wildcards or unknown conditions."""
+    manifest = files.get("package.json")
+    if not manifest or manifest.file_size > 65536:
+        return {}
+    try:
+        data = json.loads(archive.read(manifest), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+        return {}
+    name = data["name"]
+    if not re.fullmatch(r"(?:@[\w-]+/)?[\w-][\w.-]*", name):
+        return {}
+    exports = data.get("exports")
+    if "exports" not in data:
+        exports = {".": data.get("main", "index.js")}
+    elif isinstance(exports, str) or (isinstance(exports, dict) and not any(k.startswith(".") for k in exports)):
+        exports = {".": exports}
+    if not isinstance(exports, dict):
+        return {}
+    result = {}
+    for subpath, entry in exports.items():
+        if subpath != "." and not re.fullmatch(r"\./[\w-][\w./-]*", subpath):
+            continue
+        for kind in ("import", "require"):
+            target = entry
+            if isinstance(entry, dict):
+                if entry.keys() - {"types", "import", "require", "default"}:
+                    continue
+                target = next((v for k, v in entry.items() if k in (kind, "default")), None)
+            if not isinstance(target, str) or ("exports" in data and not target.startswith("./")):
+                continue
+            path = target.removeprefix("./")
+            if not re.fullmatch(r"[\w-][\w./-]*", path) or ".." in path or not path.endswith(_JS):
+                continue
+            if path not in files and path == "dist/index.js" and subpath == "." and kind == "import":
+                config = files.get("tsdown.config.ts")
+                if config and config.file_size <= 16384:
+                    lines = list(js_lines(archive.read(config).decode(errors="replace")))
+                    entries = [line for _, line in lines if re.match(r"entry\s*:", line)]
+                    if len(entries) == 1 and re.fullmatch(r"""entry:\s*\[['"]src/index[.]ts['"]\],?""", entries[0]):
+                        path = "src/index.ts"
+            if path in files:
+                result[kind, name + subpath[1:]] = path
+    return result
+
+
+def each_checks(lines):
+    """僅解析常值參數表和緊接的單一比較，不執行回呼。
+    Expand bounded literal tables followed by one direct comparison."""
+    for number, line in lines.items():
+        if not line.startswith(("test.each([", "it.each([")):
+            continue
+        header = line
+        for i in range(number, number + 48):
+            if i != number:
+                if not lines.get(i) or len(header) > 8192:
+                    break
+                header += " " + lines[i]
+            if header.endswith("=> {"):
+                break
+        else:
+            continue
+        match = re.fullmatch(rf"(?:test|it)\.each\((\[.*\])\)\(\s*{_VALUE},\s*\(([^()]{{1,180}})\)\s*=> \{{", header)
+        check = re.fullmatch(rf"expect\(({_ID}(?:\.{_ID})?)\(([\w$, ]+)\)\)\.(toBe|toEqual|toStrictEqual)\(({_ID})\);?",
+                             lines.get(i + 1, ""))
+        if not match or not check or lines.get(i + 2) not in ("});", "})"):
+            continue
+        params = match[2].strip()
+        obj = params.startswith("{") and params.endswith("}")
+        fields = [x.strip() for x in (params[1:-1] if obj else params).split(",")]
+        args = [x.strip() for x in check[2].split(",")]
+        if (len(set(fields)) != len(fields) or not all(re.fullmatch(_ID, x) for x in fields)
+                or not set([*args, check[4]]) <= set(fields) or check[1].split(".")[0] in fields):
+            continue
+        try:
+            rows = js_data(re.sub(r",\s*\]$", "]", match[1]))
+            for row in rows[:40]:
+                if obj:
+                    if not isinstance(row, dict) or not set(fields) <= row.keys():
+                        continue
+                    data = row
+                else:
+                    values = row if isinstance(row, list) else [row]
+                    if len(values) != len(fields):
+                        continue
+                    data = dict(zip(fields, values, strict=True))
+                inputs = ", ".join(json.dumps(data[x], ensure_ascii=False) for x in args)
+                expected = json.dumps(data[check[4]], ensure_ascii=False)
+                if len(inputs) + len(expected) <= 1024:
+                    yield i + 1, f"expect({check[1]}({inputs})).{check[3]}({expected})"
+        except (ValueError, RecursionError, TypeError):
+            continue
+
+
+def loop_checks(lines):
+    """只追蹤緊鄰的常值表，不呼叫迭代器或使用未驗證的回呼。
+    Reuse literal table parsing without executing iterators or callbacks."""
+    for number, line in lines.items():
+        if not line.startswith("for"):
+            continue
+        loop = re.fullmatch(r"for\s*\(const\s+\[([\w$, ]+)\]\s+of\s+(.+)\)\s*\{", line)
+        if not loop or lines.get(number + 2) != "}":
+            continue
+        table = loop[2]
+        if re.fullmatch(_ID, table):
+            header = re.compile(rf"const\s+{re.escape(table)}\s*=\s*(\[.*\]);?")
+            combined = ""
+            for i in range(number - 1, max(0, number - 49), -1):
+                if not lines.get(i) or len(combined) + len(lines[i]) > 8192:
+                    break
+                combined = lines[i] + " " + combined if combined else lines[i]
+                binding = header.fullmatch(combined)
+                if binding:
+                    table = binding[1]
+                    break
+        if not re.match(r"\[\s*\[", table) or not table.endswith("]"):
+            continue
+        try:
+            rows = js_data(re.sub(r",\s*\]$", "]", table))
+            if not isinstance(rows, list) or not all(isinstance(row, list) for row in rows):
+                continue
+        except (ValueError, TypeError, RecursionError):
+            continue
+        yield from each_checks({number: f"test.each({table})('loop', ({loop[1]}) => {{",
+                                number + 1: lines.get(number + 1, ""), number + 2: "});"})
+
+
+def receiver_setup(obj, start, lines):
+    """還原同一物件的啟用呼叫及最多兩次陣列快照。
+    Restore one enable call and up to two array snapshots on the same receiver."""
+    reads = []
+    for i in range(start - 1, start - 4, -1):
+        line = lines.get(i, "").removesuffix(";")
+        snapshot = re.fullmatch(rf"const\s+({_ID})\s*=\s*\[\.\.\.{re.escape(obj)}\.({_ID})\]", line)
+        if snapshot and snapshot[1] != obj:
+            reads.append(snapshot[2])
+            continue
+        setup = re.fullmatch(_CALL, line)
+        if setup and setup[1] == obj + ".enable":
+            return dict(name="enable", args=[js_literal(v) for v in re.findall(_VALUE, setup[2])],
+                        receiver=True, snapshots=reads[::-1])
+        break
+    return None
+
+
+_JS_MEMBER = re.compile(rf"(?:\.({_ID})(?:\(([^()]*)\))?|\[(0|[1-9][0-9]{{0,2}})\])")
+_JS_RESULT = re.compile(rf"expect\((new )?({_ID}(?:\([^()]*\))?)"
+                        r"((?:\.|\[).*)\)\.(toBe|toStrictEqual|toEqual)\((.*)\);?")
+
+
+def js_result(line, previous):
+    """只解析固定索引、公開屬性及常值方法呼叫。
+    Accept static indices, public properties and literal method arguments only."""
+    result = _JS_RESULT.fullmatch(line)
+    if not result:
+        return line, {}
+    construct, base, tail, comparison, expected = result.groups()
+    if "(" not in base:
+        binding = re.fullmatch(rf"const\s+{re.escape(base)}\s*=\s*(new )?({_ID}\(.*\));?", previous)
+        if not binding or construct:
+            return line, {}
+        construct, base = binding.groups()
+    steps = []
+    while tail and len(steps) < 5:
+        member = _JS_MEMBER.match(tail)
+        if not member:
+            return line, {}
+        name, params, index = member.groups()
+        if index is not None:
+            steps.append(["index", int(index)])
+        elif name.startswith("_") or name in ("constructor", "prototype"):
+            return line, {}
+        elif params is None:
+            steps.append(["attribute", name])
+        else:
+            if not re.fullmatch(_CALL, "f(" + params + ")"):
+                return line, {}
+            args = [js_literal(v) for v in re.findall(_VALUE, params)]
+            if len(args) > 8:
+                return line, {}
+            steps.append(["method", name, args])
+        tail = tail[member.end():]
+    if tail or len(json.dumps(steps)) > 1024:
+        return line, {}
+    return f"expect({base}).{comparison}({expected})", dict(steps=steps, construct=bool(construct))
+
+
+def width_fixture(lines, start):
+    """只接受同一測試中明列的終端機欄數和大小。
+    Accept only fixed terminal dimensions within a single test."""
+    prefix = []
+    for i in range(start - 1, max(0, start - 12), -1):
+        line = lines.get(i)
+        if line is None:
+            return {}
+        if re.fullmatch(rf"test\({_VALUE}, function \(t\) \{{", line):
+            break
+        if line:
+            prefix.insert(0, line)
+    else:
+        return {}
+    text = " ".join(prefix)
+    match = re.fullmatch(r"(?:process.stdout.getWindowSize = undefined; )?(process[.]stdout|tty)"
+                         r"[.]getWindowSize = function \(\) \{ return (\[\d{1,4}(?:, \d{1,4})?\]); \};", text)
+    if match:
+        return {"width": {match[1]: json.loads(match[2])}}
+    match = re.fullmatch(r"var oldWidth = process[.]stdout[.]columns; process[.]stdout[.]columns = undefined;"
+                         r"(?: tty[.]getWindowSize = undefined;)?(?: process[.]env[.]CLI_WIDTH = (\d{1,4}|'foo');)?", text)
+    if match:
+        return {"width": {}, "env": {"CLI_WIDTH": match[1].strip("'") if match[1] else None}}
+    return {}
+
+
+def runtime_fixture(lines, start, name, versions):
+    """只接受同一測試內的有限版本欄位、執行期選擇和環境設定。
+    Accept bounded version keys, runtime selectors and environment setup within a single test."""
+    prefix = []
+    for i in range(start - 1, max(start - 24, 0), -1):
+        line = lines.get(i)
+        if line is None:
+            return {}
+        if re.fullmatch(rf"(?:it|test)\({_VALUE},\s*\(\)\s*=>\s*\{{", line):
+            break
+        if line:
+            prefix.insert(0, line.removesuffix(";"))
+    else:
+        return {}
+    if not prefix:
+        return {}
+    if name in ("getNonce", "getMetaValue"):
+        return document_fixture(prefix, name)
+    if versions:
+        pairs = [re.fullmatch(r'versions\["(deno|bun|llrt)"\] = "(\d+[.]\d+[.]\d+)"', line) for line in prefix]
+        if all(pairs) and len(pairs) <= 3:
+            return {"versions": {m[1]: m[2] for m in pairs}}
+    if name == "getRuntimeName" and len(prefix) in (2, 4):
+        version = re.fullmatch(r'vi[.]stubGlobal\("process", \{ versions: \{ node: "(\d+[.]\d+[.]\d+)" \} \}\)', prefix[1])
+        if version:
+            flag = re.fullmatch(r'vi[.]stubGlobal\("(Bun|Deno)", \{\}\)', prefix[0])
+            if flag and len(prefix) == 2:
+                return {"runtime": flag[1], "node": version[1]}
+            if prefix[0] == 'vi.stubGlobal("navigator", { userAgent: "Cloudflare-Workers" })' and prefix[2:] == [
+                    "expect(isNode()).toBe(true)", "expect(isWorkerd()).toBe(true)"]:
+                return {"runtime": "navigator", "node": version[1]}
+    return {}
+
+
+def document_fixture(prefix, name):
+    """重建有限的中繼標籤操作，先前斷言只保留讀取動作。
+    Rebuild bounded meta tag actions. Prior checks contribute reads only."""
+    ops = []
+    simple = {"let meta = document.createElement('meta')": "create", "document.head.appendChild(meta)": "append",
+              "meta.remove()": "remove", "resetNonceCache()": "reset"}
+    for line in prefix:
+        if line in simple:
+            ops.append([simple[line]])
+            continue
+        if name == "getNonce" and (line == "expect(getNonce()).toBeUndefined()" or
+                                   re.fullmatch(rf"expect\(getNonce\(\)\)[.]toBe\({_VALUE}\)", line)):
+            ops.append(["read"])
+            continue
+        attr = re.fullmatch(r"meta[.]setAttribute\('(name|property|content)', '([\w .:#-]{0,100})'\)", line)
+        assign = re.fullmatch(r"(meta[.]nonce|globalThis\['__webpack_nonce__'\]) = '([\w.-]{0,100})'", line)
+        if attr:
+            ops.append([attr[1], attr[2]])
+        elif assign:
+            ops.append(["nonce" if assign[1] == "meta.nonce" else "global", assign[2]])
+        else:
+            return {}
+    return {"document": ops}
+
+
+def switch_fixture(lines, start, source, name, imports):
+    """只接受相鄰的空白文件替身或同一模組的命名空間切換。
+    Accept an adjacent empty document mock or same-module namespace switches."""
+    if name == "isBrowser":
+        for length in (3, 4):
+            prefix = [lines.get(i) for i in range(start - length, start)]
+            if None not in prefix and " ".join(filter(None, prefix)) == "global.window = { document: {}, } as any;":
+                return {"window": True}
+    if name not in ("namespaces", "enabled", "disable") or not all(
+            imports.get(key) == (source, key) for key in ("enable", "disable", "enabled", "namespaces")):
+        return {}
+    disabled = False
+    for i in range(start - 1, max(0, start - 16), -1):
+        line = lines.get(i, "").removesuffix(";")
+        match = re.fullmatch(rf"enable\(({_VALUE})\)", line)
+        if match:
+            value = js_literal(match[1])
+            if type(value) is str and len(value) <= 256:
+                return {"namespace": value, "disabled": disabled}
+            break
+        if not disabled and re.fullmatch(rf"expect\(disable\(\)\)\.toBe\({_VALUE}\)", line):
+            disabled = True
+        elif not re.fullmatch(rf"expect\((?:enabled\({_VALUE}\)|namespaces\(\))\)\.toBe\({_VALUE}\)", line):
+            break
+    return {}
+
+
+def package_setters(archive, files, path, lines):
+    """只追蹤上一層套件明列的來源與單層具名轉匯。
+    Follow a parent package's declared source and one explicit named re-export."""
+    text = "\n".join(line for _, line in lines)
+    pattern = r"""(?m)^import\s*\{([\w,\s]{1,2048})\}\s*from\s*['"]\.\.['"];?$"""
+    groups = re.findall(pattern, text)
+    if not groups:
+        return {}
+    base = posixpath.dirname(posixpath.dirname(path))
+    info = files.get(posixpath.join(base, "package.json"))
+    if not info or info.file_size > 65536:
+        return {}
+    try:
+        entry = json.loads(archive.read(info), object_pairs_hook=unique).get("source")
+        if entry not in ("src/index.ts", "src/index.js"):
+            return {}
+        index = files.get(posixpath.join(base, entry))
+        if not index or index.file_size > 65536:
+            return {}
+        code = "\n".join(line for _, line in js_lines(archive.read(index).decode()))
+    except (AttributeError, ValueError, RecursionError):
+        return {}
+    imports = {}
+    names = {name.strip() for group in groups for name in group.split(",")}
+    pattern = r"""(?m)^export\s*\{([\w,\s]{1,2048})\}\s*from\s*['"]\./(\w+)['"];?$"""
+    for exports, module in re.findall(pattern, code):
+        targets = [posixpath.join(base, "src", module + ext) for ext in _JS]
+        found = [p for p in targets if p in files]
+        if len(found) == 1:
+            for name in names.intersection(n.strip() for n in exports.split(",")):
+                if re.fullmatch(r"set[A-Z]\w*|resetLocalTimeZone|enableDevMode", name):
+                    imports[name] = (found[0], name)
+    return imports
+
+
+def node_cases(path, text, files, entries, archive):
+    """尋找本地匯入與常值測試。只輸出供實跑確認的候選。
+    Locate relative imports and literal checks. Emit candidates for execution only."""
+    imports, modules = {}, {}
+    required = set()
+    lines = list(statements(text))
+    by_line = dict(lines)
+    helper = (len(re.findall(r"\bsetNoProxy\b(?!\()", text)) == 1 and
+              "const setNoProxy = (value) => { process.env.no_proxy = value; process.env.NO_PROXY = value; };"
+              in " ".join(line for _, line in lines))
+    versions = any(line == 'import { versions } from "node:process";' for _, line in lines)
+    agents = navigation_fixtures(by_line)
+    tape = any(_TAPE.fullmatch(line) for _, line in lines)
+    strict = any(_STRICT.fullmatch(line) for _, line in lines)
+    assume = any(_ASSUME.fullmatch(line) for _, line in lines)
+    for number, line in lines:
+        previous = by_line.get(number - 1, "")
+        if line.startswith(",") and _ASSUME.fullmatch(previous) and not previous.endswith(";"):
+            line = "var " + line[1:].strip()
+        match = re.fullmatch(r"""\s*import\s+(.{1,200}?)\s+from\s*['"]([^'"]+)['"];?\s*""", line)
+        if not match:
+            match = re.fullmatch(r"""\s*(?:const|let|var)\s+(.{1,200}?)\s*=\s*require\(['"]([^'"]+)['"]\);?\s*""",
+                                 line)
+        if not match:
+            continue
+        names, relative = match.groups()
+        if relative.startswith(("./", "../")) or relative in (".", ".."):
+            base = posixpath.normpath(posixpath.join(posixpath.dirname(path), relative))
+        else:
+            parent = posixpath.dirname(path)
+            if any("/".join(parent.split("/")[:i]) + "/package.json" in files
+                   for i in range(1, parent.count("/") + 2)):
+                continue
+            base = entries.get(("require" if "require(" in line else "import", relative))
+            if not base:
+                continue
+        if base == ".":
+            base = "index"
+        targets = {base, *(base + suffix for suffix in _JS), *(base + "/index" + suffix for suffix in _JS)}
+        if base.endswith(".js") and base not in files:
+            targets.add(base[:-3] + ".ts")
+        found = [p for p in targets if p in files and p.endswith(_JS)]
+        if len(found) != 1:
+            continue
+        if re.fullmatch(_ID, names):
+            imports[names] = (found[0], "default")
+            if "require(" in line:
+                modules[names] = found[0]
+        elif names.startswith("* as ") and re.fullmatch(_ID, names[5:]):
+            modules[names[5:]] = found[0]
+        elif names.startswith("{") and names.endswith("}"):
+            for name in names[1:-1].split(","):
+                parts = re.split(r"\s*:\s*" if "require(" in line else r"\s+as\s+", name.strip())
+                if len(parts) <= 2 and all(re.fullmatch(_ID, part) for part in parts):
+                    imports[parts[-1]] = (found[0], parts[0])
+                    if "require(" in line:
+                        required.add((parts[-1], found[0], parts[0]))
+    setters = package_setters(archive, files, path, lines)
+    registrations = set()
+    extensions = {}
+    for _, text_line in lines:
+        if not text_line:
+            continue
+        if text_line.startswith("import "):
+            side = re.fullmatch(r"""import\s+['"](\.[^'"]+)['"];?""", text_line)
+            if side:
+                local = posixpath.normpath(posixpath.join(posixpath.dirname(path), side[1]))
+                resolved = [p for p in (local, local + ".js") if p in files]
+                if len(resolved) == 1:
+                    registrations.add(resolved[0])
+            continue
+        enable = re.fullmatch(rf"({_ID})((?:\.extend\({_ID}\)){{1,4}});?", text_line)
+        if not enable:
+            break
+        plugins = [imports.get(alias) for alias in re.findall(rf"\.extend\(({_ID})\)", enable[2])]
+        if all(plugin and plugin[1] == "default" and re.fullmatch(r"src/plugin/[\w-]+/index[.]js", plugin[0])
+               for plugin in plugins):
+            extensions.setdefault(enable[1], []).extend(plugin[0] for plugin in plugins)
+    for number, line in chain(lines, each_checks(by_line), loop_checks(by_line)):
+        if tape and line.startswith(("t.equal(", "t.deepEqual(", "t.same(")):
+            line = line.replace("t.equal(", "t.strictEqual(", 1) if line.startswith("t.equal(") else line
+        line, access = js_result(framework_check(positive_check(line, assume)), by_line.get(number - 1, ""))
+        line, start = indirect_result(line, number, by_line)
+        if tape and line.startswith(("t.strictEqual(", "assert.deepStrictEqual(")) and not _CHECK.fullmatch(line):
+            line = re.sub(r""",\s*(?:'[^'\\]*'|"[^"\\]*")\);?$""", ")", line)
+        line = bound_arguments(line, start, by_line)
+        resolved = re.fullmatch(r"await (expect[(].*[)])\.resolves(\.to\w+[(].*[)];?)", line)
+        if resolved:
+            line = resolved[1] + resolved[2]
+        line, awaited = re.subn(r"^((?:expect|assert\.strictEqual|t\.is)[(])await\s+", r"\1", line)
+        if strict and line.startswith("assert.equal("):
+            line = "assert.strictEqual(" + line[len("assert.equal("):]
+        predicate = re.fullmatch(r"expect[(](.*)[)][.]toBe(Truthy|Falsy)[(][)];?", line)
+        if predicate:
+            token = "true" if predicate[2] == "Truthy" else "false"
+            line = f"expect({predicate[1]}).toBe({token})"
+        check = _CHECK.fullmatch(line)
+        if check:
+            alias, params, token = [v for v in check.groups() if v is not None]
+            args = [js_literal(v) for v in re.findall(_VALUE, params)]
+            expected = js_literal(token)
+        else:
+            parsed = structured(line)
+            if not parsed:
+                continue
+            alias, args, expected = parsed
+        obj, _, method = alias.partition(".")
+        if alias in imports:
+            source, name = imports[alias]
+        elif method and obj in modules:
+            source, name = modules[obj], method
+        else:
+            continue
+        context = access
+        if (alias, source, name) in required:
+            context["required"] = True
+        if name == "default" and source == "src/index.js" and "package.json" in files:
+            for step in access.get("steps", []):
+                if (step[:2] == ["method", "locale"] and len(step[2]) == 1 and type(step[2][0]) is str
+                        and re.fullmatch(r"[a-zA-Z-]{1,32}", step[2][0])):
+                    locale = f"src/locale/{step[2][0]}.js"
+                    if (locale, "default") in imports.values() or locale in registrations:
+                        plugins = extensions.get(obj, [])
+                        if len(plugins) <= 4:
+                            context["locale"] = {"path": locale, "plugins": plugins}
+        fixture = (proxy_fixture(by_line, start, helper)
+                   or (width_fixture(by_line, start) if tape and name == "default" else {})
+                   or runtime_fixture(by_line, start, name, versions)
+                   or switch_fixture(by_line, start, source, name, imports))
+        if fixture:
+            context["fixture"] = fixture
+        if number in agents:
+            context["user_agent"] = agents[number]
+        if method == "disable" and imports.get(obj) == (source, "default") and modules.get(obj) == source:
+            state = receiver_setup(obj, start, by_line)
+            if state:
+                context["setup"] = state
+        prior = by_line.get(start - 1, "").removesuffix(";")
+        prior = re.sub(r"^(\w+\()null as any(?=,|\))", r"\1null", prior)
+        preceding = by_line.get(start - 2, "") if by_line.get(start - 1) == "" else prior
+        intercept = re.fullmatch(rf"externalDataInterceptor\.(interceptFile|interceptToken)\(({_VALUE}),\s*({_VALUE})\)", preceding.removesuffix(";"))
+        imported = imports.get("externalDataInterceptor")
+        if (intercept and imported and imported[1] == "externalDataInterceptor"
+                and posixpath.dirname(imported[0]) == posixpath.dirname(source)
+                and (intercept[1], name) in (("interceptFile", "readFile"), ("interceptToken", "getSSOTokenFromFile"))):
+            key, value = js_literal(intercept[2]), js_literal(intercept[3])
+            if args == [key] and type(key) is str and type(value) is str and len(value) <= 256:
+                context["fixture"] = {"intercept": [imported[0], intercept[1], key, value]}
+        setup = re.fullmatch(_CALL, prior)
+        if setup and (setup[1] in imports or setup[1] in setters):
+            other, setter = imports.get(setup[1]) or setters[setup[1]]
+            if other == source and re.fullmatch(r"set[A-Z]\w*|enableDevMode|resetLocalTimeZone", setter):
+                context["setup"] = dict(name=setter, args=[js_literal(v) for v in re.findall(_VALUE, setup[2])])
+        yield dict(source=source, name=name, args=args, expected=expected, line=number, runtime="node", **context,
+                   predicate=bool(predicate), awaited=bool(awaited or resolved))
+
+
+_TEST_PATH = re.compile(r"(?i)(?:^|[/_.-])(?:tests?|spec|__tests__)(?:[/_.-]|$)")
+
+
+def location(case):
+    return fingerprint([case["test"], case["line"], case["source"], case["name"], case["args"],
+                        case.get("predicate", False), list(case.get("kwargs", {}).items()),
+                        case.get("steps"), case.get("construct")])
+
+
+def literal_search_path(fn, case):
+    """辨識固定命令清單及不含目前目錄的搜尋路徑。
+    Recognize literal commands in a search directory or an excluded working directory."""
+    if fn.decorator_list or case.get("fixture") or not case.get("unresolved_path"):
+        return
+    before = [stmt for stmt in fn.body if stmt.lineno < case["line"]]
+    while before and isinstance(before[-1], ast.Assert):
+        before.pop()
+    if len(before) not in (4, 6):
+        return
+    cwd = len(before) == 6
+    lines = list(map(ast.unparse, before))
+    directory = re.fullmatch(r"(\w+) = tmp_path / '([\w\[\]-]{1,48})'", lines[0])
+    if not directory:
+        return
+    var, name = directory.groups()
+    if (var in ("tmp_path", "monkeypatch", "sys") or lines[1] != f"{var}.mkdir()"
+            or lines[-1] != f"monkeypatch.setenv('PATH', str({var}))"):
+        return
+    if cwd and lines[3:5] != ["monkeypatch.chdir(tmp_path)", "monkeypatch.delenv('EDITOR', raising=False)"]:
+        return
+    call = before[2]
+    if not isinstance(call, ast.Expr) or not isinstance(call.value, ast.Call):
+        return
+    expr = call.value
+    if (ast.unparse(expr.func) != "make_exes" or expr.keywords or len(expr.args) != 2
+            or ast.unparse(expr.args[0]) != ("tmp_path" if cwd else var)):
+        return
+    names = expr.args[1]
+    if isinstance(names, ast.IfExp) and ast.unparse(names.test) == "sys.platform == 'win32'":
+        names = names.orelse
+    if not isinstance(names, (ast.Tuple, ast.List)) or not 1 <= len(names.elts) <= 16:
+        return
+    if not all(isinstance(e, ast.Constant) and isinstance(e.value, str)
+               and re.fullmatch(r"[\w-][\w.-]{0,47}", e.value) for e in names.elts):
+        return
+    commands = [e.value for e in names.elts]
+    if len(set(commands)) == len(commands) and not (cwd and name in commands):
+        case["search_path"] = dict(directory=name, cwd=cwd, commands=commands)
+        del case["unresolved_path"]
+
+
+def command_fixture(archive, files, path, text, case):
+    """只重建可靜態驗證的 pytest 空執行檔與 PATH 目錄連結。
+    Recreate only verified empty command files and a temporary PATH symlink."""
+    helper = posixpath.join(posixpath.dirname(path), "conftest.py")
+    if "make_exes" not in text:
+        return
+    module = ast.parse(text)
+    for fn in module.body:
+        if isinstance(fn, ast.FunctionDef) and fn.lineno < case["line"] <= fn.end_lineno:
+            if any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                   and node.func.id == "make_exes" and node.lineno < case["line"] for node in ast.walk(fn)):
+                case["unresolved_path"] = True
+    if helper not in files or files[helper].file_size > 256000:
+        return
+    if not any(ast.unparse(s) == "from .conftest import make_exes" for s in module.body if isinstance(s, ast.ImportFrom)):
+        return
+    functions = [s for s in ast.parse(archive.read(files[helper])).body
+                 if isinstance(s, ast.FunctionDef) and s.name == "make_exes"]
+    if len(functions) != 1 or functions[0].decorator_list:
+        return
+    body = functions[0].body
+    if ast.get_docstring(functions[0]) is not None:
+        body = body[1:]
+    if len(body) != 1 or ast.unparse(body[0]) != (
+            "for name in names:\n    exe = directory / name\n    exe.touch()\n    exe.chmod(493)"):
+        return
+    for fn in module.body:
+        if not isinstance(fn, ast.FunctionDef) or not (fn.lineno < case["line"] <= fn.end_lineno):
+            continue
+        prefix = [ast.unparse(stmt) for stmt in fn.body if stmt.lineno < case["line"]]
+        literal_search_path(fn, case)
+        if "search_path" in case:
+            return
+        if len(prefix) not in (6, 8):
+            continue
+        setup = "\n".join(prefix[:6])
+        match = re.fullmatch(
+            r"(?P<real>\w+) = tmp_path / '(?P<bin>[\w-]+)'\n(?P=real)\.mkdir\(\)\n"
+            r"make_exes\((?P=real), \['(?P<command>[a-zA-Z0-9_-]{1,48})'\]\)\n"
+            r"(?P<link>\w+) = tmp_path / '(?P<alias>[\w-]+)'\n"
+            r"(?P=link)\.symlink_to\((?P=real), target_is_directory=True\)\n"
+            r"monkeypatch\.setenv\('PATH', str\((?P=link)\)\)", setup)
+        if not match or match["bin"] == match["alias"] or match["real"] == match["link"]:
+            continue
+        real, link = match["real"], match["link"]
+        if len(prefix) == 8 and (not isinstance(fn.body[6], ast.Assert) or prefix[7] !=
+                f"monkeypatch.setenv('PATH', os.pathsep.join([str({real}), str({link}), str({real})]))"):
+            continue
+        case["command"] = match["command"]
+        case["path_mode"] = "repeated" if len(prefix) == 8 else "link"
+        return
+    for fn in module.body:
+        if not (isinstance(fn, ast.FunctionDef) and len(fn.body) == 8 and fn.body[-1].lineno == case["line"]):
+            continue
+        setup = "\n".join(map(ast.unparse, fn.body[:-1]))
+        match = re.fullmatch(
+            r"(?P<real>\w+) = tmp_path / '(?P<bin>[\w-]+)'\n(?P=real)\.mkdir\(\)\n"
+            r"make_exes\((?P=real), \['(?P<command>[a-zA-Z0-9_-]{1,48})'\]\)\n"
+            r"(?P<link>\w+) = tmp_path / '(?P<alias>[\w-]+)'\n"
+            r"(?P=link)\.symlink_to\((?P=real), target_is_directory=True\)\n"
+            r"monkeypatch\.delenv\('EDITOR', raising=False\)\nmonkeypatch\.setenv\('PATH', str\((?P=link)\)\)", setup)
+        if match and match["bin"] != match["alias"] and match["real"] != match["link"]:
+            case["command"] = match["command"]
+
+
+def test_kind(path, text):
+    """依測試檔名、型別專用標記及執行期語法分類。無法確定時留待複核。
+    Classify test signals conservatively and retain ambiguous files for review."""
+    if path.endswith((".d.ts", ".d.cts", ".d.mts", ".test-d.ts", ".test-d.mts", ".test-d.cts")):
+        return "compile_only"
+    if not text.strip():
+        return "not_applicable"
+    if path.endswith(".py"):
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            return "unknown"
+        if any(isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef)) and x.name.startswith("test")
+               for x in ast.walk(tree)):
+            return "runtime"
+        if all(isinstance(x, (ast.Import, ast.ImportFrom, ast.Pass)) for x in tree.body):
+            return "not_applicable"
+    else:
+        source = "\n".join(line for _, line in js_lines(text) if line)
+        if re.search(r"\b(?:test|it|expect|describe|assert|assume|tape|suite)(?:\.\w+)*\s*\(", source):
+            return "runtime"
+        if re.search(r"""\bfrom\s*['"](?:tsd|type-assertions)['"]""", source) or (
+                path.endswith((".type.test.ts", ".types.test.ts")) and "import type " in source):
+            return "compile_only"
+        if source and all(re.fullmatch(rf"export\s+const\s+{_ID}\s*=\s*(?:\(\)\s*=>\s*)?{_VALUE};?", line)
+                          for line in source.splitlines()):
+            return "not_applicable"
+    return "unknown"
+
+
+def mine(archive, files, previous, kinds=None):
+    """優先保留舊樣本的位置和輸入，從本輪原始碼重新讀取答案。
+    Prioritize previous locations and inputs. Always read expectations from the current source."""
+    retained, cases = [], []
+    entries = package_entries(archive, files)
+    wanted = Counter(location(c) for c in previous)
+    tests = {c["test"] for c in previous}
+    seen = set()
+    for path in sorted(files):
+        info = files[path]
+        if not _TEST_PATH.search(path):
+            continue
+        if not path.endswith((".py", *_JS, ".tsx", ".jsx")):
+            continue
+        try:
+            if info.file_size > 256000:
+                if kinds is not None:
+                    kinds["unknown"] += 1
+                continue
+            try:
+                text = archive.read(info).decode("utf-8")
+            except UnicodeDecodeError:
+                if kinds is not None:
+                    kinds["unknown"] += 1
+                continue
+            kind = test_kind(path, text)
+            if kinds is not None:
+                kinds[kind] += 1
+            if kind in ("compile_only", "not_applicable") or path.endswith((".tsx", ".jsx")):
+                continue
+            if len(retained) + len(cases) >= 80 and (path not in tests or not wanted):
+                continue
+            for case in (python_cases(text, files) if path.endswith(".py") else node_cases(path, text, files, entries, archive)):
+                key = (path, fingerprint(case))
+                if key not in seen and not _TEST_PATH.search(case["source"]):
+                    fresh = dict(case, test=path, status="unexecuted")
+                    if path.endswith(".py"):
+                        command_fixture(archive, files, path, text, fresh)
+                        if "command" in fresh:
+                            fresh.pop("unresolved_path", None)
+                    priority = location(fresh)
+                    if priority in wanted:
+                        retained.append(fresh)
+                        wanted[priority] -= 1
+                        if not wanted[priority]:
+                            del wanted[priority]
+                        seen.add(key)
+                    elif len(cases) < 80:
+                        cases.append(fresh)
+                        seen.add(key)
+                if len(retained) >= 80 or (not wanted and len(retained) + len(cases) >= 80):
+                    break
+        except (ValueError, SyntaxError, RecursionError, OverflowError):
+            continue
+    return (retained + cases)[:80]
+
+
+def reasons(row, pin, duplicates):
+    checks = {
+        "self_project": not self_project(row),
+        "repository": row["repository"].lower() == "https://github.com/" + pin["nameWithOwner"].lower(),
+        "revision": pin["object"]["oid"] == row["commit_sha"] and re.fullmatch("[a-f0-9]{40}", row["commit_sha"]),
+        "origin": all(pin[k] is False for k in ("isPrivate", "isArchived", "isDisabled", "isTemplate", "isFork"))
+                  and pin["parent"] is None and pin["templateRepository"] is None,
+        "license": bool(row["license"]) and row["license"] == (pin["licenseInfo"] or {}).get("spdxId")
+                   and row["license"] not in ("NOASSERTION", "NONE"),
+        "permission": row["data_use_approved"] == "yes",
+        "exposure": row["prior_exposure"] == "no",
+        "reviewers": canonical(row["reviewer_1"]) != canonical(row["reviewer_2"]),
+        "split": row["split"] in ("development", "diagnostic", "holdout"),
+        "exclusion": not row["exclusion_reason"],
+    }
+    for key in COLUMNS[:-1]:
+        value = canonical(row[key])
+        label = {"template_family": "template", "reviewer_1": "reviewers", "reviewer_2": "reviewers"}.get(key, key)
+        if value in {"", "unknown", "na", "n/a", "none", "pending", "tbd", "-"}:
+            checks[label] = False
+        elif key in COLUMNS[:5] and duplicates[key, value] > 1:
+            checks["shared_" + key] = False
+    return [key for key, ok in checks.items() if not ok]
+
+
+_PYTHON = """
+import importlib, json, sys, pathlib, numbers, os, tempfile
+from contextlib import contextmanager
+@contextmanager
+def environment(c):
+    fixture = c["fixture"]
+    if fixture:
+        from unittest.mock import patch
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "mock_platform" in fixture:
+                stack.enter_context(patch.object(sys, "platform", fixture["mock_platform"]))
+            if "base_env" in fixture:
+                stack.enter_context(patch.object(os, "environ", fixture["base_env"].copy()))
+            if "ryaml" in fixture:
+                from unittest.mock import MagicMock
+                clear = sys.modules[c["module"]].get_yaml_backend.cache_clear
+                clear()
+                stack.callback(clear)
+                stack.enter_context(patch.dict(sys.modules, {"ryaml": MagicMock() if fixture["ryaml"] else None}))
+            if "project_fallback" in fixture:
+                import importlib.metadata
+                stack.enter_context(patch.object(importlib.metadata, "version", side_effect=RuntimeError()))
+                if fixture["project_fallback"] is None:
+                    stack.enter_context(patch.object(sys.modules[c["module"]], "_read_pyproject_version", lambda path: None))
+                else:
+                    tmp = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
+                    (tmp / "pyproject.toml").write_text(fixture["project_fallback"])
+                    location = tmp / c["module"].split(".")[0] / "__about__.py"
+                    stack.enter_context(patch.object(pathlib.Path, "resolve", lambda path, strict=False: location))
+            if "metadata" in fixture:
+                import importlib.metadata
+                dist, version = fixture["metadata"]
+                original = importlib.metadata.version
+                def lookup(name):
+                    if dist is None:
+                        raise importlib.metadata.PackageNotFoundError(name)
+                    return version if name == dist else original(name)
+                stack.enter_context(patch.object(importlib.metadata, "version", lookup))
+            if "which" in fixture:
+                import shutil
+                stack.enter_context(patch.object(shutil, "which", lambda cmd: fixture["which"]))
+            if fixture.get("failed_process"):
+                import subprocess
+                def fail(*args, **kwargs):
+                    raise subprocess.CalledProcessError(1, args[0])
+                stack.enter_context(patch.object(subprocess, "run", fail))
+                stack.enter_context(patch.object(sys, "platform", "win32"))
+            if "color_control" in fixture:
+                from beartype._data.os.dataosshell import SHELL_VAR_CONF_IS_COLOR_NAME
+                if SHELL_VAR_CONF_IS_COLOR_NAME != "BEARTYPE_IS_COLOR":
+                    raise ValueError()
+                os.environ["BEARTYPE_IS_COLOR"] = fixture["color_control"]
+            if "dirs" in fixture:
+                from contextlib import chdir
+                tmp = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
+                stack.enter_context(chdir(tmp))
+                if "project_config" in fixture:
+                    pathlib.Path("pyproject.toml").write_text(fixture["project_config"])
+                for name in fixture["dirs"]:
+                    pathlib.Path(name).mkdir()
+            if "checker" in fixture:
+                from contextlib import chdir, redirect_stdout
+                stack.enter_context(redirect_stdout(sys.stderr))
+                from mutmut.configuration import reset_config
+                from mutmut.type_checking import TypeCheckingError
+                reset_config()
+                stack.callback(reset_config)
+                tmp = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
+                stack.enter_context(chdir(tmp))
+                spec = fixture["checker"]
+                path = pathlib.Path(tmp, "mutants", "src", spec["file"])
+                path.parent.mkdir(parents=True)
+                marker = ""
+                if None in spec["parts"]:
+                    from mutmut.mutation.trampoline_templates import GENERATED_MARKER
+                    marker = GENERATED_MARKER
+                path.write_text("".join(marker if s is None else s for s in spec["parts"]))
+                if "span" in spec:
+                    from mutmut.mutation.data import LineSpan, MutantLineSpans
+                    name, start, end = spec["span"]
+                    MutantLineSpans(path="src/"+spec["file"], span_by_function_name={name: LineSpan(start, end)}).save()
+                error = TypeCheckingError(file_path=path, line_number=spec["line"], error_description=spec["description"])
+                stack.enter_context(patch("mutmut.mutation.file_mutation.run_type_checker", lambda command: [error]))
+            if "database" in fixture:
+                import wn
+                temp = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
+                wn.config.data_directory = pathlib.Path(temp)
+                stack.callback(wn._db.clear_connections)
+                for path in c["database_inputs"]:
+                    wn.add(pathlib.Path("/trial", path))
+                if fixture["database"] == "empty_db":
+                    wn.reset_database(rebuild=False)
+                else:
+                    wn._db.clear_connections()
+            if fixture.get("unset_config"):
+                os.environ.pop("XDG_CONFIG_HOME", None)
+                stack.enter_context(patch.object(os.path, "expanduser", lambda path: fixture["expanduser"]))
+            if "unsupported_fileno" in fixture:
+                def unsupported():
+                    raise OSError()
+                stack.enter_context(patch.object(sys.stdout, "fileno", unsupported))
+                stack.enter_context(patch.object(sys.stdout, "isatty", lambda: fixture["unsupported_fileno"]))
+            if "tty" in fixture:
+                stack.enter_context(patch.object(os, "isatty", lambda fd: fixture["tty"]))
+                stack.enter_context(patch.object(sys.stdout, "isatty", lambda: fixture["tty"]))
+                stack.enter_context(patch.object(sys.stdout, "fileno", lambda: 1))
+            yield
+        return
+    if "search_path" in c:
+        from contextlib import chdir, nullcontext
+        from unittest.mock import patch
+        base = pathlib.Path("/trial", c["bin"])
+        spec = c["search_path"]
+        with patch.dict(os.environ, {"PATH": str(base / spec["directory"])}):
+            if spec["cwd"]:
+                os.environ.pop("EDITOR", None)
+            with chdir(base) if spec["cwd"] else nullcontext():
+                yield
+        return
+    if "bin" not in c:
+        yield
+        return
+    saved = os.environ.copy()
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        link = pathlib.Path(tmp, "link")
+        link.symlink_to(pathlib.Path("/trial", c["bin"]), target_is_directory=True)
+        try:
+            if "path_mode" not in c:
+                os.environ.pop("EDITOR", None)
+            real = str(link.resolve())
+            os.environ["PATH"] = os.pathsep.join([real, str(link), real]) if c.get("path_mode") == "repeated" else str(link)
+            yield
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
+cases = json.loads(pathlib.Path('/trial/inputs.json').read_text())
+def valid(x, depth=0):
+    if depth > 5:
+        return False
+    if type(x) is list:
+        return len(x) <= 32 and all(valid(v, depth+1) for v in x)
+    if type(x) is dict:
+        return len(x) <= 32 and all(type(k) is str and valid(v, depth+1) for k,v in x.items())
+    return type(x) in (str, int, bool, type(None))
+
+for key in ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'):
+    os.environ.setdefault(key, '/tmp/' + key)
+sys.path[:0] = ['/trial/src', '/trial']
+if cases[0].get("workspace"):
+    import importlib.util
+    class Members:
+        @staticmethod
+        def find_spec(fullname, path, target=None):
+            source = cases[0]["workspace"].get(fullname)
+            if source:
+                return importlib.util.spec_from_file_location(fullname, pathlib.Path('/trial', source))
+    sys.meta_path.insert(0, Members)
+values = []
+for c in cases:
+    try:
+        m = importlib.import_module(c['module'])
+        if pathlib.Path(m.__file__).resolve() != pathlib.Path('/trial', c['source']):
+            raise ValueError()
+        with environment(c):
+            value = getattr(m, c['name'])(*c['args'], **c['kwargs'])
+            if c["awaited"]:
+                import asyncio
+                value = asyncio.run(value)
+            for step in c["steps"]:
+                kind, key = step[:2]
+                if kind == "index":
+                    value = value[key]
+                elif kind == "attribute":
+                    value = getattr(value, key)
+                else:
+                    value = getattr(value, key)(*step[2])
+        if (not c["predicate"] and isinstance(value, dict) and type(value).__eq__ is dict.__eq__
+                and dict.__len__(value) <= 32):
+            value = {k: v for k, v in dict.items(value)}
+        if isinstance(value, str) and type(value).__eq__ is str.__eq__:
+            value = str.__str__(value)
+        if type(value) not in (int, bool, float) and isinstance(value, numbers.Real):
+            if -(2**53) < value < 2**53 and value == int(value):
+                value = int(value)
+        if c["predicate"] and (valid(value) or "database" in c["fixture"]):
+            value = bool(value)
+        if not valid(value) or len(json.dumps(value)) > 1024:
+            raise ValueError()
+        values.append([value])
+    except SystemExit:
+        values.append("process_exit")
+    except (ModuleNotFoundError, ImportError):
+        values.append("missing_module")
+    except FileNotFoundError:
+        values.append("missing_file")
+    except Exception:
+        values.append("runtime_error")
+print(json.dumps(values))
+"""
+
+_NODE = """
+const fs = require('node:fs');
+const {registerHooks} = require('node:module');
+const aliases = JSON.parse(fs.readFileSync('/trial/workspace.json', 'utf8'));
+const registrations = new Map();
+const compiler = '/node_modules/typescript/lib/typescript.js';
+if (registerHooks) registerHooks({
+    load(url, context, next) {
+        if (url.startsWith('file:///trial/') && url.endsWith('/package.json?metadata')) {
+            const raw = fs.readFileSync(new URL(url), 'utf8');
+            const data = JSON.parse(raw);
+            if (typeof data.version !== 'string') throw Error();
+            return {format:'module', shortCircuit:true, source:
+                'const pkg = JSON.parse('+JSON.stringify(raw)+'); export default pkg; export const version=pkg.version;'};
+        }
+        if (!url.startsWith('file:///trial/') || !url.endsWith('.ts?compile')) return next(url, context);
+        const ts = require(compiler);
+        const {outputText, diagnostics} = ts.transpileModule(fs.readFileSync(new URL(url), 'utf8'), {
+            reportDiagnostics: true,
+            compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext}
+        });
+        if (diagnostics.some(d => d.category === ts.DiagnosticCategory.Error)) throw Error();
+        return {format:'module', source:outputText, shortCircuit:true};
+    },
+    resolve(spec, context, nextResolve) {
+        const registration = registrations.get(context.parentURL);
+        if (registration && registration.name === spec)
+            return nextResolve(registration.source, context);
+        const next = (path, ctx) => {
+            const result = nextResolve(path, ctx);
+            if (context.parentURL?.endsWith('.ts?compile') && result.url.startsWith('file:///trial/') &&
+                result.url.endsWith('.ts')) return {...result, url:result.url+'?compile'};
+            if (result.url.startsWith('file:///trial/') && result.url.endsWith('/package.json')
+                && context.parentURL?.split('?')[0].endsWith('.ts') && !context.importAttributes?.type)
+                return typeof JSON.parse(fs.readFileSync(new URL(result.url), 'utf8'))?.version === 'string'
+                    ? {...result, url:result.url+'?metadata'} : {...result, importAttributes:{type:'json'}};
+            return result;
+        };
+        try { return next(spec, context); }
+        catch (err) {
+            if (['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(err.code)
+                && context.parentURL?.startsWith('file:///trial/') && !spec.startsWith('.')
+                && !spec.includes('..') && /^[@a-zA-Z0-9_./-]+$/.test(spec)) {
+                const from = Object.keys(aliases).sort((a,b) => b.length-a.length).find(p => context.parentURL.startsWith('file:///trial/'+p));
+                const name = from && Object.keys(aliases[from]).find(n => spec === n || spec.startsWith(n+'/'));
+                if (name) {
+                    const [prefix, main] = aliases[from][name];
+                    const suffix = spec.slice(name.length+1).replace(/^lib[/]/,'');
+                    const options = suffix ? ['src/'+suffix+'.ts','src/index-'+suffix+'.ts','src/'+suffix+'/index.ts','src/submodules/'+suffix+'/index.ts']
+                        : [main];
+                    const paths = prefix === 'src/' && suffix ? options.map(p => p.slice(4)) : options;
+                    const files = paths.map(p => '/trial/'+prefix+p).filter(p => fs.statSync(p, {throwIfNoEntry:false})?.isFile());
+                    if (files.length === 1) return next('file://'+files[0], context);
+                }
+            }
+            if (!['ERR_MODULE_NOT_FOUND','ERR_UNSUPPORTED_DIR_IMPORT'].includes(err.code) ||
+                !(spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../')) ||
+                !context.parentURL?.startsWith('file:///trial/')) throw err;
+            const parent = context.parentURL.split('?')[0];
+            const ts = parent.endsWith('.ts');
+            if (!ts && (!parent.endsWith('.js') || spec.split('/').at(-1).includes('.'))) throw err;
+            const base = new URL(spec, context.parentURL);
+            if (!base.href.startsWith('file:///trial/') || base.search || base.hash) throw err;
+            const ext = ts ? '.ts' : '.js';
+            const options = ts && spec.endsWith('.js') ? [base.href.slice(0,-3)+'.ts'] :
+                [base.href+ext, base.href.replace(/[/]$/, '')+'/index'+ext];
+            const found = options.filter(u => fs.statSync(new URL(u), {throwIfNoEntry:false})?.isFile());
+            if (found.length !== 1) throw err;
+            return next(found[0], context);
+        }
+    }
+});
+function valid(x, depth=0) {
+    if (depth > 5) return false;
+    if (x === null || typeof x === 'boolean' || Number.isSafeInteger(x) || typeof x === 'string') return true;
+    if (typeof x !== 'object' || 'toJSON' in x) return false;
+    if (Array.isArray(x)) {
+        return x.length <= 32 && Object.keys(x).length === x.length &&
+            Array.from(x).every(v => valid(v, depth+1));
+    }
+    return Object.getPrototypeOf(x) === Object.prototype && Reflect.ownKeys(x).length <= 32 &&
+        Reflect.ownKeys(x).every(k => typeof k === 'string' && Object.hasOwn(x,k) &&
+            Object.getOwnPropertyDescriptor(x,k).enumerable && valid(x[k], depth+1));
+}
+const cases = JSON.parse(fs.readFileSync('/trial/inputs.json', 'utf8'));
+(async () => {
+    const values = [];
+    for (const c of cases) {
+        let restore;
+        const cleanup = [];
+        const saved = new Map();
+        const originalArgs = process.argv;
+        if (c.fixture.argv1) process.argv = [originalArgs[0], c.fixture.argv1, ...originalArgs.slice(2)];
+        try {
+            if (typeof c.userAgent === 'string') {
+                const original = Object.getOwnPropertyDescriptor(navigator,'userAgent');
+                Object.defineProperty(navigator,'userAgent',{configurable:true,value:c.userAgent});
+                restore = () => original ? Object.defineProperty(navigator,'userAgent',original) : delete navigator.userAgent;
+            }
+            let mod;
+            try { mod = await import('/trial/' + c.source); }
+            catch (err) {
+                if (!(err instanceof SyntaxError) || !c.source.endsWith('.ts') ||
+                    !registerHooks || !fs.existsSync(compiler)) throw err;
+                mod = await import('/trial/' + c.source + '?compile');
+            }
+            if (c.locale) {
+                const name = JSON.parse(fs.readFileSync('/trial/package.json', 'utf8')).name;
+                const url = 'file:///trial/'+c.locale.path;
+                registrations.set(url, {name, source:'file:///trial/'+c.source});
+                await import(url);
+                for (const path of c.locale.plugins) {
+                    const plugin = await import('file:///trial/'+path);
+                    mod.default.extend(plugin.default);
+                }
+            }
+            for (const [key, value] of Object.entries(c.fixture.env ?? {})) {
+                saved.set(key, process.env[key]);
+                if (value === null) delete process.env[key];
+                else process.env[key] = value;
+            }
+            const override = (object, key, value) => {
+                const descriptor = Object.getOwnPropertyDescriptor(object, key);
+                Object.defineProperty(object, key, {configurable:true, writable:true, value});
+                cleanup.push(() => descriptor ? Object.defineProperty(object,key,descriptor) : delete object[key]);
+            };
+            for (const [key, version] of Object.entries(c.fixture.versions ?? {})) {
+                override(process.versions, key, version);
+            }
+            if (c.fixture.width) {
+                const width = c.fixture.width;
+                override(process.stdout, 'columns', undefined);
+                for (const [key, target] of [['process.stdout',process.stdout],['tty',require('node:tty')]]) {
+                    override(target, 'getWindowSize', width[key] ? () => width[key] : undefined);
+                }
+            }
+            if (c.fixture.runtime) {
+                override(globalThis, c.fixture.runtime, c.fixture.runtime === 'navigator' ? {userAgent:'Cloudflare-Workers'} : {});
+                override(globalThis, 'process', {versions:{node:c.fixture.node}});
+            }
+            if (c.fixture.document) {
+                const {JSDOM} = require('/node_modules/jsdom');
+                const {window} = new JSDOM('');
+                cleanup.push(() => window.close());
+                override(globalThis, 'window', window);
+                override(globalThis, 'document', window.document);
+                override(globalThis, 'CSS', {escape:require('/node_modules/css.escape')});
+                let meta;
+                for (const [op, text] of c.fixture.document) {
+                    if (op === 'create') meta = document.createElement('meta');
+                    else if (op === 'append') document.head.appendChild(meta);
+                    else if (op === 'remove') meta.remove();
+                    else if (op === 'global') override(globalThis, '__webpack_nonce__', text);
+                    else if (op === 'read') mod.getNonce();
+                    else if (op === 'reset') mod.resetNonceCache();
+                    else if (op === 'nonce') meta.nonce = text;
+                    else meta.setAttribute(op, text);
+                }
+            }
+            if (c.fixture.window) {
+                if ('window' in globalThis) throw Error();
+                globalThis.window = {document: {}};
+            }
+            if (c.fixture.namespace !== undefined) {
+                mod.enable(c.fixture.namespace);
+                if (c.fixture.disabled) mod.disable();
+            }
+            if (c.fixture.intercept) {
+                const [path, method, key, value] = c.fixture.intercept;
+                const api = await import('/trial/' + path);
+                api.externalDataInterceptor[method](key, value);
+            }
+            const receiver = c.setup?.receiver ? mod.default : undefined;
+            if (c.setup) {
+                const setup = c.setup.receiver ? receiver[c.setup.name](...c.setup.args) :
+                    (0, mod[c.setup.name])(...c.setup.args);
+                if (setup && typeof setup.then === 'function') throw Error();
+            }
+            for (const key of c.setup?.snapshots ?? []) {
+                if (!Array.isArray(receiver[key])) throw Error();
+                [...receiver[key]];
+            }
+            if (c.required && mod.default && Object.hasOwn(mod.default, c.name)) mod = mod.default;
+            const raw = c.construct ? new mod[c.name](...c.args) : c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
+            let value = c.awaited ? await raw : raw;
+            for (const [kind, key, args] of c.steps) {
+                if (kind === 'method') value = value[key](...args);
+                else {
+                    const prop = Object.getOwnPropertyDescriptor(value, key);
+                    if (prop && Object.hasOwn(prop, 'value')) value = prop.value;
+                    else if (!prop && c.construct && kind === 'attribute' &&
+                        Object.getPrototypeOf(raw) === mod[c.name].prototype) {
+                        const proto = Object.getPrototypeOf(value);
+                        if (!proto || proto === Object.prototype) throw Error();
+                        const getter = Object.getOwnPropertyDescriptor(proto, key)?.get;
+                        if (!getter) throw Error();
+                        value = getter.call(value);
+                    } else throw Error();
+                }
+            }
+            if (!valid(value) || JSON.stringify(value).length > 1024) throw Error();
+            values.push([c.predicate ? Boolean(value) : value]);
+        } catch (err) {
+            const code = err?.code;
+            values.push(['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND'].includes(code) ? 'missing_module' :
+                code === 'ENOENT' ? 'missing_file' : 'runtime_error');
+        } finally {
+            for (const [key, value] of saved) {
+                if (value === undefined) delete process.env[key];
+                else process.env[key] = value;
+            }
+            for (const undo of cleanup.reverse()) undo();
+            if (c.fixture.window) delete globalThis.window;
+            if (c.fixture.argv1) process.argv = originalArgs;
+            if (restore) restore();
+        }
+    }
+    process.stdout.write(JSON.stringify(values));
+})();
+"""
+
+
+def observe(root, image, runtime, count):
+    """容器只讀掛載原始碼和引數。期望值留在主機，程序輸出限量且不寫入報告。
+    Mount only sources and arguments read-only. Keep expectations outside and never report raw process output."""
+    worker = ["python", "-IB", "-c", _PYTHON] if runtime == "python" else [
+        "node", "--experimental-transform-types", "-e", _NODE]
+    command = ["docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+               "--security-opt=no-new-privileges", "--user=65534:65534", "--tmpfs=/tmp:rw,noexec,nosuid,size=32m",
+               "--memory=384m", "--memory-swap=384m", "--cpus=1", "--pids-limit=32", "--log-driver=none",
+               "--mount", f"type=bind,source={root},target=/trial,readonly", "--workdir=/trial",
+               "--entrypoint=/usr/bin/timeout", image, "-k", "1", "12", *worker]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        timer = threading.Timer(35, proc.kill)
+        timer.start()
+        try:
+            raw = proc.stdout.read(65537)
+            if len(raw) > 65536:
+                proc.kill()
+                return None
+            if proc.wait() != 0:
+                return None
+        finally:
+            timer.cancel()
+    try:
+        values = json.loads(raw, object_pairs_hook=unique)
+        require(isinstance(values, list) and len(values) == count, "count")
+        for v in values:
+            if v in ("missing_module", "missing_file", "runtime_error", "process_exit"):
+                continue
+            require(isinstance(v, list) and len(v) == 1, "value")
+            if v:
+                require(len(json.dumps(v[0])) <= 8192, "size")
+                json.dumps(v[0], allow_nan=False)
+        return values
+    except (ValueError, RecursionError):
+        return None
+
+
+def distribution(archive, files, pin=None):
+    """只讀取小型套件宣告。動態版本須從另行核對的清單取得。
+    Read small distribution declarations. Dynamic versions require a separately pinned record."""
+    info = files.get("pyproject.toml")
+    if not info or info.file_size > 65536:
+        require(pin is None, "metadata")
+        return None
+    try:
+        config = tomllib.loads(archive.read(info).decode())
+        project = config["project"]
+        name = project["name"]
+        version = project.get("version")
+        generated = None
+        if pin is not None:
+            require(pin["name"] == name and version is None and "version" in project["dynamic"], "metadata")
+            version = pin["version"]
+            tools = config.get("tool", {})
+            scm = tools.get("setuptools_scm", {})
+            hooks = tools.get("hatch", {}).get("build", {}).get("hooks", {})
+            declarations = [x for x in (scm.get("version_file"), scm.get("write_to"),
+                                         hooks.get("vcs", {}).get("version-file")) if x is not None]
+            require(len(declarations) <= 1, "metadata")
+            generated = declarations[0] if declarations else None
+            if generated is not None:
+                require(re.fullmatch(r"(?:[A-Za-z_]\w*/)+_?version[.]py", generated)
+                        and generated not in files and generated.rpartition("/")[0] + "/__init__.py" in files,
+                        "metadata")
+        themes = project.get("entry-points", {}).get("mkdocs.themes", {})
+        theme = (name == "mkdocs" and themes.get("mkdocs") == "mkdocs.themes.mkdocs"
+                 and "mkdocs/themes/mkdocs/__init__.py" in files)
+        if theme and version is None and "version" in project.get("dynamic", []):
+            source = config.get("tool", {}).get("hatch", {}).get("version", {}).get("path")
+            if source == "mkdocs/__init__.py" and source in files and files[source].file_size <= 65536:
+                module = ast.parse(archive.read(files[source]).decode())
+                versions = [literal(n.value) for n in module.body if isinstance(n, ast.Assign)
+                            and len(n.targets) == 1 and ast.unparse(n.targets[0]) == "__version__"]
+                if len(versions) == 1:
+                    version = versions[0]
+        if version is None:
+            return None
+        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", name)
+                and re.fullmatch(r"[0-9][a-zA-Z0-9._+-]{0,95}", version), "metadata")
+        return dict(name=name, version=version, generated=generated, **({"theme": True} if theme else {}))
+    except (SyntaxError, ValueError, KeyError, AttributeError, TypeError, RecursionError):
+        require(pin is None, "metadata")
+        return None
+
+
+def stage_distribution(root, metadata):
+    name, version = metadata["name"], metadata["version"]
+    folder = root / (re.sub(r"[-_.]+", "_", name) + "-" + version + ".dist-info")
+    folder.mkdir()
+    (folder / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="ascii")
+    if metadata.get("theme"):
+        (folder / "entry_points.txt").write_text("[mkdocs.themes]\nmkdocs = mkdocs.themes.mkdocs\n", encoding="ascii")
+    if metadata["generated"]:
+        with (root / metadata["generated"]).open("x", encoding="ascii") as stream:
+            stream.write(f"__version__ = version = {version!r}\n")
+
+
+def replay(archive, files, cases, images):
+    """整批掛載失敗或輸出無效時按來源與函式拆開，維持原有資源限制。
+    Retry staging failures and invalid batch output by source and function without increasing resource limits."""
+    groups = {}
+    for case in cases:
+        if case.get("unresolved_path"):
+            case["status"] = "unsupported_fixture"
+            continue
+        if case.get("fixture", {}).get("platform"):
+            case["status"] = "platform_specific"
+            continue
+        groups.setdefault(fingerprint([case.get("fixture"), case.get("locale"), case.get("setup")]), []).append(case)
+    for group in groups.values():
+        replay_batch(archive, files, group, images)
+    failed = {}
+    for case in cases:
+        if case["status"] in ("staging_gap", "execution_gap"):
+            key = (case["source"], case["name"] if case["status"] == "execution_gap" else None,
+                   fingerprint([case.get("fixture"), case.get("locale"), case.get("setup")]))
+            failed.setdefault(key, []).append(case)
+    if len(failed) > 1:
+        for group in failed.values():
+            replay_batch(archive, files, group, images)
+
+
+def workspaces(archive, files, packages):
+    """依套件宣告選取同一版本的直接相依，遇到重名就拒絕推斷。
+    Include declared direct dependencies from the same tree. Refuse ambiguous names."""
+    manifests = {}
+    names = {}
+    for path, info in files.items():
+        if ((path != "package.json" and not path.endswith("/package.json")) or path.count("/") > 5 or info.file_size > 65536
+                or _TEST_PATH.search(path) or "node_modules/" in path):
+            continue
+        try:
+            record = json.loads(archive.read(info), object_pairs_hook=unique)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(record, dict) or not isinstance(record.get("name"), str):
+            continue
+        prefix = path[:-12]
+        manifests[prefix] = record
+        names.setdefault(record["name"], []).append(prefix)
+    aliases = {}
+    pending = sorted(packages, reverse=True)
+    seen = set()
+    while pending and len(seen) < 64:
+        source = pending.pop()
+        if source in seen:
+            continue
+        seen.add(source)
+        config = files.get(source + "tsconfig.json")
+        if config and source and config.file_size <= 65536:
+            try:
+                text = archive.read(config).decode()
+                text = re.sub(r"(?m)^\s*//[^\n]*", "", text)
+                settings = json.loads(re.sub(r",\s*([}\]])", r"\1", text), object_pairs_hook=unique)
+                paths = settings["compilerOptions"]["paths"]
+                if paths.get("@/*") in (["./src/*"], ["src/*"]):
+                    aliases.setdefault(source, {})["@"] = [source, "src/index.ts"]
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                pass
+        project = manifests.get(source, {})
+        deps = project.get("dependencies", {})
+        if not isinstance(deps, dict):
+            continue
+        dev = project.get("devDependencies", {})
+        local = {k for k, v in dev.items() if v in ("workspace:*", "workspace:^", "workspace:~")} if isinstance(dev, dict) else set()
+        for name in deps.keys() | local | {project.get("name")}:
+            if not isinstance(name, str):
+                continue
+            if len(names.get(name, [])) != 1:
+                continue
+            target = names[name][0]
+            data = manifests[target]
+            main = data.get("main", "")
+            if not isinstance(main, str):
+                continue
+            entry = main.removeprefix("./")
+            if target + entry not in files:
+                entry = "src/index.ts"
+            if not re.fullmatch(r"[\w./-]+", entry) or ".." in entry or not entry.endswith(_JS):
+                continue
+            if not target:
+                if not source or name not in local or entry != "src/index.ts" or entry not in files:
+                    continue
+                aliases.setdefault(source, {})[name] = ["src/", "index.ts"]
+                continue
+            aliases.setdefault(source, {})[name] = [target, entry]
+            if target not in seen and (name in local or deps.get(name) in ("workspace:*", "workspace:^", "workspace:~")):
+                pending.append(target)
+    packages.update(pair[0] for deps in aliases.values() for pair in deps.values())
+    return aliases
+
+
+def python_workspace(archive, files):
+    """只公開根專案與成員都明確宣告的套件，不加入整個工作區目錄。
+    Expose only explicitly linked member packages without extending the search path."""
+    def manifest(path):
+        if path not in files or files[path].file_size > 65536:
+            return {}
+        return tomllib.loads(archive.read(files[path]).decode())
+
+    packages = {}
+    try:
+        uv = manifest("pyproject.toml")["tool"]["uv"]
+        members = uv["workspace"]["members"]
+        sources = uv["sources"]
+        if not isinstance(members, list) or len(members) > 128 or not isinstance(sources, dict):
+            return {}
+        for folder in members:
+            if not isinstance(folder, str) or not re.fullmatch(r"(?:[\w-]+/)*[\w-]+", folder):
+                continue
+            name = manifest(folder + "/pyproject.toml").get("project", {}).get("name")
+            if not isinstance(name, str) or sources.get(name) != {"workspace": True}:
+                continue
+            package = name.replace("-", "_")
+            path = f"{folder}/{package}/__init__.py"
+            if not package.isidentifier() or path not in files or _TEST_PATH.search(path):
+                continue
+            if package in packages or any(prefix + package + suffix in files
+                                          for prefix in ("", "src/") for suffix in (".py", "/__init__.py")):
+                return {}
+            packages[package] = path
+    except (KeyError, ValueError, AttributeError, TypeError, RecursionError):
+        return {}
+    return packages
+
+
+def package_resources(case, files):
+    """只取本地套件初始化需要的有限資源，禁止遞迴複製目錄。
+    Include bounded package initialization assets without recursively copying directories."""
+    folder = posixpath.dirname(case["source"])
+    assets = set()
+    while folder:
+        if folder + "/__init__.py" in files:
+            assets.update(folder + "/" + name for name in ("index.toml", "magic_data.json", "schema.sql"))
+        folder = posixpath.dirname(folder)
+    if case["source"] == "mkdocs/theme.py" and case.get("kwargs", {}).get("name") == "mkdocs":
+        assets.update(("mkdocs/templates/sitemap.xml", "mkdocs/themes/mkdocs/mkdocs_theme.yml"))
+    return {path for path in assets if path in files and files[path].file_size <= 2 << 20
+            and not _TEST_PATH.search(path)}
+
+
+def node_resources(archive, files, source):
+    """只允許目標直接引用且大小受限的本機 JSON，不複製測試或答案資料。
+    Stage bounded local JSON directly imported by the target, excluding tests and labels."""
+    if source not in files or files[source].file_size > 256000:
+        return {}
+    text = archive.read(files[source]).decode(errors="replace")
+    paths = {}
+    for _, line in js_lines(text):
+        match = re.fullmatch(r"""(?:const \w+\s*=\s*require\(('[^']+'|"[^"]+")\)|"""
+                             r"""import \w+ from ('[^']+'|"[^"]+")(?: with \{ type: ['"]json['"] \})?);?""", line)
+        if not match:
+            continue
+        relative = (match[1] or match[2])[1:-1]
+        if not re.fullmatch(r"(?:[.]{1,2}/)+[\w./-]+[.]json", relative):
+            continue
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(source), relative))
+        if (path not in files or path.startswith("../") or files[path].file_size > 256000
+                or not re.fullmatch(r"[a-zA-Z0-9_./@+-]+", path) or _TEST_PATH.search(path)
+                or re.search(r"(?i)(?:^|[/_.-])(?:inputs|workspace|package|fixtures?|answers?|expected|snapshots?|"
+                             r"labels?|credentials?|secrets?|node_modules)(?:[/_.-]|$)", path)):
+            continue
+        paths[path] = hashlib.sha256(archive.read(files[path])).hexdigest()
+        if len(paths) > 8:
+            return {}
+    return paths
+
+
+def replay_batch(archive, files, cases, images):
+    """同一專案在兩個全新容器重跑，只有兩次型別及值均一致才能核對參考值。
+    Replay each project in two fresh containers. Require stable types and values before checking references."""
+    for runtime, image in zip(("python", "node"), images, strict=True):
+        selected = [case for case in cases if case["runtime"] == runtime]
+        if not selected:
+            continue
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            require("," not in directory, "mount")
+            inputs = [{k: c[k] for k in ("name", "source", "args", "predicate")} for c in selected]
+            for item, case in zip(inputs, selected, strict=True):
+                item["fixture"] = case.get("fixture", {})
+                item["locale"] = case.get("locale")
+                item["steps"] = case.get("steps", [])
+                item["construct"] = case.get("construct", False)
+                item["awaited"] = case.get("awaited", False)
+                if runtime == "node":
+                    item["userAgent"] = case.get("user_agent")
+                    item["setup"] = case.get("setup")
+                    item["required"] = case.get("required", False)
+                else:
+                    item["module"] = case["module"]
+                    item["kwargs"] = case.get("kwargs", {})
+            if runtime == "python":
+                inputs[0]["workspace"] = python_workspace(archive, files)
+            packages = set()
+            if runtime == "node":
+                for item in inputs:
+                    parent = posixpath.dirname(item["source"])
+                    while parent and parent + "/package.json" not in files:
+                        parent = posixpath.dirname(parent)
+                    if not parent and item["source"].startswith("scripts/"):
+                        packages.add("scripts/")
+                    else:
+                        packages.add(parent + "/" if parent else "")
+                aliases = workspaces(archive, files, packages)
+                (root / "workspace.json").write_text(json.dumps(aliases), encoding="utf-8")
+            resources = set()
+            if runtime == "node":
+                imports = {src: node_resources(archive, files, src) for src in {c["source"] for c in selected}}
+                for case in selected:
+                    data = imports[case["source"]]
+                    if data:
+                        case["resources"] = data
+                        resources.update(data)
+            database = inputs[0]["fixture"].get("database")
+            if database:
+                paths = database_inputs(archive, files, database)
+                if not paths:
+                    for case in selected:
+                        case["status"] = "staging_gap"
+                    continue
+                for item in inputs:
+                    item["database_inputs"] = paths
+                resources.update(paths)
+            if runtime == "python":
+                for case in selected:
+                    assets = package_resources(case, files) | (set(paths) if database else set())
+                    if assets:
+                        case["resources"] = {p: hashlib.sha256(archive.read(files[p])).hexdigest()
+                                             for p in sorted(assets)}
+                        resources.update(assets)
+            total = 0
+            for path, info in files.items():
+                if not re.fullmatch(r"[a-zA-Z0-9_./@+-]+", path):
+                    continue
+                if runtime == "python" and not path.endswith(".py") and path not in resources:
+                    if not (path.endswith(".json") and path != "inputs.json" and info.file_size <= 2 << 20
+                            and any(path == item["source"][:-3] + ".json" or
+                                    ("/" in path and posixpath.dirname(path) == posixpath.dirname(item["source"]))
+                                    for item in inputs)):
+                        continue
+                    if re.search(r"(?i)(?:^|[/_.-])(?:fixtures?|answers?|expected|snapshots?)(?:[/_.-]|$)", path):
+                        continue
+                if runtime == "node" and path not in resources and path != "package.json" and (not path.startswith(tuple(packages)) or
+                        not (path.endswith(_JS) or posixpath.basename(path) == "package.json")):
+                    continue
+                if _TEST_PATH.search(path) and path not in resources:
+                    continue
+                total += info.file_size
+                if total > 64 << 20:
+                    break
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with dest.open("xb") as stream:
+                    stream.write(archive.read(info))
+            if total > 64 << 20 or any(not (root / item["source"]).is_file() for item in inputs):
+                for case in selected:
+                    case["status"] = "staging_gap"
+                continue
+            if runtime == "python" and selected[0].get("distribution"):
+                stage_distribution(root, selected[0]["distribution"])
+            for child in root.rglob("*"):
+                child.chmod(0o755 if child.is_dir() else 0o444)
+            for item, case in zip(inputs, selected, strict=True):
+                if "command" in case or "search_path" in case:
+                    folder = Path(tempfile.mkdtemp(dir=root))
+                    folder.chmod(0o755)
+                    item["bin"] = folder.name
+                    if "search_path" in case:
+                        spec = item["search_path"] = case["search_path"]
+                        directory = folder / spec["directory"]
+                        directory.mkdir()
+                        directory.chmod(0o755)
+                        if not spec["cwd"]:
+                            folder = directory
+                        commands = spec["commands"]
+                    else:
+                        commands = [case["command"]]
+                    for name in commands:
+                        command = folder / name
+                        command.touch(exist_ok=False)
+                        command.chmod(0o555)
+                    if "path_mode" in case:
+                        item["path_mode"] = case["path_mode"]
+            (root / "inputs.json").write_text(json.dumps(inputs), encoding="utf-8")
+            (root / "inputs.json").chmod(0o444)
+            root.chmod(0o755)
+            first, second = (observe(root, image, runtime, len(inputs)) for _ in range(2))
+            for i, case in enumerate(selected):
+                if first is None or second is None:
+                    case["status"] = "execution_gap"
+                elif isinstance(first[i], str) or isinstance(second[i], str):
+                    case["status"] = "unavailable"
+                    case["reason"] = first[i] if first[i] == second[i] else "inconsistent_execution"
+                else:
+                    a, b = first[i][0], second[i][0]
+                    case["observations"] = [fingerprint(a), fingerprint(b)]
+                    if fingerprint(a) != fingerprint(b):
+                        case["status"] = "unstable"
+                    elif fingerprint(a) == fingerprint(case["expected"]):
+                        case["status"] = "matched"
+                    else:
+                        case["status"] = "disagreement"
+
+
+def verify_isolated(archive, files, cases, images):
+    """每個吻合的呼叫單獨重跑兩次，以排除共用狀態及其他套件的影響。
+    Repeat each matched call twice on its own to exclude shared state and unrelated packages."""
+    for case in cases:
+        if case["status"] != "matched":
+            continue
+        single = dict(case, status="unexecuted")
+        del single["observations"]
+        replay(archive, files, [single], images)
+        case["isolated_status"] = single["status"]
+        if "reason" in single:
+            case["isolated_reason"] = single["reason"]
+        case["isolated_observations"] = single.get("observations", [])
+        if single["status"] != "matched" or case["isolated_observations"] != case["observations"]:
+            case["status"] = "isolation_gap"
+
+
+def fingerprint(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def index_cases(row, result, references):
+    """同一呼叫有不同答案時全部隔離，僅列出仍待複核的穩定結果。
+    Quarantine contradictory expectations for a call. Index stable results for review only."""
+    answers = {}
+    for case in result["assertions"]:
+        parts = [case["source"], case["name"], case["args"]]
+        if "locale" in case:
+            parts.append({"locale": case["locale"]})
+        if "fixture" in case:
+            parts.append({"fixture": case["fixture"]})
+        if "steps" in case:
+            parts.append({"steps": case["steps"], "construct": case.get("construct", False)})
+        if "kwargs" in case:
+            parts.append({"kwargs": list(case["kwargs"].items())})
+        if case["predicate"]:
+            parts.append("truth")
+        if case.get("awaited"):
+            parts.append("await")
+        if "setup" in case:
+            parts.append(case["setup"])
+        if "user_agent" in case:
+            parts.append({"user_agent": case["user_agent"]})
+        if "command" in case:
+            parts.append({"command": case["command"]})
+        if "path_mode" in case:
+            parts.append({"path_mode": case["path_mode"]})
+        if case.get("unresolved_path"):
+            parts.append("unresolved_path")
+        if "search_path" in case:
+            parts.append({"search_path": case["search_path"]})
+        call = fingerprint(parts)
+        answers.setdefault(call, set()).add(fingerprint(case["expected"]))
+        case["call_id"] = call
+    for case in result["assertions"]:
+        identity = dict(repository=row["repository"], commit=row["commit_sha"], test=case["test"],
+                        line=case["line"], call=case["call_id"], expected=case["expected"])
+        case["assertion_id"] = fingerprint(identity)
+        if (case["status"] == "matched" and case.get("isolated_status") == "matched"
+                and len(answers[case["call_id"]]) == 1):
+            references[case["assertion_id"]] = dict(case, project_group=row["project_group"],
+                repository=row["repository"], commit=row["commit_sha"], answer="pass", pending_review=True)
+    result["conflicts"] = []
+    for call, variants in answers.items():
+        if len(variants) > 1:
+            members = [c for c in result["assertions"] if c["call_id"] == call]
+            for member in members:
+                member["exclusion"] = "conflicting_reference"
+            result["conflicts"].append(dict(call_id=call, variants=len(variants), disposition="excluded_conflict",
+                                            members=[c["assertion_id"] for c in members],
+                                            outcomes=Counter(c.get("reason", c["status"]) for c in members)))
+    if result["conflicts"]:
+        result["blockers"].append("conflicting_reference")
+
+
+def source_fingerprints(archive, files):
+    """標出跨專案相同的程式檔，交由審查者判斷是否共用上游。
+    Flag identical code for review of shared upstreams."""
+    for path, info in files.items():
+        if (path.endswith((".py", *_JS)) and 512 <= info.file_size <= 256000
+                and not re.search(r"(?i)(?:^|/)(?:tests?|fixtures?|dist|examples?|node_modules|vendor|docs|__tests__)/",
+                                  path)):
+            yield hashlib.sha256(archive.read(info)).digest()
+
+
+def review(args):
+    if args.execute:
+        require(all(re.fullmatch("sha256:[0-9a-f]{64}", tag) for tag in args.execute), "images")
+    raw = Path(args.registry).read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == args.registry_sha, "registry")
+    records = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    require(records.fieldnames == COLUMNS, "columns")
+    rows = list(records)
+    require(all(None not in r and None not in r.values() for r in rows), "row")
+    pins = load(args.pins, args.pins_sha)
+    versions = load(*args.versions) if args.versions else {}
+    require(isinstance(versions, dict) and versions.keys() <= pins.keys(), "versions")
+    applied = set()
+    baseline = load(*args.baseline) if args.baseline else {}
+    require(not args.baseline or baseline.keys() == pins.keys(), "baseline")
+    require(rows and len(rows) == len(pins) and pins.keys() == {r["project_group"] for r in rows}, "coverage")
+    duplicates = Counter((k, canonical(r[k])) for r in rows for k in COLUMNS[:5])
+    folder = Path(args.output)
+    folder.mkdir(mode=0o700)
+    reports = {}
+    references = {}
+    owners = {}
+    own = [pins[r["project_group"]]["object"] for r in rows if self_project(r)]
+    own_commits = {o["oid"] for o in own}
+    own_trees = {o["tree"]["oid"] for o in own}
+    for row in rows:
+        key = row["project_group"]
+        require(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]*", key), "id")
+        pin = pins[key]
+        if key in versions:
+            require(versions[key]["commit"] == row["commit_sha"], "versions")
+        blockers = reasons(row, pin, duplicates)
+        if (pin["object"]["oid"] in own_commits or pin["object"]["tree"]["oid"] in own_trees):
+            if "self_project" not in blockers:
+                blockers.append("self_project")
+        result = dict(blockers=blockers, eligible=False, assertions=[], verified_files=0, tree_match=False)
+        reports[key] = result
+        path = Path(args.archives) / (key + ".zip")
+        try:
+            require(not path.is_symlink() and path.is_file() and path.stat().st_size <= 660 << 20, "archive")
+            with zipfile.ZipFile(path) as archive:
+                exact, files, checks = inspect_tree(archive, row["commit_sha"], pin["object"]["tree"])
+                result.update(tree_match=exact, tree_assertions=checks, verified_files=len(files))
+                if not exact or not files:
+                    blockers.append("tree")
+                else:
+                    for code in source_fingerprints(archive, files):
+                        owners.setdefault(code, set()).add(key)
+                if exact and files and not {"origin", "repository", "revision", "license", "self_project"}.intersection(blockers):
+                    previous = baseline[key]["assertions"] if args.baseline else []
+                    kinds = dict(runtime=0, compile_only=0, not_applicable=0, unknown=0)
+                    result["assertions"] = mine(archive, files, previous, kinds)
+                    result["test_kinds"] = kinds
+                    metadata = distribution(archive, files, versions.get(key))
+                    if key in versions and metadata:
+                        applied.add(key)
+                    if metadata:
+                        for case in result["assertions"]:
+                            if case["runtime"] == "python":
+                                case["distribution"] = metadata
+                    if args.execute:
+                        try:
+                            replay(archive, files, result["assertions"], args.execute)
+                            verify_isolated(archive, files, result["assertions"], args.execute)
+                        except (OSError, RuntimeError, ValueError):
+                            blockers.append("execution_gap")
+        except (ValueError, OSError, RuntimeError, zipfile.BadZipFile, EOFError):
+            blockers.append("archive")
+        if not result["assertions"]:
+            blockers.append("no_assertion")
+        elif any(c["status"] != "matched" for c in result["assertions"]):
+            blockers.append("reference")
+        index_cases(row, result, references)
+    require(applied == versions.keys(), "versions")
+    shared = Counter(key for members in owners.values() if len(members) > 1 for key in members)
+    for key, result in reports.items():
+        result["shared_source_files"] = shared[key]
+        if shared[key]:
+            result["blockers"].append("shared_source")
+        result["eligible"] = not result["blockers"]
+    digest = dump(folder / "review.json", reports)
+    refs = dump(folder / "references.json", references)
+    return dict(images=args.execute, versions=args.versions[1] if args.versions else None,
+                baseline=args.baseline[1] if args.baseline else None,
+                references=refs, reference_count=len(references),
+                registry=args.registry_sha, pins=args.pins_sha, review=digest, rows=len(rows),
+                eligible=sum(r["eligible"] for r in reports.values()),
+                tree_matches=sum(r["tree_match"] for r in reports.values()),
+                blockers=Counter(b for r in reports.values() for b in r["blockers"]))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("registry", "registry_sha", "pins", "pins_sha", "archives", "output"):
+        parser.add_argument(name)
+    parser.add_argument("--versions", nargs=2, metavar=("JSON", "SHA256"))
+    parser.add_argument("--baseline", nargs=2, metavar=("REVIEW", "SHA256"))
+    parser.add_argument("--execute", nargs=2, metavar=("PYTHON_IMAGE_ID", "NODE_IMAGE_ID"))
+    try:
+        print(json.dumps(review(parser.parse_args()), sort_keys=True))
+    except Exception as exc:
+        print(json.dumps({"invalid": type(exc).__name__}))
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

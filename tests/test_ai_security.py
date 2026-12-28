@@ -1194,3 +1194,25 @@ def test_js_vh_ai_006_catches_bare_reassignment_multiline_derived_and_inline_sin
     )
     res = AISecurityStaticScanner().scan([str(js)], [])
     assert [f.line_number for f in res.findings if f.rule_id == "VH-AI-006"] == [7, 8]
+
+
+def test_provider_quota_key_is_hidden_from_errors_and_logs(fake_live, monkeypatch, caplog):
+    """供應商限流訊息的裸金鑰或識別碼不可出現在診斷中。
+    Unquoted provider quota keys or identifiers must not reach diagnostics."""
+    import traceback
+    from vibeharness.core.llm_gateway import LLMGatewayError
+
+    token = "ac92" * 16
+
+    def fail(**kwargs):
+        raise RuntimeError(f"Rate limit exceeded for api_key: {token}, retry later")
+
+    monkeypatch.setattr(fake_live(lambda s, u: ""), "completion", fail)
+    gw = LLMGateway(CONFIG, execution_mode="live")
+    with pytest.raises(LLMGatewayError) as err:
+        gw.generate("whitebox_reviewer_claude", "s", "u")
+    assert "retry later" in str(err.value)
+    assert token not in caplog.text
+    assert token not in "".join(traceback.format_exception(err.value))
+    gw.record_failure("whitebox_reviewer_claude", f"API-Key = {token}")
+    assert token not in gw.call_log[-1].reason

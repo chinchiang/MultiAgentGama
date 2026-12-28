@@ -169,6 +169,8 @@ class HeterogeneousReviewerEnsemble:
             self.gateway, REVIEW_CALL, jobs,
             lambda job: self._review_batch(job[0], job[1], root),
             agent_id=lambda job: job[0]["agent_id"],
+            bisect=lambda job: ((job[0], job[1][:len(job[1]) // 2]), (job[0], job[1][len(job[1]) // 2:]))
+            if len(job[1]) > 1 else None,
             label=lambda job: (f"{job[0]['name']} 的審查批次", f"Reviewer batch for {job[0]['name']}"),
         )
 
