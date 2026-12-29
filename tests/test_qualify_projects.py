@@ -4198,3 +4198,106 @@ it('without colors', () => {
     assert all(c["context"] == plan[key] and c["isolated_status"] == "matched" for key, c in refs.items())
     next(iter(plan.values()))[0] = "0" * 64
     assert replay("invalid").returncode != 0
+
+
+def replay_profiles(tmp_path, entries, name="after"):
+    plan = tmp_path/"plan.json"
+    plan.write_text(json.dumps({c["assertion_id"]: [hashlib.sha256(raw).hexdigest(), profile]
+                                for c, raw, profile in entries}))
+    table, pins = tmp_path/"registry.csv", tmp_path/"pins.json"
+    review = tmp_path/"output/review.json"
+    images = [subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", tag]).decode().strip()
+              for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest")]
+    scripts = Path(__file__).parents[1]/"scripts"
+    return subprocess.run([sys.executable, str(scripts/"qualify_projects.py"), str(table), sha(table),
+        str(pins), sha(pins), str(tmp_path), str(tmp_path/name), "--execute", *images, "--baseline",
+        str(review), sha(review), "--contexts", str(plan), sha(plan)])
+
+
+def test_pinned_disagreement_context_preserves_verified_calls(tmp_path):
+    """允許補足分歧的前置設定，拒絕覆寫既有答案。
+    Supply missing context for a disagreement and reject retargeting a prior match."""
+    source = b"""import socket
+def build_http(explicit=None):
+    return explicit if explicit is not None else socket.getdefaulttimeout()
+"""
+    test = b"""from m import build_http
+def test_timeout():
+    assert build_http(1) == 1
+    assert build_http() == 0
+"""
+    row = replay_files(tmp_path, {"m.py": source, "test_m.py": test})
+    stable, gap = row["assertions"]
+    assert gap["status"] == "disagreement"
+    for name, item in (("gap", gap), ("stable", stable)):
+        result = replay_profiles(tmp_path, [(item, test, "socket-zero")], name)
+        if name == "stable":
+            assert result.returncode != 0
+        else:
+            assert result.returncode == 0
+            refs = json.loads((tmp_path/name/"references.json").read_text())
+            assert len(refs) == 2 and refs[item["assertion_id"]]["isolated_status"] == "matched"
+
+
+@pytest.mark.parametrize("branch", ["return 1", "return int('1')"])
+def test_platform_context_only_simulates_literal_selector(tmp_path, branch):
+    """純常值分支保留模擬標記，其他平台呼叫不得當成已驗證。
+    Mark only literal selectors as simulated and keep other platform calls withheld."""
+    module = f"""import sys
+def _calc_async_timeout(timeout):
+    if timeout is None:
+        if sys.platform == 'win32':
+            {branch}
+        else:
+            return 5
+    else:
+        return timeout
+""".encode()
+    test = b"""from m import _calc_async_timeout
+import pytest, sys
+def test_posix():
+    assert _calc_async_timeout(None) == 5
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='platform defaults')
+def test_win():
+    assert _calc_async_timeout(None) == 1
+"""
+    row = replay_files(tmp_path, {"m.py": module, "test_m.py": test})
+    posix, windows = row["assertions"]
+    assert windows["status"] == "platform_specific"
+    replay_profiles(tmp_path, [(posix, test, "timeout-posix"), (windows, test, "timeout-win32")]).check_returncode()
+    refs = json.loads((tmp_path/"after/references.json").read_text())
+    result = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"][1]
+    if branch == "return 1":
+        assert len(refs) == 2 and result["platform_simulation"] == "win32"
+    else:
+        assert not refs and result["status"] == "platform_specific" and "observations" not in result
+
+
+@pytest.mark.parametrize("command", ["link", "unexpected"])
+def test_system_context_checks_command_even_if_target_catches_errors(tmp_path, command):
+    """即使受測函式吞下例外，也要驗證命令與引數。
+    Require exact commands even when the target catches a mock error."""
+    module = f"""import subprocess, json
+def get_interfaces():
+    try:
+        data = subprocess.check_output(['ip', '--json', '{command}'])
+        return [row['ifname'] for row in json.loads(data)]
+    except Exception:
+        return []
+""".encode()
+    test = b"""from netplan_cli.cli.utils import get_interfaces
+def test_links():
+    assert get_interfaces() == ['eth0','lo']
+    assert get_interfaces() == []
+"""
+    row = replay_files(tmp_path, {"netplan_cli/__init__.py": b"", "netplan_cli/cli/__init__.py": b"",
+                                  "netplan_cli/cli/utils.py": module, "test_m.py": test})
+    links, error = row["assertions"]
+    replay_profiles(tmp_path, [(links, test, "links"), (error, test, "links-error")]).check_returncode()
+    refs = json.loads((tmp_path/"after/references.json").read_text())
+    if command == "link":
+        assert len(refs) == 2
+    else:
+        cases = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"]
+        assert not refs and all(c["reason"] == "runtime_error" for c in cases)

@@ -12,7 +12,7 @@ import re
 
 from calibration_trial import COLUMNS
 from check_calibration import load, require
-from qualify_projects import context_plan, fingerprint, image_pair, index_cases, uses_alternate, validate_alternates, version_skipped
+from qualify_projects import context_allowed, context_plan, fingerprint, image_pair, index_cases, uses_alternate, validate_alternates, version_skipped
 
 
 def snapshot(raw, folder, log, digest):
@@ -49,6 +49,9 @@ def snapshot(raw, folder, log, digest):
             require(case["status"] in {"matched", "unavailable", "unstable", "disagreement", "isolation_gap",
                                        "unsupported_fixture", "platform_specific", "execution_gap", "staging_gap"},
                     "status")
+            if "platform_simulation" in case or (case["status"] == "matched" and case.get("platform_scope") == "win32"):
+                require(case.get("platform_simulation") == case.get("platform_scope") == "win32"
+                        and case.get("context", [None, None])[1] == "timeout-win32", "platform")
             route = routes.get(project)
             if uses_alternate(case, route):
                 require(case["python_image"] == route["image"] and case["python_version"] == route["version"],
@@ -161,7 +164,9 @@ def backlog(results, before, after, prior):
         outcome = case.get("reason", case["status"]) if current is not None else None
         category = row["state"]
         if category == "withheld":
-            if case.get("exclusion") == "conflicting_reference":
+            if case.get("exclusion") == "incomplete_context":
+                category = "incomplete_context"
+            elif case.get("exclusion") == "conflicting_reference":
                 category = "conflicting_reference"
                 groups.add((row["project"], case["call_id"]))
                 execution[outcome] += 1
@@ -204,7 +209,8 @@ def compare(args):
     require(new.get("contexts") == (args.contexts[1] if plan else None)
             and plan == {key: c["context"] for key, (_, c) in after.items() if "context" in c}, "contexts")
     for key in plan:
-        require(key in before and ("exclusion" in before[key][1] or before[key][1].get("context") == plan[key]),
+        require(key in before and context_allowed(before[key][1], plan[key])
+                and before[key][1].get("platform_scope") == after[key][1].get("platform_scope"),
                 "contexts")
     for key in prior:
         if key in refs:

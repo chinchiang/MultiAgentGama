@@ -3,7 +3,7 @@
 English (US) ｜ [正體中文（臺灣）](configuration.md)
 
 This document covers every field in `vibeharness/config/agents_config.yaml`: semantics, defaults, and what actually takes effect (as implemented).
-Offline candidate replay uses separate tool inputs. See the [checks guide](checks.en.md) for pinned conflict profiles with `--contexts`.
+The offline replay tools accept `--contexts` for conflicts and disagreements. See the [checks guide](checks.en.md) for the format and simulation limits.
 
 
 The file has three top-level sections: **`global`** (execution and sandbox parameters), **`models`** (provider definitions), and **`agents`** (per-agent model routing). A missing or invalid-YAML config file fails loudly (`ConfigError`; the CLI exits with code 5), and so does a `--config` that is a directory, unreadable or binary, a top level that is not a mapping, a `global` / `models` / `agents` section that is not a mapping, or a `models.<alias>` / `agents.<id>` entry that is not a mapping; the harness never runs on a misread configuration. An empty `global:` section means the global defaults; the sections are not merged with the bundled config, so a file without `agents` / `models` has no reviewers (an evidence gap). A key the harness does not know (e.g. a misspelled `max_filez`) has no effect and prints a warning at start-up. `models.<alias>.api_key_env`, `aws_profile_name` and `aws_region_name` must be non-empty strings or null (`ConfigError`, exit 5). Numeric values must be finite: YAML `.nan` / `.inf` is a `ConfigError` (exit 5) for every numeric key. A library caller's `Overrides` (`max_files` ≥ 1, `max_model_calls` ≥ 0, `mutation_max_mutants` ≥ 1, integers) are validated the same way.

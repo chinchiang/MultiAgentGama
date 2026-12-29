@@ -2172,6 +2172,93 @@ import importlib, json, sys, pathlib, numbers, os, tempfile
 results_fd = os.dup(1)
 os.dup2(2, 1)
 from contextlib import contextmanager
+def system_context(stack, c, profile):
+    import io, subprocess
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    name = c["name"]
+    module = sys.modules[c["module"]]
+    def called(mock, args):
+        if mock.call_count != 1 or mock.call_args.args != (args,):
+            raise ValueError()
+    if name == "NetplanTry":
+        network = {"bridges":{"br54":{"dhcp4":False}}} if profile == "bridge" else {
+            "ethernets":{"eth0":{"dhcp4":True}},
+            "bonds":{"bn0":{"interfaces":["eth0"],"parameters":{"mode":"balance-rr"}}}}
+        def interfaces(kind):
+            return {key:SimpleNamespace(id=key, _is_trivial_compound_itf="parameters" not in data)
+                    for key,data in network.get(kind,{}).items()}
+        parsed = SimpleNamespace(bridges=interfaces("bridges"), bonds=interfaces("bonds"))
+        parse = stack.enter_context(patch.object(module.ConfigManager, "parse", return_value=parsed))
+        stack.callback(parse.assert_called_once_with, extra_config=[])
+    elif name in ("get_interfaces", "get_interface_macaddress"):
+        address = "00:01:02:03:04:05"
+        if profile == "mac-fallback":
+            for func, value in [("_get_permanent_macaddress",None),("_get_macaddress",address)]:
+                mock = stack.enter_context(patch.object(module,func,return_value=value))
+                stack.callback(mock.assert_called_once_with, "eth42")
+            return
+        output = stack.enter_context(patch.object(subprocess,"check_output"))
+        if name == "get_interfaces":
+            stack.callback(called,output,["ip","--json","link"])
+            output.return_value = b'[{"ifname":"eth0"},{"ifname":"lo"}]'
+            if profile == "links-error":
+                output.side_effect = Exception
+        else:
+            stack.callback(called,output,["ethtool","-P","eth42"])
+            output.return_value = ("Permanent address: "+(address if profile == "mac-permanent" else "not set")).encode()
+            if profile in ("mac-error","mac-file"):
+                output.side_effect = Exception
+            if profile != "mac-permanent":
+                opened = stack.enter_context(patch("builtins.open"))
+                stack.callback(opened.assert_called_once_with,"/sys/class/net/eth42/address")
+                if profile.startswith("mac-file"):
+                    opened.return_value = io.StringIO(address)
+                else:
+                    opened.side_effect = Exception
+    else:
+        args = {"is_nm_snap_enabled":["--quiet","is-enabled","snap.network-manager.networkmanager.service"],
+                "systemctl_is_active":["--quiet","is-active","some.service"],
+                "systemctl_is_masked":["is-enabled","some.service"],
+                "systemctl_is_installed":["status","some.service"]}[name]
+        rc = {"service-fail":1, "masked":1, "service-absent":4}.get(profile,0)
+        if args[0] == "--quiet":
+            mock = stack.enter_context(patch.object(subprocess,"call",return_value=rc))
+        else:
+            result = subprocess.CompletedProcess(args,rc,stdout="masked-runtime" if profile == "masked" else "enabled")
+            mock = stack.enter_context(patch.object(subprocess,"run",return_value=result))
+        stack.callback(called,mock,["systemctl",*args])
+
+def reporting_state():
+    from unittest.mock import Mock
+    from mutmut.__main__ import compute_test_file_hashes, collect_or_load_stats
+    from mutmut.runners.harness import ListAllTestsResult
+    from mutmut.state import reset_state, state
+    from mutmut.stats import save_stats
+    from mutmut.workers.isolation import MutantRunner
+    reset_state()
+    pathlib.Path("tests").mkdir()
+    pathlib.Path("mutants/src").mkdir(parents=True)
+    pathlib.Path("src/mymod.py").write_text("def foo():\\n    return 1\\n\\n\\ndef bar():\\n    return 2\\n")
+    ids = set()
+    for letter,fn in (("a","foo"),("b","bar")):
+        path = pathlib.Path("tests/test_"+letter+".py")
+        path.write_text("def test_"+fn+"(): pass\\n")
+        test = str(path)+"::test_"+fn
+        ids.add(test)
+        key = "mymod.x_"+fn
+        state().current_function_hashes[key] = fn+"-hash"
+        state().tests_by_mangled_function_name[key] = {test}
+        state().duration_by_test[test] = 0.01
+    state().test_file_hashes = compute_test_file_hashes(list(ids))
+    save_stats()
+    reset_state()
+    runner = Mock(spec=MutantRunner)
+    runner.list_all_tests.return_value = ListAllTestsResult(ids=ids)
+    collect_or_load_stats(runner)
+    runner.collect_stats.assert_not_called()
+    reset_state()
+
 def warm_cache(api, profile):
     def schema(name, kind="string"):
         return {"type":"object", "properties":{name:{"type":kind}}}
@@ -2239,6 +2326,10 @@ def environment(c):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if fixture.get("profile") == "socket-zero":
+                import socket
+                stack.callback(socket.setdefaulttimeout, socket.getdefaulttimeout())
+                socket.setdefaulttimeout(0)
             if "release" in fixture:
                 from types import SimpleNamespace
                 stack.enter_context(patch("platform.uname", return_value=SimpleNamespace(
@@ -2354,6 +2445,56 @@ def environment(c):
                 for name in fixture["dirs"]:
                     pathlib.Path(name).mkdir()
             profile = fixture.get("profile")
+            if fixture.get("netplan"):
+                system_context(stack,c,profile)
+            if profile in ("token-file","token-rotate","token-unset"):
+                os.environ.pop("MISTRAL_SA_TOKEN_PATH",None)
+                if profile != "token-unset":
+                    token = pathlib.Path("/tmp/service-account")
+                    token.write_text("sa-token-v1\\n")
+                    os.environ["MISTRAL_SA_TOKEN_PATH"] = str(token)
+                    if profile == "token-rotate":
+                        if sys.modules[c["module"]].read_service_account_token() != token.read_text().strip():
+                            raise ValueError()
+                        token.write_text("sa-token-v2\\n")
+            if profile in ("preload", "stats-report"):
+                from contextlib import chdir
+                from mutmut.configuration import reset_config
+                stack.enter_context(chdir(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))))
+                reset_config()
+                stack.callback(reset_config)
+                pathlib.Path("src").mkdir()
+                body = 'preload_modules = ["json", "decimal"]' if profile == "preload" else 'source_paths = ["src"]'
+                pathlib.Path("pyproject.toml").write_text("[tool.mutmut]\\n"+body+"\\n")
+                if profile == "stats-report":
+                    reporting_state()
+            if profile == "docker-tls":
+                certs = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
+                for file in ("ca.pem","cert.pem","key.pem"):
+                    (certs/file).touch()
+                os.environ.update(DOCKER_HOST="tcp://192.168.59.103:2376",DOCKER_CERT_PATH=str(certs),DOCKER_TLS_VERIFY="1")
+            if profile in ("open-wait","open-locate"):
+                from types import SimpleNamespace
+                process = SimpleNamespace(wait=lambda:7 if profile == "open-wait" else 0)
+                opened = stack.enter_context(patch("subprocess.Popen",return_value=process))
+                def check_open():
+                    path = "/file" if profile == "open-wait" else "/tmp/sub"
+                    if opened.call_count != 1 or opened.call_args.args[0] != ["xdg-open",path]:
+                        raise ValueError()
+                stack.callback(check_open)
+            if profile == "binary-tty":
+                from io import BytesIO
+                class Terminal(BytesIO):
+                    def isatty(self):
+                        return True
+                stack.enter_context(patch.object(sys,"stdout",Terminal()))
+            if profile == "posix-home":
+                expand = stack.enter_context(patch("os.path.expanduser",return_value="/home/tester/.my-app"))
+                stack.callback(expand.assert_called_once)
+            if profile == "module-loaded":
+                __import__(c["args"][0])
+            if profile == "timeout-win32":
+                stack.enter_context(patch.object(sys,"platform","win32"))
             if profile and c["name"] == "clear_dynamic_models_cache":
                 warm_cache(sys.modules[c["module"]], profile)
             if profile in ("stale", "removed"):
@@ -2532,7 +2673,7 @@ if cases[0].get("workspace"):
             if source:
                 return importlib.util.spec_from_file_location(fullname, pathlib.Path('/trial', source))
     sys.meta_path.insert(0, Members)
-if all("network_output" in c["fixture"] and c["module"] == "netplan_cli.cli.utils"
+if all(c["fixture"].get("netplan") or "network_output" in c["fixture"] and c["module"] == "netplan_cli.cli.utils"
        and c["name"] in ("nm_get_connection_for_interface", "_get_permanent_macaddress") for c in cases):
     import types
     class NetDefinition:
@@ -2542,6 +2683,11 @@ if all("network_output" in c["fixture"] and c["module"] == "netplan_cli.cli.util
         pass
     binding = types.ModuleType("netplan")
     binding.NetDefinition, binding.NetplanException = NetDefinition, NetplanException
+    if all(c["name"] == "NetplanTry" for c in cases):
+        binding.State = NetDefinition
+        commands = types.ModuleType("netplan_cli.cli.commands")
+        commands.__path__ = ["/trial/netplan_cli/cli/commands"]
+        sys.modules[commands.__name__] = commands
     binding.NetplanValidationException = type("NetplanValidationException", (NetplanException,), {})
     binding.NetplanParserException = type("NetplanParserException", (NetplanException,), {})
     sys.modules["netplan"] = binding
@@ -2578,6 +2724,8 @@ for c in cases:
             value = {k: v for k, v in dict.items(value)}
         if isinstance(value, str) and type(value).__eq__ is str.__eq__:
             value = str.__str__(value)
+        if c["fixture"].get("profile") == "socket-zero" and type(value) is float and value == 0:
+            value = 0
         if type(value) not in (int, bool, float) and isinstance(value, numbers.Real):
             if -(2**53) < value < 2**53 and value == int(value):
                 value = int(value)
@@ -2744,9 +2892,79 @@ function versionPrefix(url) {
     }
     return '';
 }
+function packageMocks(profile, override) {
+    const name = '@azure/storage-blob';
+    const path = 'sdk/storage/storage-blob';
+    const manifest = '/repo/'+path+'/package.json';
+    const version = profile === 'package-new' ? '2.0.0' : '1.2.3';
+    const tag = 'refs/tags/'+name+'_1.2.3';
+    const queue = [];
+    const push = (args,output) => queue.push([args,output]);
+    if (profile.startsWith('package-')) {
+        const exists = fs.existsSync, read = fs.readFileSync;
+        push(['exists'],profile !== 'package-missing');
+        if (profile !== 'package-missing') push(['read'],JSON.stringify({name,version}));
+        override(fs,'existsSync',file=>file===manifest ? take(['exists']) : exists(file));
+        override(fs,'readFileSync',(file,...rest)=>file===manifest ? take(['read']) : read(file,...rest));
+    }
+    if (!profile.startsWith('tag-') && profile !== 'package-missing') {
+        const output = {'npm-other':'1.2.2\\n','npm-empty':'','package-new':null};
+        push(['pnpm','/repo','view',name+'@'+version,'version'],Object.hasOwn(output,profile)?output[profile]:'1.2.3\\n');
+    }
+    if (profile.startsWith('tag-') || (profile.startsWith('package-') && !['package-new','package-missing'].includes(profile))) {
+        let stdout = (profile.startsWith('tag-')?'abc123def456':'abc123')+'\\t'+tag+'\\n';
+        if (profile === 'tag-peeled') stdout += 'def456abc123\\t'+tag+'^{}\\n';
+        if (profile === 'package-untagged') stdout = '';
+        push(['git','/repo','ls-remote','https://github.com/Azure/azure-sdk-for-js.git','--tags',tag+'*'],
+            {status:0,stdout,stderr:''});
+        if (profile.startsWith('package-') && stdout) {
+            push(['git','/repo','cat-file','-e','abc123'],{status:0,stdout:'',stderr:''});
+            const files = profile === 'package-docs' ?
+                ['README.md','test/unit.spec.ts','samples-dev/demo.ts','samples/example.js','CHANGELOG.md'] :
+                profile === 'package-source' ? ['src/index.ts'] : [];
+            push(['git','/repo','diff','--name-only','abc123','--',path],
+                {status:0,stdout:files.map(file=>path+'/'+file).join('\\n')+'\\n',stderr:''});
+        }
+    }
+    let invalid = false;
+    function take(args) {
+        if (JSON.stringify(queue[0]?.[0]) !== JSON.stringify(args)) {
+            invalid = true;
+            throw Error();
+        }
+        const result = queue.shift()[1];
+        if (result === null) throw Error('E404');
+        return result;
+    }
+    return {take,verify:()=>!invalid && queue.length===0};
+}
 if (registerHooks) registerHooks({
     load(url, context, next) {
         const profile = cases[0].fixture.profile;
+        if (cases[0].fixture.azure) {
+            const root = 'file:///trial/eng/tools/ci-runner/src/';
+            if (url === root+'env.js') return {format:'module',shortCircuit:true,source:
+                "export const getBaseDir = () => '/repo';"};
+            if (url === root+'spawn.js') return {format:'module',shortCircuit:true,source:
+                "let take; export function bind(fn){take=fn;} export const spawnPnpmWithOutput=(...a)=>take(['pnpm',...a]);"+
+                "export const spawnGitWithOutput=(...a)=>take(['git',...a]);"};
+        }
+        if (profile?.startsWith('broker-') && url === 'file:///trial/extensions/msal-node-extensions/src/broker/NativeBrokerPlugin.ts') {
+            const ts = require(compiler);
+            const tree = ts.createSourceFile(url,fs.readFileSync(new URL(url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+            const classes = tree.statements.filter(n=>ts.isClassDeclaration(n) && n.name?.text === 'NativeBrokerPlugin');
+            if (tree.parseDiagnostics.length || classes.length !== 1) throw Error();
+            const constructors = classes[0].members.filter(ts.isConstructorDeclaration);
+            if (constructors.length !== 1) throw Error();
+            const error = profile === 'broker-start' ? undefined : {errorCode:0,errorStatus:0,errorContext:'Test Startup Error',errorTag:0};
+            const source = 'const msalNodeRuntime='+JSON.stringify({StartupError:error})+
+                '; class Logger {} const name="local",version="0"; export class NativeBrokerPlugin {'+
+                constructors[0].getText(tree)+'}';
+            const result = ts.transpileModule(source,{reportDiagnostics:true,compilerOptions:{
+                target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}});
+            if (result.diagnostics.length) throw Error();
+            return {format:'module',source:result.outputText,shortCircuit:true};
+        }
         const author = profile === 'author-route';
         const route = (author || profile === 'email-route') &&
             url === 'file:///trial/src/server/routes/'+(author ? 'eval' : 'user')+'.ts';
@@ -2938,6 +3156,13 @@ function valid(x, depth=0, structuralMap=false) {
                 }});
                 cleanup.push(() => delete globalThis.PDFJSDev);
             }
+            if (c.fixture.profile?.startsWith('browser-')) {
+                const href = 'https://local.example.invalid/';
+                globalThis.window = {location:{href}};
+                globalThis.document = {baseURI:c.fixture.profile === 'browser-base' ?
+                    'https://other.example.invalid/nested/' : href};
+                cleanup.push(()=>{delete globalThis.window;delete globalThis.document;});
+            }
             let spawn;
             if (c.fixture.spawn_module) {
                 if (!registerHooks) throw Error();
@@ -3046,6 +3271,44 @@ function valid(x, depth=0, structuralMap=false) {
                 globalThis.window = {document: {}};
             }
             const p = c.fixture.profile;
+            let checked;
+            if (c.fixture.azure) {
+                const mocks = packageMocks(p,override);
+                (await import('/trial/eng/tools/ci-runner/src/spawn.js')).bind(mocks.take);
+                checked = mocks.verify;
+            }
+            if (p === 'runtime-info' || p === 'runtime-error') {
+                const info = require('/trial/lib/shared/runtime-info.js');
+                let calls = 0;
+                override(info,'environment',()=>{calls++; if (p === 'runtime-error') throw Error('There was an error!');});
+                checked = ()=>calls===1;
+            }
+            if (['ios-old','ios-new','desktop','desktop-css'].includes(p)) {
+                override(globalThis,'navigator',{userAgent:p.startsWith('ios-') ?
+                    'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)' : 'Mozilla/5.0'});
+                if (p === 'ios-new' || p === 'desktop-css')
+                    override(globalThis,'CSS',{supports:q=>q==='overflow-anchor: auto'});
+                mod._resetIOSDetectionForTests();
+            }
+            if (p?.startsWith('loader-') || p?.startsWith('report-')) {
+                const report = {excludeNetwork:false,getReport:()=>({header:p==='report-glibc'?{glibcVersionRuntime:'2.39'}:{}})};
+                override(process,'platform','linux');
+                override(process,'report',p.startsWith('loader-')?undefined:report);
+                if (p.startsWith('loader-')) {
+                    const sync = require('node:module').syncBuiltinESMExports;
+                    const original = fs.readdirSync;
+                    let calls = 0;
+                    cleanup.push(sync);
+                    override(fs,'readdirSync',(path,...rest)=>{
+                        if (path !== '/lib') return original(path,...rest);
+                        calls++;
+                        return [p==='loader-musl'?'ld-musl-x86_64.so.1':'libc.so.6'];
+                    });
+                    sync();
+                    checked = ()=>calls===1;
+                } else checked = ()=>!report.excludeNetwork;
+            }
+
             if (['open','queue','wal'].includes(p)) {
                 const db = await mod.getDb();
                 const insert = 'INSERT INTO writes DEFAULT VALUES';
@@ -3234,6 +3497,7 @@ function valid(x, depth=0, structuralMap=false) {
             let value = c.awaited ? await raw : raw;
             if (c.fixture.offline_body && fetches !== 1) throw Error();
             if (coverage && !coverage()) throw Error();
+            if (checked && !checked()) throw Error();
             if (spawn && spawn.calls !== 1) throw Error();
             for (const [kind, key, args] of c.steps) {
                 if (kind === 'method') value = value[key](...args);
@@ -3429,6 +3693,16 @@ def uses_alternate(case, route):
 
 def context_fixture(archive, files, case):
     profile = case["context"][1]
+    if profile.startswith(("npm-", "package-", "tag-")):
+        require(case["source"] == "eng/tools/ci-runner/src/verifyPackages.js", "azure")
+        return dict(profile=profile, azure=True)
+    if profile == "pnpm-path":
+        return dict(argv1="/Users/test/Library/pnpm/global/5/.pnpm/frog@1.0.0/node_modules/frog/bin.js",
+                    env={"npm_config_user_agent": None, "npm_execpath": None})
+    if profile == "worker-node":
+        return dict(runtime="navigator", node="22.19.0")
+    if case.get("module") in ("netplan_cli.cli.utils", "netplan_cli.cli.commands.try_command"):
+        return dict(profile=profile, netplan=True)
     if profile in ("linux", "linux-force", "wsl", "wsl-disable"):
         value = {"linux-force": "1", "wsl-disable": "disable"}.get(profile)
         return dict(release="Microsoft-Standard" if profile.startswith("wsl") else "1",
@@ -3443,6 +3717,8 @@ def context_fixture(archive, files, case):
     env = {
         "no-color": {"NO_COLOR": "1"}, "npm-proxy": {"npm_config_proxy": "http://npm.local:1"},
         "own-proxy": {"HTTP_PROXY": "http://proxy.local:8080"}, "own-bypass": {"HTTP_PROXY": "http://proxy.local:8080"},
+        "native-node": {"VERCEL_NODE_EXEC_PATH": "/absolute/path/to/node", "VERCEL_VC_NATIVE": "1"},
+        "ipv6-range": {"NO_PROXY": "fd00::/8"},
         "author": {"PROMPTFOO_AUTHOR": "explicit-test-author"},
     }.get(profile, {})
     if profile.startswith("trace-") or profile in ("open", "queue", "wal", "author-route", "email-route"):
@@ -3478,6 +3754,26 @@ def replay_project(archive, files, cases, images, built, route):
         verify_isolated(archive, files, alternate, selected, built)
 
 
+def simulated_selector(archive, files, case):
+    """僅重播純平台選擇式。限制為無副作用的整數常值分支。
+    Restrict platform simulation to a pure selector with literal integer branches."""
+    if (case.get("context", [None, ""])[1] != "timeout-win32" or case["args"] != [None]
+            or any(k in case for k in ("steps", "kwargs", "fixture")) or case["awaited"] or case["predicate"]
+            or files[case["source"]].file_size > 256000):
+        return False
+    tree = ast.parse(archive.read(files[case["source"]]))
+    targets = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == case["name"]]
+    if len(targets) != 1 or targets[0].decorator_list:
+        return False
+    fn = targets[0]
+    if len(fn.args.args) != 1 or fn.args.posonlyargs or fn.args.kwonlyargs or fn.args.vararg or fn.args.kwarg:
+        return False
+    arg = fn.args.args[0].arg
+    return bool(re.fullmatch(
+        rf"if {arg} is None:\n    if sys[.]platform == 'win32':\n        return [0-9]+\n"
+        rf"    else:\n        return [0-9]+\nelse:\n    return {arg}", "\n".join(function_statements(fn))))
+
+
 def replay(archive, files, cases, images, built=None):
     """整批掛載失敗或輸出無效時按來源與函式拆開，維持原有資源限制。
     Retry staging failures and invalid batch output by source and function without increasing resource limits."""
@@ -3498,9 +3794,14 @@ def replay(archive, files, cases, images, built=None):
         if case.get("unresolved_path"):
             case["status"] = "unsupported_fixture"
             continue
-        if case.get("fixture", {}).get("platform") or case.get("platform_scope") == "win32":
+        if case.get("fixture", {}).get("platform"):
             case["status"] = "platform_specific"
             continue
+        if case.get("platform_scope") == "win32" or case.get("context", [None, ""])[1] == "timeout-win32":
+            if case.get("platform_scope") != "win32" or not simulated_selector(archive, files, case):
+                case["status"] = "platform_specific"
+                continue
+            case["platform_simulation"] = "win32"
         groups.setdefault(fingerprint([case.get("context"), case.get("fixture"), case.get("locale"), case.get("setup")]), []).append(case)
     for group in groups.values():
         replay_batch(archive, files, group, images, built)
@@ -3771,6 +4072,16 @@ def package_resources(case, files):
         if folder + "/__init__.py" in files:
             assets.update(folder + "/" + name for name in ("index.toml", "magic_data.json", "schema.sql"))
         folder = posixpath.dirname(folder)
+    if case.get("context", [None, ""])[1].startswith("module-"):
+        base = "beartype_test/a00_unit/data/util/module/"
+        names = {"data_utilmodule_good.py", "circular/data_utilmodcircular_gates.py",
+                 "circular/data_utilmodcircular_hours.py"}
+        require(len(case["args"]) == 1 and isinstance(case["args"][0], str), "module")
+        paths = {base + name for name in names if name.startswith("circular/") ==
+                 (case["context"][1] == "module-cycle")}
+        require(case["args"][0].replace(".", "/") + ".py" in paths
+                and all(path in files and files[path].file_size <= 4096 for path in paths), "module")
+        return paths
     if case["source"].startswith("garak/probes/") and "garak/__init__.py" in files:
         assets.update({"garak/_spec.py", "garak/data/cas/trait_typology.json",
                        "garak/data/cas/intent_detectors.json", "garak/data/cas/intent_skip.json"})
@@ -3888,7 +4199,7 @@ def replay_batch(archive, files, cases, images, built=None):
                     item["structural_map"] = case.get("structural_map", False)
                 else:
                     item["module"] = case["module"]
-                    item["direct_return"] = case.get("platform_scope") == "independent_return"
+                    item["direct_return"] = case.get("platform_scope") in ("independent_return", "win32")
                     item["kwargs"] = case.get("kwargs", {})
             inputs[0]["revision"] = archive.comment.decode("ascii")
             if runtime == "python":
@@ -4048,11 +4359,39 @@ def fingerprint(data):
 
 
 _CONTEXTS = {
+    "isVersionPublished": "npm-empty npm-other npm-version",
+    "resolveTagToCommit": "tag-peeled tag-simple",
+    "verifyPackages": "package-clean package-docs package-missing package-new package-source package-untagged",
+    "NativeBrokerPlugin": "broker-error broker-start",
+    "NetplanTry": "bond bridge",
+    "get_interface_macaddress": "mac-error mac-fallback mac-file mac-file-unset mac-permanent mac-unset",
+    "get_interfaces": "links links-error",
+    "is_nm_snap_enabled": "service-fail service-ok",
+    "systemctl_is_active": "service-fail service-ok",
+    "systemctl_is_masked": "enabled masked",
+    "systemctl_is_installed": "service-absent service-ok",
+    "execute": "runtime-error runtime-info",
+    "read_service_account_token": "token-file token-rotate token-unset",
+    "_calc_async_timeout": "timeout-posix timeout-win32",
+    "iosMomentumOverridesWrites": "desktop-css ios-new ios-old",
+    "momentumOverridesWrites": "desktop ios-new ios-old",
+    "detectLibc": "loader-glibc loader-musl report-glibc report-musl",
+    "getNodeExecPath": "native-node",
+    "is_module": "module-cycle module-first module-loaded",
+    "isWorkerd": "worker-node",
+    "config": "preload",
+    "load_stats": "stats-report",
+    "from_env": "docker-tls",
+    "launch": "open-locate open-wait",
+    "get_text_stream": "binary-tty",
+    "get_app_dir": "posix-home",
+    "build_http": "socket-zero",
+    "detectPackageManager": "pnpm-path",
     "_default_force_polling": "linux linux-force wsl wsl-disable",
     "_default_ignore_permission_denied": "permissions-default permissions-ignore",
     "getColorEnabled": "color-default no-color no-process",
     "getProxyForUrl": "proxy-empty npm-proxy inherited-proxy own-proxy own-bypass parent-proxy parent-bypass",
-    "default": "english spanish unsupported fallback spanish-fallback",
+    "default": "browser-base browser-origin ipv6-range english spanish unsupported fallback spanish-fallback",
     "getConfig": "other-config test-id",
     "clear_dynamic_models_cache": "evict fill shrink hit single cleared mixed replace named registered",
     "_apply_config_change_invalidation": "timeout mutation pytest unchanged upgrade dependency",
@@ -4075,6 +4414,13 @@ def context_plan(option):
     return plan
 
 
+def context_allowed(previous, entry):
+    if "context" in previous and previous.get("exclusion") != "conflicting_reference":
+        return previous["context"] == entry
+    return previous.get("exclusion") == "conflicting_reference" or (
+        previous["status"] == "disagreement" and "exclusion" not in previous)
+
+
 def attach_contexts(row, archive, files, cases, previous, plan, used):
     """從原始識別碼配對整組前置條件，測試檔只在主機核對雜湊。
     Bind whole groups by original identity. Check test hashes on the host only."""
@@ -4086,13 +4432,16 @@ def attach_contexts(row, archive, files, cases, previous, plan, used):
         return
     raw = dict(assertions=[dict(c) for c in cases], blockers=[])
     index_cases(row, raw, {})
-    complete = {key for g in raw["conflicts"] if set(g["members"]) <= selected for key in g["members"]}
+    groups = {}
+    for c in raw["assertions"]:
+        groups.setdefault(c["call_id"], set()).add(c["assertion_id"])
+    complete = {key for members in groups.values() if members <= selected for key in members}
     require(complete == selected, "contexts")
     for case, original in zip(cases, raw["assertions"], strict=True):
         key = original["assertion_id"]
         if key in selected:
             digest, profile = plan[key]
-            require(("exclusion" in prior[key] or prior[key].get("context") == plan[key])
+            require(context_allowed(prior[key], plan[key])
                     and hashlib.sha256(archive.read(files[case["test"]])).hexdigest() == digest
                     and profile in _CONTEXTS.get(case["name"], "").split() and "fixture" not in case, "contexts")
             case["context"] = plan[key]
@@ -4103,6 +4452,7 @@ def index_cases(row, result, references):
     """同一呼叫有不同答案時全部隔離，僅列出仍待複核的穩定結果。
     Quarantine contradictory expectations for a call. Index stable results for review only."""
     answers = {}
+    grouped = {}
     for case in result["assertions"]:
         case.pop("exclusion", None)
         parts = [case["source"], case["name"], case["args"]]
@@ -4132,28 +4482,31 @@ def index_cases(row, result, references):
             parts.append({"search_path": case["search_path"]})
         call = fingerprint(parts)
         answers.setdefault(call, set()).add(fingerprint(case["expected"]))
+        grouped.setdefault(call, []).append(case)
         case["call_id"] = call
     for case in result["assertions"]:
         identity = dict(repository=row["repository"], commit=row["commit_sha"], test=case["test"],
                         line=case["line"], call=case["call_id"], expected=case["expected"])
         case["assertion_id"] = fingerprint(identity)
-        require("context" not in case or len(answers[case["call_id"]]) > 1, "contexts")
     result["conflicts"] = []
     for call, variants in answers.items():
+        members = grouped[call]
+        if any("context" in c for c in members):
+            outcomes = {}
+            for c in members:
+                require(isinstance(c.get("context"), list) and len(c["context"]) == 2
+                        and c["context"][1] in _CONTEXTS.get(c["name"], "").split()
+                        and "fixture" not in c, "context")
+                outcomes.setdefault(c["context"][1], set()).add(fingerprint(c["expected"]))
+            if all(len(values) == 1 for values in outcomes.values()) and all(
+                    c["status"] == c.get("isolated_status") == "matched"
+                    and c["observations"] == c["isolated_observations"] == [fingerprint(c["expected"])] * 2
+                    for c in members):
+                continue
+            if len(variants) == 1:
+                for member in members:
+                    member["exclusion"] = "incomplete_context"
         if len(variants) > 1:
-            members = [c for c in result["assertions"] if c["call_id"] == call]
-            if any("context" in c for c in members):
-                outcomes = {}
-                for c in members:
-                    require(isinstance(c.get("context"), list) and len(c["context"]) == 2
-                            and c["context"][1] in _CONTEXTS.get(c["name"], "").split()
-                            and "fixture" not in c, "context")
-                    outcomes.setdefault(c["context"][1], set()).add(fingerprint(c["expected"]))
-                if all(len(values) == 1 for values in outcomes.values()) and all(
-                        c["status"] == c.get("isolated_status") == "matched"
-                        and c["observations"] == c["isolated_observations"] == [fingerprint(c["expected"])] * 2
-                        for c in members):
-                    continue
             for member in members:
                 member["exclusion"] = "conflicting_reference"
             result["conflicts"].append(dict(call_id=call, variants=len(variants), disposition="excluded_conflict",
