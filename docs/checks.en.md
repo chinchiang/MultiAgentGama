@@ -89,6 +89,8 @@ Linux replay also recognizes direct Windows guards using `pytest.mark.skipif(pla
 
 Add `--backlog` to the comparison command to track every baseline assertion without a reference, including conflicts outside the review scope. Each entry records the old and current IDs, source test location, disposition and execution outcome. Count each conflict member once even when its own result matches. Count groups by project and call ID. The remaining count includes lost cases and excludes recoveries. Check regressions and new cases separately in the full comparison.
 
+A successful replay comparison can still have withheld assertions. Check the backlog and platform simulation markers before using the references for an independent evaluation.
+
 For offline replay, pin any per-project compiler or package changes through `--project-images`. Recheck all previous IDs after changing an image. Keep the reviewed dependency lock, integrity checks, audit report and image digest with the run. The TypeScript coverage adapter supplies verified archive paths and uses the image's compiler to resolve the standalone project file list. It does not type-check project code. A limited SDK alias reads an exact in-tree link declaration without following filesystem links. Static Vue icon templates support module loading only. Provider callbacks run through the project wrapper. Connectivity stubs apply only to matching upstream test fixtures. These checks supply no evidence of live service connectivity or rendered UI behaviour.
 
 #### Formal replay exclusions
