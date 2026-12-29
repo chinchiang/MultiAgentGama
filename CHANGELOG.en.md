@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Send replay worker source through stdin to avoid the Windows command length limit and separate npm proxy settings from Azure command fixtures.
 - Extend pinned replay to disagreements, verify external command order and arguments, and label simulated platform selectors.
 - Support pinned replay contexts for conflicting calls. Require group-wide batch and isolation matches before listing any member for review.
 - Support pinned alternate Python versions for upstream version guards, recognize additional Windows-only tests and track every baseline gap independently of review scope.

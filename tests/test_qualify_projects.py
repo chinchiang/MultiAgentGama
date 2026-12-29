@@ -2436,13 +2436,14 @@ def test_native_extension_bound_to_revision(tmp_path, monkeypatch):
     shutil.copy(_speedups.__file__, native)
     (tmp_path / "demo").mkdir()
     (tmp_path / "demo/__init__.py").write_text("from ._speedups import _escape_inner\ndef check(): return _escape_inner('<')")
-    worker = qualify_projects._PYTHON.replace("/trial", tmp_path.as_posix()).replace(
+    command, source = qualify_projects.worker_input("python")
+    worker = source.replace("/trial", tmp_path.as_posix()).replace(
         "/opt/replay-native", (tmp_path / "native").as_posix())
     for letter, observed in [("a", [["&lt;"]]), ("b", ["missing_module"])]:
         case = dict(revision=letter * 40, source="demo/__init__.py", module="demo", name="check",
                     args=[], kwargs={}, steps=[], fixture={}, predicate=False, awaited=False)
         (tmp_path / "inputs.json").write_text(json.dumps([case]))
-        result = subprocess.run([sys.executable, "-IB", "-c", worker], capture_output=True, text=True, check=True)
+        result = subprocess.run([sys.executable, *command[1:]], input=worker.encode(), capture_output=True, check=True)
         assert json.loads(result.stdout) == observed
 
 
@@ -4301,3 +4302,13 @@ def test_links():
     else:
         cases = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"]
         assert not refs and all(c["reason"] == "runtime_error" for c in cases)
+
+
+def test_npm_proxy_does_not_request_package_commands(monkeypatch):
+    """相似名稱不能把代理環境誤送到套件命令。
+    Keep proxy environment settings separate from package command fixtures."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]/"scripts"))
+    import qualify_projects
+    case = dict(name="getProxyForUrl", source="lib/helpers/proxyFromEnv.js", context=["a"*64, "npm-proxy"])
+    fixture = qualify_projects.context_fixture(None, {}, case)
+    assert fixture["env"] == {"npm_config_proxy": "http://npm.local:1"} and "azure" not in fixture

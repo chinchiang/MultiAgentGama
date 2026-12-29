@@ -3547,17 +3547,31 @@ function valid(x, depth=0, structuralMap=false) {
 """
 
 
+def worker_input(runtime):
+    """由標準輸入傳遞工作程序，避免超過 Windows 命令列長度。
+    Pass the worker over stdin to avoid the Windows command line limit."""
+    if runtime == "python":
+        return ["python", "-IB", "-"], _PYTHON
+    return ["node", "--experimental-transform-types", "--input-type=commonjs", "-"], _NODE
+
+
 def observe(root, image, runtime, count):
     """容器只讀掛載原始碼和引數。期望值留在主機，程序輸出限量且不寫入報告。
     Mount only sources and arguments read-only. Keep expectations outside and never report raw process output."""
-    worker = ["python", "-IB", "-c", _PYTHON] if runtime == "python" else [
-        "node", "--experimental-transform-types", "-e", _NODE]
-    command = ["docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+    worker, source = worker_input(runtime)
+    command = ["docker", "run", "-i", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
                "--security-opt=no-new-privileges", "--user=65534:65534", "--tmpfs=/tmp:rw,noexec,nosuid,size=32m",
                "--memory=384m", "--memory-swap=384m", "--cpus=1", "--pids-limit=32", "--log-driver=none",
                "--mount", f"type=bind,source={root},target=/trial,readonly", "--workdir=/trial",
                "--entrypoint=/usr/bin/timeout", image, "-k", "1", "12", *worker]
-    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+    with tempfile.TemporaryFile() as stream:
+        stream.write(source.encode("utf-8"))
+        stream.seek(0)
+        return worker_output(command, stream, count)
+
+
+def worker_output(command, stream, count):
+    with subprocess.Popen(command, stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
         timer = threading.Timer(35, proc.kill)
         timer.start()
         try:
@@ -3693,7 +3707,7 @@ def uses_alternate(case, route):
 
 def context_fixture(archive, files, case):
     profile = case["context"][1]
-    if profile.startswith(("npm-", "package-", "tag-")):
+    if case["name"] in ("isVersionPublished", "verifyPackages", "resolveTagToCommit"):
         require(case["source"] == "eng/tools/ci-runner/src/verifyPackages.js", "azure")
         return dict(profile=profile, azure=True)
     if profile == "pnpm-path":
