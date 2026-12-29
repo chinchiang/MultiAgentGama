@@ -3,6 +3,8 @@
 [English](configuration.en.md) ｜ 正體中文（臺灣）
 
 本文完整說明 `vibeharness/config/agents_config.yaml` 的每一個欄位：語義、預設值與實際生效範圍（以程式碼行為為準）。
+候選專案的離線重播設定由開發工具另行讀取。釘選衝突前置條件的 `--contexts` 用法見[檢查指南](checks.md)。
+
 
 設定檔分三大區段：**`global`**（執行與沙盒參數）、**`models`**（模型提供者定義）、**`agents`**（各 Agent 的模型路由）。找不到設定檔或 YAML 損壞會直接報錯（`ConfigError`，CLI 以 exit code 5 中止）；`--config` 指向目錄、無法讀取或二進位檔，最上層不是 mapping，`global`／`models`／`agents` 區段不是 mapping，或 `models.<alias>`／`agents.<id>` 項目不是 mapping，也一樣，不會用讀錯的設定執行。空的 `global:` 區段代表使用 global 的預設值；各區段不會與內建設定合併，所以沒有 `agents`／`models` 的檔案就沒有審查者（證據缺口）。harness 不認得的鍵（例如拼錯的 `max_filez`）沒有作用，啟動時會印出警告。`models.<alias>.api_key_env`、`aws_profile_name` 與 `aws_region_name` 必須是非空字串或 null（`ConfigError`，exit 5）。數值必須是有限的：任何數值鍵寫成 YAML 的 `.nan`／`.inf` 都是 `ConfigError`（exit 5）。函式庫呼叫端的 `Overrides`（`max_files` ≥ 1、`max_model_calls` ≥ 0、`mutation_max_mutants` ≥ 1，都是整數）也依同樣的規則驗證。
 

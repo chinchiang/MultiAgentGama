@@ -297,7 +297,7 @@ MultiAgentGama/
 │   ├── update_dependencies.py  # Synchronize tool, hook and hash pins
 │   ├── calibration_trial.py  # Controls, reviewed trials and audit
 │   ├── check_calibration.py  # Blind trial acceptance
-│   ├── qualify_projects.py  # Candidate checks, multi-version replay and upstream assertions
+│   ├── qualify_projects.py  # Candidate checks, pinned conflict contexts and multi-version replay
 │   ├── check_replay.py  # Verify replay results, outstanding gaps and review-bound exclusions
 │   ├── check_image_scan.py  # Container finding and review expiry checks
 │   ├── release_evidence.py      # Release checksums and smoke environment inventory

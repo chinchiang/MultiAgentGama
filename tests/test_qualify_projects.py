@@ -4096,3 +4096,105 @@ def test_replay_rejects_version_changes_on_identical_image(tmp_path):
     args[-4], args[-1] = sha(before/"meta.json"), sha(after/"meta.json")
     rejected = subprocess.run(args, capture_output=True, text=True)
     assert rejected.returncode == 2 and "invalid" in json.loads(rejected.stdout)
+
+
+def test_pinned_conflict_contexts_require_whole_group(tmp_path):
+    """部分重播失敗時不得釋出同組答案。
+    Keep the entire group withheld if one context fails."""
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        try:
+            image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", tag])
+        except (OSError, subprocess.CalledProcessError):
+            pytest.skip("Docker image unavailable")
+        images.append(image.decode().strip())
+    source = b"""from m import f, _default_force_polling
+def test_f():
+    assert f(1) == 1
+    assert _default_force_polling(None) == False
+    assert _default_force_polling(None) == True
+"""
+    table, pins = sample(tmp_path, {"test_m.py": source, "m.py": b"""import os, platform
+def f(x): return x
+def _default_force_polling(arg):
+    return platform.uname().release == 'Microsoft-Standard' and not os.getenv('WATCHFILES_FORCE_POLLING')
+"""})
+    scripts = Path(__file__).parents[1] / "scripts"
+    base = [sys.executable, str(scripts/"qualify_projects.py"), str(table), sha(table), str(pins), sha(pins),
+            str(tmp_path)]
+    first = tmp_path/"before"
+    log = tmp_path/"before.json"
+    log.write_bytes(subprocess.check_output([*base, str(first), "--execute", *images]))
+    review = first/"review.json"
+    ids = json.loads(review.read_bytes())["example"]["conflicts"][0]["members"]
+    for i, profiles in enumerate([["linux"], ["linux", "unknown"], ["linux", "wsl-disable"], ["linux", "wsl"]]):
+        plan = tmp_path/"plan.json"
+        plan.write_text(json.dumps({key: [hashlib.sha256(source).hexdigest(), profile]
+                                    for key, profile in zip(ids, profiles, strict=False)}))
+        folder = tmp_path/str(i)
+        cmd = [*base, str(folder), "--execute", *images, "--baseline", str(review), sha(review),
+               "--contexts", str(plan), sha(plan)]
+        if i < 2:
+            assert subprocess.run(cmd).returncode != 0
+            continue
+        after = tmp_path/"after.json"
+        after.write_bytes(subprocess.check_output(cmd))
+        args = [sys.executable, str(scripts/"check_replay.py"), str(table), str(first), str(log), sha(log),
+                str(folder), str(after), sha(after), "--backlog"]
+        assert subprocess.run(args).returncode != 0
+        result = json.loads(subprocess.check_output([*args, "--contexts", str(plan), sha(plan)]))
+        assert result["passed"] and result["reference_counts"] == [1, 1 if i == 2 else 3]
+        assert result["backlog"]["remaining"] == (2 if i == 2 else 0)
+
+
+def test_conflict_context_replays_cache_and_node_env(tmp_path):
+    """核對快取暖機、清空及環境隔離，拒絕測試檔摘要不符的設定。
+    Verify cache warm-up, clearing and environment isolation. Reject a different test digest."""
+    files = {
+        "m.py": b"""cache = []
+def generate_dynamic_models(schema):
+    cache.append(schema['properties']['name'])
+def generate_dynamic_module(schema):
+    raise RuntimeError()
+def clear_dynamic_models_cache():
+    size = len(cache)
+    cache.clear()
+    return size
+""",
+        "test_m.py": b"""from m import clear_dynamic_models_cache
+def test_clear():
+    assert clear_dynamic_models_cache() == 1
+    assert clear_dynamic_models_cache() == 0
+""",
+        "color.js": b"export function getColorEnabled() { return !process.env.NO_COLOR }",
+        "color.test.js": b"""import {getColorEnabled} from './color'
+it('with colors', () => {
+  expect(getColorEnabled()).toBe(true)
+})
+it('without colors', () => {
+  expect(getColorEnabled()).toBe(false)
+})
+""",
+    }
+    row = replay_files(tmp_path, files)
+    assert len(row["conflicts"]) == 2
+    profiles = {"color.test.js": {3: "color-default", 6: "no-color"}, "test_m.py": {3: "single", 4: "cleared"}}
+    plan = {c["assertion_id"]: [hashlib.sha256(files[c["test"]]).hexdigest(), profiles[c["test"]][c["line"]]]
+            for c in row["assertions"]}
+    images = [subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", tag]).decode().strip()
+              for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest")]
+    table, pins = tmp_path/"registry.csv", tmp_path/"pins.json"
+    manifest, review = tmp_path/"contexts.json", tmp_path/"output/review.json"
+
+    def replay(name):
+        manifest.write_text(json.dumps(plan))
+        return subprocess.run([sys.executable, str(Path(__file__).parents[1]/"scripts/qualify_projects.py"),
+            str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path/name), "--execute", *images,
+            "--baseline", str(review), sha(review), "--contexts", str(manifest), sha(manifest)])
+
+    assert replay("valid").returncode == 0
+    refs = json.loads((tmp_path/"valid/references.json").read_text())
+    assert refs.keys() == plan.keys()
+    assert all(c["context"] == plan[key] and c["isolated_status"] == "matched" for key, c in refs.items())
+    next(iter(plan.values()))[0] = "0" * 64
+    assert replay("invalid").returncode != 0

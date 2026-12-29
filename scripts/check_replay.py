@@ -12,7 +12,7 @@ import re
 
 from calibration_trial import COLUMNS
 from check_calibration import load, require
-from qualify_projects import fingerprint, image_pair, index_cases, uses_alternate, validate_alternates, version_skipped
+from qualify_projects import context_plan, fingerprint, image_pair, index_cases, uses_alternate, validate_alternates, version_skipped
 
 
 def snapshot(raw, folder, log, digest):
@@ -200,6 +200,15 @@ def compare(args):
     new, current, after, refs = snapshot(raw, *args.after)
     require(prior and new["baseline"] == old["review"] and old["pins"] == new["pins"]
             and old["versions"] == new["versions"], "baseline")
+    plan = context_plan(args.contexts)
+    require(new.get("contexts") == (args.contexts[1] if plan else None)
+            and plan == {key: c["context"] for key, (_, c) in after.items() if "context" in c}, "contexts")
+    for key in plan:
+        require(key in before and ("exclusion" in before[key][1] or before[key][1].get("context") == plan[key]),
+                "contexts")
+    for key in prior:
+        if key in refs:
+            require(prior[key].get("context") == refs[key].get("context"), "contexts")
     check_image_versions(((old, before), (new, after)))
     results = []
     linked = repaired(before, after, prior)
@@ -258,6 +267,7 @@ def main():
     parser.add_argument("before", nargs=3)
     parser.add_argument("after", nargs=3)
     parser.add_argument("--backlog", action="store_true")
+    parser.add_argument("--contexts", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--scope", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--reviews", nargs=2, metavar=("JSON", "SHA256"))
     try:

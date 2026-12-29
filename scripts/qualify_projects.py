@@ -572,10 +572,7 @@ def section_fixture(fn, start):
 def invalidation_fixture(module, fn, start):
     """只接受完整的狀態初始化及設定變更序列。
     Require the entire state initialization and configuration change sequence."""
-    def body(func):
-        return [ast.unparse(n) for n in func.body[int(ast.get_docstring(func) is not None):]]
-
-    steps = body(fn)[:start - int(ast.get_docstring(fn) is not None)]
+    steps = function_statements(fn)[:start - int(ast.get_docstring(fn) is not None)]
     if steps[:9] != [
         "reset_state()", "monkeypatch.chdir(tmp_path)",
         "state().old_config_fingerprint = _config_for_invalidation().config_fingerprint()",
@@ -587,18 +584,26 @@ def invalidation_fixture(module, fn, start):
     ] or any(s not in ("assert all((v is None for v in _load_results().values()))",
                        "assert not state().duration_by_test") for s in steps[9:]):
         return None
+    return invalidation_defaults(module)
+
+
+def function_statements(func):
+    return [ast.unparse(n) for n in func.body[int(ast.get_docstring(func) is not None):]]
+
+
+def invalidation_defaults(module):
     helpers = [n for n in module.body if isinstance(n, ast.FunctionDef) and not n.decorator_list]
     configs = [n for n in helpers if n.name == "_config_for_invalidation"]
     writers = [n for n in helpers if n.name == "_write_meta"]
     if (len(configs) != 1 or len(writers) != 1 or ast.unparse(writers[0].args) != "exit_code_by_key, src_rel='src/mymod.py'"
-            or body(writers[0]) != ["src = pathlib.Path(src_rel)", "src.parent.mkdir(parents=True, exist_ok=True)",
+            or function_statements(writers[0]) != ["src = pathlib.Path(src_rel)", "src.parent.mkdir(parents=True, exist_ok=True)",
                 r"src.write_text('def foo():\n    return 1\n')", "m = SourceFileMutationData(path=src)",
                 "m.exit_code_by_key = dict(exit_code_by_key)", "m.meta_path.parent.mkdir(parents=True, exist_ok=True)",
                 "m.save()", "return src"]):
         return None
     config = configs[0]
     init = config.body[0]
-    if (body(config)[1:] != ["base.update(overrides)", "return Config(**base)"]
+    if (function_statements(config)[1:] != ["base.update(overrides)", "return Config(**base)"]
             or not isinstance(init, ast.Assign) or [ast.unparse(t) for t in init.targets] != ["base"]
             or not isinstance(init.value, ast.Call) or ast.unparse(init.value.func) != "dict" or init.value.args):
         return None
@@ -2066,7 +2071,7 @@ def mine(archive, files, previous, kinds=None):
     entries = package_entries(archive, files)
     wanted = Counter(location(c) for c in previous)
     unresolved_conflicts = {location(c) for c in previous
-                            if c.get("exclusion") == "conflicting_reference" and "fixture" not in c}
+                            if (c.get("exclusion") == "conflicting_reference" or "context" in c) and "fixture" not in c}
     tests = {c["test"] for c in previous}
     seen = set()
     for path in sorted(files):
@@ -2167,6 +2172,65 @@ import importlib, json, sys, pathlib, numbers, os, tempfile
 results_fd = os.dup(1)
 os.dup2(2, 1)
 from contextlib import contextmanager
+def warm_cache(api, profile):
+    def schema(name, kind="string"):
+        return {"type":"object", "properties":{name:{"type":kind}}}
+    models, module = api.generate_dynamic_models, api.generate_dynamic_module
+    api.clear_dynamic_models_cache()
+    if profile in ("evict", "fill", "shrink", "hit"):
+        for i in range(5):
+            models(schema("field"+str(i)), cache_size=3 if profile == "evict" else 10)
+        if profile == "shrink":
+            models(schema("new_field"), cache_size=2)
+        if profile == "hit":
+            models(schema("field4"), cache_size=2)
+    elif profile in ("single", "cleared"):
+        models(schema("name"))
+        if profile == "cleared":
+            api.clear_dynamic_models_cache()
+    elif profile == "mixed":
+        doc = schema("name")
+        module(doc)
+        module(doc)
+        module(doc, cache_size=0)
+        models(doc)
+        models(doc)
+    elif profile == "replace":
+        module(schema("name"), cache_size=1)
+        models(schema("age", "integer"), cache_size=1)
+        module(schema("name"), cache_size=1)
+    else:
+        doc = {"title":"Doc", "type":"object", "properties":{
+            "child":{"$ref":"#/$defs/Child"}, "mode":{"enum":["a","b"]}, "names":{"$ref":"#/$defs/Names"}},
+            "$defs":{"Child":schema("x","integer"), "Names":{"type":"array", "items":{"type":"string"}}}}
+        if profile == "named":
+            for register in (True, True, False):
+                module(doc, module_name="runtime_registered", **({"register_module":True} if register else {"cache_size":0}))
+        elif profile == "registered":
+            module(doc, register_module=True)
+            module(dict(doc, properties=dict(reversed(doc["properties"].items()))), register_module=True, cache_size=1)
+            models(schema("x"), cache_size=1)
+            module(doc, register_module=True, cache_size=1)
+        else:
+            raise ValueError()
+
+def reachability(state, profile):
+    from mutmut import reachability as api
+    if profile == "stale":
+        names = ["pkg.mod.x_"+name for name in ("changed","kept","gone","recorded_now")]
+        state.lines_by_function_and_test = {name:{"test_a":{1}} for name in names}
+        state.line_source_hash_by_function = dict(zip(names[:3], ["old","new","new"]))
+        current = api.FunctionSource(def_line=1, body_first_line=2, source_hash="new", statement_lines=())
+        sources = {name:current for name in names if name != names[2]}
+        api.drop_stale_line_data(sources)
+        state.lines_by_function_and_test[names[3]] = {"test_a":{1}}
+        api.set_line_source_hashes(sources)
+    else:
+        state.lines_by_function_and_test = {"pkg.mod.x_foo":{"test_a":{1},"test_b":{2}}, "pkg.gone.x_bar":{"test_a":{1}}}
+        state.line_source_hash_by_function = dict.fromkeys(state.lines_by_function_and_test, "h")
+        api.forget_line_data_of_tests({"test_b"})
+        api.forget_line_data_of_modules({"pkg.mod"})
+
 @contextmanager
 def environment(c):
     fixture = c["fixture"]
@@ -2175,6 +2239,10 @@ def environment(c):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "release" in fixture:
+                from types import SimpleNamespace
+                stack.enter_context(patch("platform.uname", return_value=SimpleNamespace(
+                    system="Linux", release=fixture["release"])))
             if "local_connectivity" in fixture:
                 from garak.generators.openai import OpenAICompatible
                 check = stack.enter_context(patch.object(OpenAICompatible, "_validate_uri_connectivity",
@@ -2285,6 +2353,14 @@ def environment(c):
                     pathlib.Path("pyproject.toml").write_text(fixture["project_config"])
                 for name in fixture["dirs"]:
                     pathlib.Path(name).mkdir()
+            profile = fixture.get("profile")
+            if profile and c["name"] == "clear_dynamic_models_cache":
+                warm_cache(sys.modules[c["module"]], profile)
+            if profile in ("stale", "removed"):
+                from mutmut.state import reset_state, state
+                reset_state()
+                stack.callback(reset_state)
+                reachability(state(), profile)
             if "invalidation" in fixture:
                 from contextlib import chdir
                 from mutmut import __main__ as main
@@ -2300,18 +2376,50 @@ def environment(c):
                     return Config(**settings, source_paths=[src.parent],
                                   resolved_mutated_source_paths=[pathlib.Path("mutants/src").absolute()],
                                   process_isolation=ProcessIsolation.FORK, forkserver_warmup=ForkServerWarmup.COLLECT)
-                state().old_config_fingerprint = configuration().config_fingerprint()
-                state().duration_by_test["test_x"] = 1.0
-                state().tests_by_mangled_function_name["mod.x_foo"] = {"test_x"}
-                stack.enter_context(patch.object(main, "config", lambda: configuration(pytest_add_cli_args=["-x"])))
-                src.parent.mkdir(parents=True, exist_ok=True)
-                src.write_text("def foo():\\n    return 1\\n")
-                metadata = SourceFileMutationData(path=src)
-                metadata.exit_code_by_key = {"a": 1, "b": 0, "c": 36}
-                metadata.meta_path.parent.mkdir(parents=True, exist_ok=True)
-                metadata.save()
-                if main._apply_config_change_invalidation({}) is not True:
-                    raise ValueError()
+                policy = profile or "pytest"
+                changes = {
+                    "pytest":{"pytest_add_cli_args":["-x"]}, "upgrade":{"pytest_add_cli_args":["-x"]},
+                    "timeout":{"timeout_multiplier":30.0}, "mutation":{"disable_mutation_types":["string.lower"]},
+                    "dependency":{"disable_mutation_types":["string"]}, "rerun":{"on_dependency_change":"rerun"}}
+                stack.enter_context(patch.object(main, "config", lambda: configuration(**changes.get(policy, {}))))
+                if policy in ("warn", "no-hashes", "dependency", "rerun"):
+                    path = "uv.lock" if policy == "rerun" else "pyproject.toml"
+                    content = {"dependency":'[tool.mutmut]\\ndisable_mutation_types = ["string"]\\n', "rerun":"changed"}
+                    pathlib.Path(path).write_text(content.get(policy, "[project]\\nname='x'\\n"))
+                    if policy != "no-hashes":
+                        state().old_watched_file_hashes = {path:"deadbeef0000"}
+                if policy in ("conftest", "conftest-rerun"):
+                    pathlib.Path("tests").mkdir()
+                    conftest = pathlib.Path("tests/conftest.py")
+                    conftest.write_text("v1")
+                    pathlib.Path("tests/test_a.py").write_text("v1")
+                    test = "tests/test_a.py::t"
+                    state().old_test_file_hashes = main.compute_test_file_hashes([test])
+                    state().duration_by_test[test] = 1.0
+                    conftest.write_text("v2")
+                    if main._forget_tests_in_changed_files() != set():
+                        raise ValueError()
+                    if policy == "conftest-rerun":
+                        if main._report_watched_file_changes() is not False:
+                            raise ValueError()
+                        changes[policy] = changes["rerun"]
+                if policy in ("timeout", "mutation", "pytest", "unchanged", "upgrade", "dependency"):
+                    if policy != "upgrade":
+                        state().old_config_fingerprint = configuration().config_fingerprint()
+                    if policy == "pytest":
+                        state().duration_by_test["test_x"] = 1.0
+                        state().tests_by_mangled_function_name["mod.x_foo"] = {"test_x"}
+                    src.parent.mkdir(parents=True, exist_ok=True)
+                    src.write_text("def foo():\\n    return 1\\n")
+                    metadata = SourceFileMutationData(path=src)
+                    results = {"timeout":{"timed_out":36,"killed":1,"survived":0}, "upgrade":{"a":1,"b":0}}
+                    if policy in ("mutation", "dependency"):
+                        results[policy] = {"first":1,"second":0,"uncached":None}
+                    metadata.exit_code_by_key = results.get(policy, {"a":1,"b":0,"c":36})
+                    metadata.meta_path.parent.mkdir(parents=True, exist_ok=True)
+                    metadata.save()
+                    if not profile and main._apply_config_change_invalidation({}) is not True:
+                        raise ValueError()
             if "checker" in fixture:
                 from contextlib import chdir, redirect_stdout
                 stack.enter_context(redirect_stdout(sys.stderr))
@@ -2638,6 +2746,41 @@ function versionPrefix(url) {
 }
 if (registerHooks) registerHooks({
     load(url, context, next) {
+        const profile = cases[0].fixture.profile;
+        const author = profile === 'author-route';
+        const route = (author || profile === 'email-route') &&
+            url === 'file:///trial/src/server/routes/'+(author ? 'eval' : 'user')+'.ts';
+        const tracing = ['trace-run','trace-abort','trace-failure'].includes(profile) &&
+            url === 'file:///trial/src/evaluator/engine.ts';
+        if (route || tracing) {
+            const ts = require(compiler);
+            const tree = ts.createSourceFile(url,fs.readFileSync(new URL(url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+            if (tree.parseDiagnostics.length) throw Error();
+            let source;
+            if (route) {
+                const handlers = tree.statements.filter(ts.isExpressionStatement).map(s => s.expression)
+                    .filter(e => ts.isCallExpression(e) && e.expression.getText(tree) === (author?'evalRouter.patch':'userRouter.post')
+                        && e.arguments.length === 2 && e.arguments[0].text === (author?'/:id/author':'/email'));
+                if (handlers.length !== 1 || !ts.isArrowFunction(handlers[0].arguments[1])) throw Error();
+                source = 'export function bind({Eval,EvalSchemas,UserSchemas,getUserEmail,setUserEmail,z,replyValidationError}){return ('+
+                    handlers[0].arguments[1].getText(tree)+');}';
+            } else {
+                const classes = tree.statements.filter(n => ts.isClassDeclaration(n) && n.name?.text === 'Evaluator');
+                if (classes.length !== 1) throw Error();
+                const methods = ['acquireOtlpReceiver','evaluateWithResources'].map(name => {
+                    const found = classes[0].members.filter(n => ts.isMethodDeclaration(n) && n.name.getText(tree) === name);
+                    if (found.length !== 1) throw Error();
+                    return found[0].getText(tree);
+                });
+                source = 'export function bind({initializeOtel,shutdownOtel,flushOtel,getDefaultOtelConfig,logger,cliState,'+
+                    'startOtlpReceiverIfNeeded,stopOtlpReceiverIfNeeded,isOtlpReceiverStarted,isTracingEnabledForSuite,'+
+                    'redteamProviderManager}){return new class {'+methods.join(' ')+'};}';
+            }
+            const result = ts.transpileModule(source,{reportDiagnostics:true,compilerOptions:{
+                target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}});
+            if (result.diagnostics.length) throw Error();
+            return {format:'module',source:result.outputText,shortCircuit:true};
+        }
         if (url.startsWith('file:///trial/packages/api-reference/src/features/operation-actions/icons/') && url.endsWith('.vue')) {
             const raw = fs.readFileSync(new URL(url),'utf8');
             const template = raw.split('<template>')[1].split('</template>')[0].trim();
@@ -2697,7 +2840,7 @@ if (registerHooks) registerHooks({
             return nextResolve(registration.source, context);
         const next = (path, ctx) => {
             const result = nextResolve(path, ctx);
-            if (context.parentURL?.endsWith('.ts?compile') && result.url.startsWith('file:///trial/') &&
+            if ((context.parentURL?.endsWith('.ts?compile') || ['other-config','test-id'].includes(cases[0].fixture.profile)) && result.url.startsWith('file:///trial/') &&
                 result.url.endsWith('.ts')) return {...result, url:result.url+'?compile'};
             if (result.url.startsWith('file:///trial/') && result.url.endsWith('/package.json')
                 && context.parentURL?.split('?')[0].endsWith('.ts') && (!context.importAttributes?.type || context.importAttributes.type === 'json'))
@@ -2743,6 +2886,8 @@ if (registerHooks) registerHooks({
             const ext = ts ? '.ts' : '.js';
             const options = ts && spec.endsWith('.js') ? [base.href.slice(0,-3)+'.ts'] :
                 [base.href+ext, base.href.replace(/[/]$/, '')+'/index'+ext];
+            if (['other-config','test-id'].includes(cases[0].fixture.profile))
+                options.push(base.href+(ts ? '.js' : '.ts'));
             const found = options.filter(u => fs.statSync(new URL(u), {throwIfNoEntry:false})?.isFile());
             if (found.length === 2 && ts && cases[0].fixture.sdk_bundler && base.href.startsWith('file:///trial/src/'))
                 return next(found[0], context);
@@ -2805,8 +2950,13 @@ function valid(x, depth=0, structuralMap=false) {
                 const lexer = await import('/trial/packages/vite/src/node/es-module-lexer.ts');
                 await lexer.initEsModuleLexer();
             }
+            if (c.fixture.env?.PROMPTFOO_CONFIG_DIR) {
+                saved.set('PROMPTFOO_CONFIG_DIR', process.env.PROMPTFOO_CONFIG_DIR);
+                process.env.PROMPTFOO_CONFIG_DIR = '/tmp';
+            }
             let mod;
-            if (entries.includes(c.source)) mod = bundleTypescript(c.source);
+            if (['other-config','test-id'].includes(c.fixture.profile)) mod = await import('/trial/'+c.source+'?compile');
+            else if (entries.includes(c.source)) mod = bundleTypescript(c.source);
             else try {
                 mod = useCommonJS('file:///trial/'+c.source) ? require('/trial/'+c.source) : await import('/trial/' + c.source);
             }
@@ -2840,7 +2990,7 @@ function valid(x, depth=0, structuralMap=false) {
                 }
             }
             for (const [key, value] of Object.entries(c.fixture.env ?? {})) {
-                saved.set(key, process.env[key]);
+                if (!saved.has(key)) saved.set(key, process.env[key]);
                 if (value === null) delete process.env[key];
                 else process.env[key] = value;
             }
@@ -2895,6 +3045,140 @@ function valid(x, depth=0, structuralMap=false) {
                 if ('window' in globalThis) throw Error();
                 globalThis.window = {document: {}};
             }
+            const p = c.fixture.profile;
+            if (['open','queue','wal'].includes(p)) {
+                const db = await mod.getDb();
+                const insert = 'INSERT INTO writes DEFAULT VALUES';
+                if (p === 'queue') {
+                    await db.run('CREATE TABLE writes (id INTEGER PRIMARY KEY)');
+                    const {EventEmitter,once} = require('node:events');
+                    const gate = new EventEmitter();
+                    const started = once(gate,'started');
+                    const assert = require('node:assert/strict');
+                    const transaction = db.transaction(async tx => {
+                        await tx.run('INSERT INTO writes VALUES (1)');
+                        await assert.rejects(db.run('INSERT INTO writes VALUES (9)').execute(),
+                            err => /transaction handle/.test(String(err.cause)));
+                        gate.emit('started');
+                        await once(gate,'release');
+                        await assert.rejects(mod.closeDb(), /inside a transaction/);
+                        await tx.run('INSERT INTO writes VALUES (2)');
+                    });
+                    await Promise.race([started,transaction]);
+                    const pending = [transaction,db.run('INSERT INTO writes VALUES (3)').execute(),mod.closeDb(),mod.closeDb()];
+                    try {
+                        await assert.rejects(mod.getDb(), /closing/);
+                        await assert.rejects(db.run('INSERT INTO writes VALUES (4)').execute(),
+                            err => /closing/.test(String(err.cause)));
+                        await assert.rejects(db.transaction(async () => {}), /closing/);
+                    } finally {
+                        gate.emit('release');
+                    }
+                    await Promise.all(pending);
+                } else if (p === 'wal') {
+                    const {createClient} = await import('@libsql/client/node');
+                    const file = mod.getDbPath();
+                    const other = createClient({url:require('node:url').pathToFileURL(file).href});
+                    cleanup.push(() => other.close());
+                    await db.run('PRAGMA wal_autocheckpoint = 0');
+                    await db.run('CREATE TABLE writes (id INTEGER PRIMARY KEY)');
+                    await db.run(insert);
+                    if (!fs.statSync(file+'-wal').size) throw Error();
+                    const tx = await other.transaction('write');
+                    await db.run('PRAGMA busy_timeout = 0');
+                    const release = require('node:timers/promises').setTimeout(300).then(() => tx.rollback());
+                    await Promise.all([release,db.run(insert).execute(),mod.closeDb()]);
+                }
+            }
+            if (['author-route','email-route'].includes(p)) {
+                const update = p === 'author-route';
+                const {bind} = await import('/trial/src/server/routes/'+(update?'eval':'user')+'.ts');
+                const id = 'eval-2025-01-01T00:00:00';
+                let saves = 0;
+                const record = {id, save:async () => {saves++;}};
+                const handler = bind({...mod, z:require('zod').z,
+                    Eval:{findById:async key => key === id ? record : undefined},
+                    ...(await import('/trial/src/types/api/'+(update?'eval':'user')+'.ts')),
+                    ...(await import('/trial/src/server/utils/errors.ts'))});
+                mod.setUserEmail(update ? '' : 'old@example.com');
+                for (const body of update ? [{author:'first@example.com'},{author:'second@example.com'}] : [{}]) {
+                    const res = {code:200,status(code){this.code=code;return this;},json(data){this.body=data;}};
+                    await handler({params:{id},body},res);
+                    if (!res.body || res.code !== (update ? 200 : 400) || (update && record.author !== body.author)) throw Error();
+                }
+                if (saves !== (update ? 2 : 0)) throw Error();
+            }
+            if (p?.startsWith('trace-')) {
+                const {bind} = await import('/trial/src/evaluator/engine.ts');
+                const controller = new AbortController();
+                const config = {enabled:true,localExport:true,serviceName:'other',debug:false};
+                if (p === 'trace-failure') mod.initializeOtel(config);
+                let entered = false, ran = false, closed = false, initialized = false;
+                const failure = Error('startup failed');
+                const evaluator = bind({...mod,logger:{debug(){}},cliState:{},redteamProviderManager:{setRateLimitRegistry(){}},
+                    getDefaultOtelConfig:()=>config,isTracingEnabledForSuite:s=>s.tracing.enabled,
+                    isOtlpReceiverStarted:()=>false,stopOtlpReceiverIfNeeded:async()=>{},
+                    startOtlpReceiverIfNeeded:async()=>{
+                        entered = true;
+                        if (p === 'trace-failure') throw failure;
+                        if (p === 'trace-abort') {
+                            queueMicrotask(()=>controller.abort());
+                            return new Promise(()=>{});
+                        }
+                        return true;
+                    }});
+                Object.assign(evaluator,{testSuite:{providers:[],tracing:{enabled:true}},store:{id:'local',persisted:true},
+                    fileWriters:[{close:async()=>{closed=true;}}],
+                    _runEvaluation:async()=>{ran=true;initialized=mod.isOtelInitialized();}});
+                let error;
+                try {await evaluator.evaluateWithResources({providerAbortSignal:controller.signal});}
+                catch (err) {error=err;}
+                if (!entered || !closed || ran !== (p === 'trace-run') || (ran && !initialized) ||
+                    error !== (p === 'trace-failure' ? failure : controller.signal.reason)) throw Error();
+            }
+            if (p === 'no-process') override(globalThis,'process',undefined);
+            if (p === 'other-config') mod.configure({other:123});
+            if (p === 'test-id') mod.configure({testIdAttribute:'new-id'});
+            if (['inherited-proxy','own-proxy','parent-bypass'].includes(p))
+                override(Object.prototype,'http_proxy','http://inherited.local:1');
+            if (p === 'inherited-proxy') {
+                override(Object.prototype,'HTTPS_PROXY','http://inherited.local:2');
+                override(Object.prototype,'all_proxy','http://inherited.local:3');
+            }
+            if (p === 'own-bypass') override(Object.prototype,'no_proxy','*');
+            if (p === 'parent-bypass') override(Object.prototype,'NO_PROXY','*');
+            if (['parent-proxy','parent-bypass'].includes(p))
+                override(process,'env',Object.create({HTTP_PROXY:'http://proxy.local:8080'}));
+            if (['spanish','unsupported','fallback','spanish-fallback'].includes(p)) {
+                const url = 'file:///trial/src/locale/es.js';
+                registrations.set(url, {name:'dayjs', source:'file:///trial/'+c.source});
+                const es = (await import(url)).default;
+                const unsupported = 'not_supported_locale_string';
+                if (p === 'spanish') mod.default.locale(es);
+                else {
+                    mod.default.locale(unsupported);
+                    if (p !== 'unsupported') mod.default.locale('es');
+                    if (p === 'spanish-fallback') mod.default.locale(unsupported);
+                }
+                cleanup.push(() => mod.default.locale('en'));
+            }
+            if (['idle','verbose','restored'].includes(p)) {
+                const {PassThrough} = require('node:stream');
+                for (const key of ['stdin','stdout','stderr'])
+                    override(process,key,Object.assign(new PassThrough(),{isTTY:true}));
+                const input = process.stdin;
+                input.isRaw = false;
+                input.setRawMode = on => {input.isRaw = on;};
+                mod.setLogLevel('info');
+                const api = await import('/trial/src/util/verboseToggle.ts');
+                const options = {onInterrupt:()=>{}};
+                cleanup.push(api.initVerboseToggle(options));
+                api.initVerboseToggle(options);
+                if (!api.isVerboseToggleActive()) throw Error();
+                input.write('x');
+                if (p !== 'idle') input.write('v');
+                if (p === 'restored') input.write('V');
+            }
             if (c.fixture.csv_suite) {
                 const state = (await import('/trial/src/cliState.ts')).default;
                 const old = state.config;
@@ -2930,7 +3214,21 @@ function valid(x, depth=0, structuralMap=false) {
                 && (c.object_method || (typeof mod.default === 'function' && !Object.hasOwn(mod,c.name)))
                 && Object.hasOwn(mod.default, c.name) ? mod.default : null;
             if (exported) mod = exported;
-            const raw = c.fixture.provider_retries !== undefined ? await providerContext(c, mod[c.name]) :
+            let scoped;
+            if (['file','empty','template','previous','previous-path'].includes(p)) {
+                const state = (await import('/trial/src/cliState.ts')).default;
+                if (p.startsWith('previous')) {
+                    const old = state.config;
+                    state.config = {env:{OPENAI_API_KEY:p === 'previous' ? 'previous-key' : 'previous.json'}};
+                    cleanup.push(() => {state.config = old;});
+                } else {
+                    const suite = p === 'empty' ? {OPENAI_API_KEY:''} :
+                        p === 'template' ? {PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS:'true'} : undefined;
+                    scoped = () => state.withEnvFileOverrides({OPENAI_API_KEY:'file-key'},
+                        () => state.withEnv(suite, () => (0, mod[c.name])(...c.args)));
+                }
+            }
+            const raw = scoped ? scoped() : c.fixture.provider_retries !== undefined ? await providerContext(c, mod[c.name]) :
                 c.construct ? new mod[c.name](...c.args) : exported ? exported[c.name](...c.args) :
                 c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
             let value = c.awaited ? await raw : raw;
@@ -3129,6 +3427,38 @@ def uses_alternate(case, route):
             and not version_skipped(dict(case, python_version=route["version"])))
 
 
+def context_fixture(archive, files, case):
+    profile = case["context"][1]
+    if profile in ("linux", "linux-force", "wsl", "wsl-disable"):
+        value = {"linux-force": "1", "wsl-disable": "disable"}.get(profile)
+        return dict(release="Microsoft-Standard" if profile.startswith("wsl") else "1",
+                    env={"WATCHFILES_FORCE_POLLING": value} if value else {})
+    if profile.startswith("permissions-"):
+        return dict(env={"WATCHFILES_IGNORE_PERMISSION_DENIED": "1"} if profile == "permissions-ignore" else {})
+    if case["name"] in ("_report_watched_file_changes", "_apply_config_change_invalidation"):
+        module = ast.parse(archive.read(files[case["test"]]))
+        defaults = invalidation_defaults(module)
+        require(defaults, "invalidation")
+        return dict(defaults, profile=profile)
+    env = {
+        "no-color": {"NO_COLOR": "1"}, "npm-proxy": {"npm_config_proxy": "http://npm.local:1"},
+        "own-proxy": {"HTTP_PROXY": "http://proxy.local:8080"}, "own-bypass": {"HTTP_PROXY": "http://proxy.local:8080"},
+        "author": {"PROMPTFOO_AUTHOR": "explicit-test-author"},
+    }.get(profile, {})
+    if profile.startswith("trace-") or profile in ("open", "queue", "wal", "author-route", "email-route"):
+        env = dict(PROMPTFOO_CONFIG_DIR="/tmp")
+    if profile in ("share", "private"):
+        env = dict(PROMPTFOO_CONFIG_DIR="/tmp", PROMPTFOO_DISABLE_SHARING="true" if profile == "private" else "false",
+                   PROMPTFOO_API_KEY="share-token", PROMPTFOO_CLOUD_API_URL="https://cloud.example")
+        if profile == "share":
+            env["PROMPTFOO_CLOUD_AUTH_HEADER"] = "X-Cloud-Key"
+    if profile == "provider":
+        return dict(env={"PROMPTFOO_DISABLE_TEMPLATE_ENV_VARS": "true"},
+                    layers=dict(provider=dict(OPENAI_API_KEY="provider-key", ANTHROPIC_API_KEY="provider-secret"),
+                                suite=dict(OPENAI_API_KEY="caller-owned-key", PROMPTFOO_AUTHOR="caller")))
+    return dict(profile=profile, env=env)
+
+
 def replay_project(archive, files, cases, images, built, route):
     """按上游版本條件分流，批次與單獨重播使用同一映像。
     Route by upstream version guards and keep each batch and isolation on the same image."""
@@ -3171,14 +3501,14 @@ def replay(archive, files, cases, images, built=None):
         if case.get("fixture", {}).get("platform") or case.get("platform_scope") == "win32":
             case["status"] = "platform_specific"
             continue
-        groups.setdefault(fingerprint([case.get("fixture"), case.get("locale"), case.get("setup")]), []).append(case)
+        groups.setdefault(fingerprint([case.get("context"), case.get("fixture"), case.get("locale"), case.get("setup")]), []).append(case)
     for group in groups.values():
         replay_batch(archive, files, group, images, built)
     failed = {}
     for case in cases:
         if case["status"] in ("staging_gap", "execution_gap"):
             key = (case["source"], case["name"] if case["status"] == "execution_gap" else None,
-                   fingerprint([case.get("fixture"), case.get("locale"), case.get("setup")]))
+                   fingerprint([case.get("context"), case.get("fixture"), case.get("locale"), case.get("setup")]))
             failed.setdefault(key, []).append(case)
     if len(failed) > 1:
         for group in failed.values():
@@ -3541,6 +3871,8 @@ def replay_batch(archive, files, cases, images, built=None):
             inputs = [{k: c[k] for k in ("name", "source", "args", "predicate")} for c in selected]
             for item, case in zip(inputs, selected, strict=True):
                 item["fixture"] = case.get("fixture", {})
+                if "context" in case:
+                    item["fixture"] = context_fixture(archive, files, case)
                 item["locale"] = case.get("locale")
                 item["steps"] = case.get("steps", [])
                 item["construct"] = case.get("construct", False)
@@ -3715,11 +4047,64 @@ def fingerprint(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+_CONTEXTS = {
+    "_default_force_polling": "linux linux-force wsl wsl-disable",
+    "_default_ignore_permission_denied": "permissions-default permissions-ignore",
+    "getColorEnabled": "color-default no-color no-process",
+    "getProxyForUrl": "proxy-empty npm-proxy inherited-proxy own-proxy own-bypass parent-proxy parent-bypass",
+    "default": "english spanish unsupported fallback spanish-fallback",
+    "getConfig": "other-config test-id",
+    "clear_dynamic_models_cache": "evict fill shrink hit single cleared mixed replace named registered",
+    "_apply_config_change_invalidation": "timeout mutation pytest unchanged upgrade dependency",
+    "_report_watched_file_changes": "warn rerun no-hashes conftest conftest-rerun",
+    "state": "stale removed",
+    "getEnvString": "author provider file empty template previous previous-path",
+    "shouldAttemptRemoteBlobUpload": "share private",
+    "isOtelInitialized": "trace-run trace-abort trace-failure",
+    "isDbOpen": "open queue wal",
+    "getUserEmail": "author-route email-route",
+    "getLogLevel": "idle verbose restored",
+}
+
+
+def context_plan(option):
+    plan = load(*option) if option else {}
+    require(isinstance(plan, dict) and (not option or plan) and all(
+        isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and re.fullmatch("[0-9a-f]{64}", v[0])
+        and isinstance(v[1], str) for v in plan.values()), "contexts")
+    return plan
+
+
+def attach_contexts(row, archive, files, cases, previous, plan, used):
+    """從原始識別碼配對整組前置條件，測試檔只在主機核對雜湊。
+    Bind whole groups by original identity. Check test hashes on the host only."""
+    if not plan:
+        return
+    prior = {c["assertion_id"]: c for c in previous}
+    selected = prior.keys() & plan.keys()
+    if not selected:
+        return
+    raw = dict(assertions=[dict(c) for c in cases], blockers=[])
+    index_cases(row, raw, {})
+    complete = {key for g in raw["conflicts"] if set(g["members"]) <= selected for key in g["members"]}
+    require(complete == selected, "contexts")
+    for case, original in zip(cases, raw["assertions"], strict=True):
+        key = original["assertion_id"]
+        if key in selected:
+            digest, profile = plan[key]
+            require(("exclusion" in prior[key] or prior[key].get("context") == plan[key])
+                    and hashlib.sha256(archive.read(files[case["test"]])).hexdigest() == digest
+                    and profile in _CONTEXTS.get(case["name"], "").split() and "fixture" not in case, "contexts")
+            case["context"] = plan[key]
+            used.add(key)
+
+
 def index_cases(row, result, references):
     """同一呼叫有不同答案時全部隔離，僅列出仍待複核的穩定結果。
     Quarantine contradictory expectations for a call. Index stable results for review only."""
     answers = {}
     for case in result["assertions"]:
+        case.pop("exclusion", None)
         parts = [case["source"], case["name"], case["args"]]
         if "locale" in case:
             parts.append({"locale": case["locale"]})
@@ -3752,19 +4137,33 @@ def index_cases(row, result, references):
         identity = dict(repository=row["repository"], commit=row["commit_sha"], test=case["test"],
                         line=case["line"], call=case["call_id"], expected=case["expected"])
         case["assertion_id"] = fingerprint(identity)
-        if (case["status"] == "matched" and case.get("isolated_status") == "matched"
-                and len(answers[case["call_id"]]) == 1):
-            references[case["assertion_id"]] = dict(case, project_group=row["project_group"],
-                repository=row["repository"], commit=row["commit_sha"], answer="pass", pending_review=True)
+        require("context" not in case or len(answers[case["call_id"]]) > 1, "contexts")
     result["conflicts"] = []
     for call, variants in answers.items():
         if len(variants) > 1:
             members = [c for c in result["assertions"] if c["call_id"] == call]
+            if any("context" in c for c in members):
+                outcomes = {}
+                for c in members:
+                    require(isinstance(c.get("context"), list) and len(c["context"]) == 2
+                            and c["context"][1] in _CONTEXTS.get(c["name"], "").split()
+                            and "fixture" not in c, "context")
+                    outcomes.setdefault(c["context"][1], set()).add(fingerprint(c["expected"]))
+                if all(len(values) == 1 for values in outcomes.values()) and all(
+                        c["status"] == c.get("isolated_status") == "matched"
+                        and c["observations"] == c["isolated_observations"] == [fingerprint(c["expected"])] * 2
+                        for c in members):
+                    continue
             for member in members:
                 member["exclusion"] = "conflicting_reference"
             result["conflicts"].append(dict(call_id=call, variants=len(variants), disposition="excluded_conflict",
                                             members=[c["assertion_id"] for c in members],
                                             outcomes=Counter(c.get("reason", c["status"]) for c in members)))
+    for case in result["assertions"]:
+        if (case["status"] == "matched" and case.get("isolated_status") == "matched"
+                and "exclusion" not in case):
+            references[case["assertion_id"]] = dict(case, project_group=row["project_group"],
+                repository=row["repository"], commit=row["commit_sha"], answer="pass", pending_review=True)
     if result["conflicts"]:
         result["blockers"].append("conflicting_reference")
 
@@ -3836,6 +4235,9 @@ def review(args):
     versions = load(*args.versions) if args.versions else {}
     require(isinstance(versions, dict) and versions.keys() <= pins.keys(), "versions")
     applied = set()
+    plan = context_plan(args.contexts)
+    used = set()
+    require(not plan or (args.execute and args.baseline), "contexts")
     baseline = load(*args.baseline) if args.baseline else {}
     require(not args.baseline or baseline.keys() == pins.keys(), "baseline")
     require(rows and len(rows) == len(pins) and pins.keys() == {r["project_group"] for r in rows}, "coverage")
@@ -3876,6 +4278,7 @@ def review(args):
                     kinds = dict(runtime=0, compile_only=0, not_applicable=0, unknown=0)
                     result["assertions"] = mine(archive, files, previous, kinds)
                     result["test_kinds"] = kinds
+                    attach_contexts(row, archive, files, result["assertions"], previous, plan, used)
                     metadata = distribution(archive, files, versions.get(key))
                     if key in versions and metadata:
                         applied.add(key)
@@ -3901,6 +4304,7 @@ def review(args):
         elif any(c["status"] != "matched" for c in result["assertions"]):
             blockers.append("reference")
         index_cases(row, result, references)
+    require(used == plan.keys(), "contexts")
     require(staged == assets.keys(), "assets")
     require(applied == versions.keys(), "versions")
     shared = Counter(key for members in owners.values() if len(members) > 1 for key in members)
@@ -3911,7 +4315,7 @@ def review(args):
         result["eligible"] = not result["blockers"]
     digest = dump(folder / "review.json", reports)
     refs = dump(folder / "references.json", references)
-    return dict(images=args.execute, project_images=overrides, **({"python_alternates": routes} if routes else {}),
+    return dict(**({"contexts": args.contexts[1]} if plan else {}), images=args.execute, project_images=overrides, **({"python_alternates": routes} if routes else {}),
                 built_assets=args.built_assets[1] if assets else None,
                 versions=args.versions[1] if args.versions else None,
                 baseline=args.baseline[1] if args.baseline else None,
@@ -3926,6 +4330,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("registry", "registry_sha", "pins", "pins_sha", "archives", "output"):
         parser.add_argument(name)
+    parser.add_argument("--contexts", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--built-assets", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--python-alternates", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--project-images", nargs=2, metavar=("JSON", "SHA256"))
