@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-30
+
+This patch improves offline candidate replay in the source repository. It checks pinned inputs, compares each assertion across runs and labels simulated platform results. The installed CLI and Python API are unchanged.
+
 ### Engineering
 
 - Replay parameterized cmd2 paths, verify simulated launch commands and check Windows and macOS simulation markers during acceptance.
@@ -1051,7 +1055,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.3...v0.21.0
 [0.20.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.1...v0.20.2
