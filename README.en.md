@@ -297,7 +297,8 @@ MultiAgentGama/
 │   ├── update_dependencies.py  # Synchronize tool, hook and hash pins
 │   ├── calibration_trial.py  # Controls, reviewed trials and audit
 │   ├── check_calibration.py  # Blind trial acceptance
-│   ├── qualify_projects.py  # Candidate and upstream assertion checks
+│   ├── qualify_projects.py  # Candidate checks, multi-version replay and limited platform simulation
+│   ├── check_replay.py  # Verify replay results, outstanding gaps and review-bound exclusions
 │   ├── check_image_scan.py  # Container finding and review expiry checks
 │   ├── release_evidence.py      # Release checksums and smoke environment inventory
 │   ├── check_bi_english.py      # bi-english's logic: compare every bi() English half with the base commit; changed or removed ones must be in both CHANGELOGs

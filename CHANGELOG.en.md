@@ -6,6 +6,21 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Engineering
+
+- Replay parameterized cmd2 paths, verify simulated launch commands and check Windows and macOS simulation markers during acceptance.
+- Preserve per-module TypeScript source URLs in offline CommonJS bundles.
+- Send replay worker source through stdin to avoid the Windows command length limit and separate npm proxy settings from Azure command fixtures.
+- Extend pinned replay to disagreements, verify external command order and arguments, and label simulated platform selectors.
+- Support pinned replay contexts for conflicting calls. Require group-wide batch and isolation matches before listing any member for review.
+- Support pinned alternate Python versions for upstream version guards, recognize additional Windows-only tests and track every baseline gap independently of review scope.
+- Replay declared connectivity and lexer setup, provider callbacks, TypeScript project inventories, scoped workspace aliases and template-only icons in offline qualification.
+- Add scoped replay decisions with expiring two-reviewer exclusions for incompatible Python versions. Verify declared offline fixtures and keep missing authorization open.
+- Preserve unresolved Node call conflicts in the baseline when inferring additional environment settings.
+- Extend candidate replay with TypeScript path resolution, revision-scoped isolated bundling, CommonJS object methods and bounded configuration fixtures.
+- Separate Node replay logs from results, support bounded process and event mocks and PDF.js library flags, and withhold platform-dependent assertions explicitly restricted to Windows.
+- Add per-assertion replay regression checks, pinned project images and verified build assets. Support revision-specific Python native extensions, separate diagnostic output, selected TypeScript build settings and bounded indirect JSON imports.
+
 ## [0.21.0] - 2026-12-28
 
 This release adds budgeted classification retries and separates verified functional failures from security findings. It also tightens mutation scoring and checks installed dependencies before publication.

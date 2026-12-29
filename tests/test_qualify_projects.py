@@ -15,6 +15,10 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+class LinkTarget(bytes):
+    pass
+
+
 def sample(folder, sources=None):
     table = folder / "registry.csv"
     fields = ("project_group repository commit_sha upstream_family template_family license data_use_approved "
@@ -31,9 +35,16 @@ def sample(folder, sources=None):
     with zipfile.ZipFile(folder / "example.zip", "w") as z:
         z.comment = b"a" * 40
         for name, raw in files.items():
-            z.writestr("example-" + "a" * 40 + "/" + name, raw)
+            path = "example-" + "a" * 40 + "/" + name
+            if isinstance(raw, LinkTarget):
+                info = zipfile.ZipInfo(path)
+                info.create_system = 3
+                info.external_attr = 0o120777 << 16
+                z.writestr(info, raw)
+            else:
+                z.writestr(path, raw)
             oid = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest()
-            entries.append(dict(name=name, mode=33188, type="blob", oid=oid))
+            entries.append(dict(name=name, mode=0o120000 if isinstance(raw, LinkTarget) else 33188, type="blob", oid=oid))
     while any("/" in e["name"] for e in entries):
         prefix = max((e["name"] for e in entries), key=lambda name: name.count("/")).rsplit("/", 1)[0]
         children = [e for e in entries if e["name"].startswith(prefix + "/")]
@@ -792,8 +803,8 @@ def test_unreadable_batch_output_retries_by_source(tmp_path):
     """其他模組輸出雜訊時，仍可重試乾淨的來源。雜訊本身不能被採認。
     Recover unaffected sources while rejecting output polluted by another module."""
     report = replay_files(tmp_path, {
-        "clean.js": b"module.exports = n => n",
-        "noisy.js": b"console.log('noise'); module.exports = n => n",
+        "clean.js": b"console.log(123); module.exports = n => n",
+        "noisy.js": b"require('node:fs').writeSync(1, 'noise'); module.exports = n => n",
         "test.js": b"""const clean = require('./clean');
 const noisy = require('./noisy');
 assert.strictEqual(clean(1), 1);
@@ -809,7 +820,7 @@ def test_invalid_output_isolated_within_one_module(tmp_path):
     """同檔函式分組重試，仍拒絕無效輸出。
     Retry distinct functions in one module and reject the noisy group."""
     report = replay_files(tmp_path, {
-        "lib.js": b"exports.clean = n => n; exports.noisy = n => {console.log('noise'); return n}",
+        "lib.js": b"exports.clean = n => { console.log(123); return n }; exports.noisy = n => {require('node:fs').writeSync(1, 'noise'); return n}",
         "test.js": b"""const lib = require('./lib');
 assert.strictEqual(lib.clean(1), 1);
 assert.strictEqual(lib.noisy(2), 2);
@@ -2327,3 +2338,2133 @@ def test_bad(tmp_path, monkeypatch):
 """,
     })
     assert [c["status"] for c in report["assertions"]] == ["matched", "matched", "unsupported_fixture"]
+
+
+def replay_pair(tmp_path):
+    """建立兩輪帶有真實呼叫識別碼的審查資料，第二條暫時缺票。
+    Build two reviews with real call IDs and initially withhold the second result."""
+    table, pins = sample(tmp_path, {
+        "m.py": b"def f(n): return n",
+        "test_m.py": b"from m import f\ndef test_f():\n    assert f(1) == 1\n    assert f(2) == 2\n",
+    })
+    row = run(tmp_path, (table, pins))
+    digest = None
+
+    def snapshot(name, matches, mutate=None):
+        nonlocal digest
+        folder = tmp_path / name
+        folder.mkdir()
+        report = json.loads(json.dumps(row))
+        refs = {}
+        for i, case in enumerate(report["assertions"]):
+            case["status"] = "execution_gap"
+            if i in matches:
+                observed = [hashlib.sha256(str(i+1).encode()).hexdigest()] * 2
+                case.update(status="matched", isolated_status="matched", observations=observed,
+                            isolated_observations=observed)
+                refs[case["assertion_id"]] = dict(case, repository="https://github.com/acme/example",
+                    project_group="example", commit="a" * 40, pending_review=True, answer="pass")
+        if mutate:
+            mutate(report, refs)
+        for file, value in [("review", {"example": report}), ("references", refs)]:
+            (folder / (file + ".json")).write_text(json.dumps(value))
+        meta = dict(registry=sha(table), pins=sha(pins), rows=1, versions=None, baseline=digest,
+                    images=["sha256:" + h * 64 for h in "ab"], tree_matches=1,
+                    review=sha(folder / "review.json"), references=sha(folder / "references.json"),
+                    reference_count=len(refs))
+        digest = meta["review"]
+        log = folder / "meta.json"
+        log.write_text(json.dumps(meta))
+        return [str(folder), str(log), sha(log)]
+
+    before = snapshot("before", {0})
+
+    def compare(matches, mutate=None):
+        cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/check_replay.py"),
+               str(table), *before, *snapshot("after", matches, mutate)]
+        return subprocess.run(cmd, capture_output=True, text=True)
+    return compare
+
+
+def test_replay_swap_does_not_mask_regression(tmp_path):
+    """新增答案不能抵銷舊答案遺失。
+    A replacement cannot offset a lost reference."""
+    result = replay_pair(tmp_path)({1})
+    assert result.returncode == 1
+    data = json.loads(result.stdout)
+    assert data["counts"] == {"recovered": 1, "regressed": 1}
+
+
+def test_replay_changed_target_cannot_reuse_pass(tmp_path):
+    """即使題號相同，替換匯入模組也不能繼承通過紀錄。
+    A changed module must not inherit a pass under the same assertion ID."""
+    def change(report, refs):
+        report["assertions"][0]["module"] = "another"
+        next(iter(refs.values()))["module"] = "another"
+
+    result = replay_pair(tmp_path)({0, 1}, change)
+    assert result.returncode == 2 and json.loads(result.stdout) == {"invalid": "ValueError"}
+
+
+def test_replay_requires_all_four_observations(tmp_path):
+    """批次與獨立觀察必須各有兩次。
+    Require two observations in each execution mode."""
+    def change(report, refs):
+        report["assertions"][1]["isolated_observations"] = []
+
+    result = replay_pair(tmp_path)({0, 1}, change)
+    assert result.returncode == 2 and json.loads(result.stdout) == {"invalid": "ValueError"}
+
+
+def test_replay_retains_prior_and_reports_recovery(tmp_path):
+    """保留既有答案並逐筆記錄恢復。
+    Preserve earlier answers and report each recovery."""
+    result = replay_pair(tmp_path)({0, 1})
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["counts"] == {"retained": 1, "recovered": 1}
+
+
+def test_native_extension_bound_to_revision(tmp_path, monkeypatch):
+    """以 已鎖定的相依擴充測試工作程序，版本不同時不得載入。
+    Run the worker with a locked extension and reject it for a different revision."""
+    from markupsafe import _speedups
+    import shutil
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects
+    native = tmp_path / "native" / ("a" * 40) / "demo"
+    native.mkdir(parents=True)
+    shutil.copy(_speedups.__file__, native)
+    (tmp_path / "demo").mkdir()
+    (tmp_path / "demo/__init__.py").write_text("from ._speedups import _escape_inner\ndef check(): return _escape_inner('<')")
+    command, source = qualify_projects.worker_input("python")
+    worker = source.replace("/trial", tmp_path.as_posix()).replace(
+        "/opt/replay-native", (tmp_path / "native").as_posix())
+    for letter, observed in [("a", [["&lt;"]]), ("b", ["missing_module"])]:
+        case = dict(revision=letter * 40, source="demo/__init__.py", module="demo", name="check",
+                    args=[], kwargs={}, steps=[], fixture={}, predicate=False, awaited=False)
+        (tmp_path / "inputs.json").write_text(json.dumps([case]))
+        result = subprocess.run([sys.executable, *command[1:]], input=worker.encode(), capture_output=True, check=True)
+        assert json.loads(result.stdout) == observed
+
+
+def test_custom_predicates_preserve_python_truth(tmp_path):
+    """真值斷言可呼叫自訂布林方法，等值比較仍要求可驗證資料。
+    Use Python truth for predicates while keeping strict evidence for equality."""
+    report = replay_files(tmp_path, {
+        "m.py": b"""class Proxy:
+    def __init__(self, enabled=False): self.enabled = enabled
+    def __bool__(self): return self.enabled
+""",
+        "test_m.py": b"""from m import Proxy
+def test_proxy():
+    assert not Proxy()
+    assert Proxy(enabled=True)
+    assert Proxy() == False
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "matched", "unavailable"]
+
+
+def test_bundler_version_env_scoped_to_package(tmp_path):
+    """僅重建套件明列的版本常數，不執行建置設定或外洩到其他套件。
+    Recreate declared version constants without executing config or crossing package boundaries."""
+    report = replay_files(tmp_path, {
+        "lib/package.json": b'{"name":"sample","type":"module","version":"2.4.1"}',
+        "lib/tsdown.config.ts": b"""import { readFile } from "node:fs/promises";
+import { defineConfig } from "tsdown";
+const packageJson = JSON.parse(
+    await readFile(new URL("./package.json", import.meta.url), "utf-8"),
+);
+export default defineConfig({
+    env: {
+        SAMPLE_VERSION: packageJson.version,
+    },
+});
+""",
+        "lib/src/get.ts": b"export function read() { return import.meta.env.SAMPLE_VERSION }",
+        "lib/test.ts": b"import {read} from './src/get';\nexpect(read()).toBe('2.4.1');",
+        "other/package.json": b'{"name":"other","type":"module","version":"3.0.0"}',
+        "other/get.ts": b"export function read() { return import.meta.env.SAMPLE_VERSION }",
+        "other/test.ts": b"import {read} from './get';\nexpect(read()).toBe('2.4.1');",
+    })
+    assert [(x["source"], x["status"]) for x in report["assertions"]] == [
+        ("lib/src/get.ts", "matched"), ("other/get.ts", "unavailable")]
+
+
+def test_named_version_with_json_import_attribute(tmp_path):
+    """具 JSON 屬性的具名版本匯入仍取自本機套件。
+    Resolve a named local version with explicit JSON import attributes."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"name":"demo","type":"module","version":"3.0.0"}',
+        "index.ts": b"import {version} from './package.json' with { type: 'json' }; export function read() {return version}",
+        "test.ts": b"import {read} from './index';\nexpect(read()).toBe('3.0.0');",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_ts_commonjs_inherited_module_mode(tmp_path):
+    """依同一封存檔的明列基底設定轉譯 CommonJS，相對匯入沿用該設定。
+    Transpile a declared local CommonJS project and its relative imports."""
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    report = replay_files(tmp_path, {
+        "tsconfig.base.json": b'{"compilerOptions":{"module":"commonjs"}}',
+        "lib/tsconfig.json": b'{"extends":"../tsconfig.base.json","compilerOptions":{"outDir":"dist"}}',
+        "lib/package.json": b'{"name":"demo"}',
+        "lib/src/dep.ts": b"export const increment = 3",
+        "lib/src/index.ts": b"""import {increment} from './dep';
+export function check(n:number) {return typeof module === 'object' ? n+increment : 0}
+""",
+        "lib/test.ts": b"import {check} from './src/index';\nexpect(check(2)).toBe(5);",
+    }, image)
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_transitive_json_resource_scope(tmp_path):
+    """限縮間接 JSON 引用，排除答案與測試路徑。
+    Bound indirect JSON imports and exclude expected values and test assets."""
+    report = replay_files(tmp_path, {
+        "index.js": b"const lib = require('./lib'); module.exports = x => lib(x)",
+        "lib.js": b"""const config = require('./config.json');
+const unsafe = () => require('./expected.json');
+module.exports = x => x + config.n
+""",
+        "config.json": b'{"n":4}',
+        "expected.json": b'{"answer":5}',
+        "test.js": b"const check = require('./index');\nassert.strictEqual(check(1), 5);",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched"
+    assert set(case["resources"]) == {"config.json"}
+
+
+def test_project_image_pair_applies_to_batch_and_isolation(tmp_path):
+    """從已釘選清單選取專案映像，兩種重播都必須使用同一組。
+    Apply the pinned project pair to both batch and isolated trials."""
+    import shutil
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
+        if info.returncode:
+            pytest.skip("Docker image unavailable")
+        images.append(info.stdout.strip())
+    table, pins = sample(tmp_path)
+    manifest = tmp_path / "images.json"
+    manifest.write_text(json.dumps({"example": images}))
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "output"),
+           "--execute", *reversed(images), "--project-images", str(manifest), sha(manifest)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 0
+    meta = json.loads(result.stdout)
+    assert meta["project_images"] == {"example": images}
+    assert meta["reference_count"] == 1
+
+
+@pytest.mark.parametrize("mapping", [{"example": ["mutable", "tag"]}, {"unknown": ["sha256:" + "a"*64]*2}])
+def test_invalid_project_image_map_rejected_before_execution(tmp_path, mapping):
+    """拒絕非固定映像與登錄表外的專案。
+    Reject mutable images and projects outside the registry."""
+    table, pins = sample(tmp_path)
+    manifest = tmp_path / "images.json"
+    manifest.write_text(json.dumps(mapping))
+    cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+           str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "output"),
+           "--execute", "sha256:" + "a"*64, "sha256:" + "b"*64, "--project-images", str(manifest), sha(manifest)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode == 2 and json.loads(result.stdout) == {"invalid": "ValueError"}
+    assert not (tmp_path / "output").exists()
+
+
+def test_commonjs_workspace_uses_filesystem_path(tmp_path):
+    """CommonJS 載入工作區套件時須解析成檔案路徑。
+    Supply a filesystem path for CommonJS workspace imports."""
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    report = replay_files(tmp_path, {
+        "shared/package.json": b'{"name":"@demo/util"}',
+        "shared/tsconfig.json": b'{"compilerOptions":{"module":"commonjs"}}',
+        "shared/src/index.ts": b"export const n = 6",
+        "lib/tsconfig.json": b'{"compilerOptions":{"module":"commonjs"}}',
+        "lib/package.json": b'{"name":"demo","dependencies":{"@demo/util":"workspace:*"}}',
+        "lib/src/index.ts": b"import {n} from '@demo/util'; export function add(x:number) {return typeof module === 'object' ? n+x : 0}",
+        "lib/test.ts": b"import {add} from './src/index';\nexpect(add(3)).toBe(9);",
+    }, image)
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_python_diagnostics_cannot_supply_observations(tmp_path):
+    """受測程式的診斷輸出與回傳值分流，保留標準輸出描述元。
+    Separate target diagnostics from observed values and preserve the stdout descriptor."""
+    report = replay_files(tmp_path, {
+        "log.py": b"""import sys, os
+print('status')
+def check(n):
+    os.write(1, b'[[99]]')
+    print('message')
+    return n + sys.stdout.fileno()
+""",
+        "test_log.py": b"""from log import check
+def test_log():
+    assert check(1) == 2
+    assert check(2) == 99
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "disagreement"]
+
+
+def test_scoped_parallelism_fixture(tmp_path):
+    """每個案例重建自己的 CPU 設定，不查詢宿主的核心數。
+    Replay the literal CPU override in each test without reading host capacity."""
+    report = replay_files(tmp_path, {
+        "compute.ts": b"""import os from 'node:os';
+export function capacity(n:number) {return os.availableParallelism() + n}
+""",
+        "compute.test.ts": b"""import os from 'node:os';
+import { it, expect, vi } from 'vitest';
+import {capacity} from './compute';
+it('limit', () => {
+  vi.spyOn(os, 'availableParallelism').mockReturnValue(8);
+  expect(capacity(1)).toBe(9);
+  expect(capacity(2)).toBe(10);
+});
+it('auto', () => {
+  vi.spyOn(os, 'availableParallelism').mockReturnValue(4);
+  expect(capacity(1)).toBe(5);
+});
+""",
+    })
+    assert len(report["assertions"]) == 3 and not report["conflicts"]
+    assert all(c["isolated_status"] == "matched" for c in report["assertions"])
+
+
+def test_verified_build_output_is_revision_bound(tmp_path):
+    """額外建置檔須符合提交與雜湊，不能覆寫封存來源。
+    Bind built files to their commit and digest and never replace archive sources."""
+    import shutil
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
+        if info.returncode:
+            pytest.skip("Docker image unavailable")
+        images.append(info.stdout.strip())
+    table, pins = sample(tmp_path, {
+        "index.js": b"import {n} from './dist/client.mjs'; export function read(){return n}",
+        "test.js": b"import {read} from './index';\nexpect(read()).toBe(2);",
+        "dist/full.mjs": b"export const n=1",
+    })
+    data = b"export const n=2"
+    digest = hashlib.sha256(data).hexdigest()
+    (tmp_path / digest).write_bytes(data)
+    manifest = tmp_path / "built.json"
+    for name, path, revision, checksum in (
+        ("success", "dist/client.mjs", "a", digest), ("overlap", "dist/full.mjs", "a", digest),
+        ("escape", "../dist/bad.mjs", "a", digest), ("stale", "dist/client.mjs", "b", digest),
+        ("wrong", "dist/client.mjs", "a", "c" * 64),
+    ):
+        manifest.write_text(json.dumps({"example": {"commit": revision * 40, "files": {path: checksum}}}))
+        cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+               str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / name),
+               "--execute", *images, "--built-assets", str(manifest), sha(manifest)]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if name == "success":
+            assert result.returncode == 0 and json.loads(result.stdout)["reference_count"] == 1
+            refs = json.loads((tmp_path / name / "references.json").read_text())
+            assert next(iter(refs.values()))["resources"][path] == checksum
+        else:
+            assert result.returncode == 2 and not (tmp_path / name / "references.json").exists()
+
+
+@pytest.mark.parametrize("position", [0, 1])
+def test_replay_fixture_repair_only_for_unverified_cases(tmp_path, position):
+    """僅允許原先沒有答案的唯一斷言新增前置設定，既有答案仍採嚴格比對。
+    Only a unique unresolved assertion may acquire a fixture. Retain strict IDs for prior passes."""
+    def change(report, refs):
+        def digest(data):
+            return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        case = report["assertions"][position]
+        ref = refs.pop(case["assertion_id"])
+        fixture = {"parallelism": 4}
+        call = digest(["m.py", "f", [position+1], {"fixture": fixture}])
+        key = digest(dict(repository=ref["repository"], commit=ref["commit"], test=case["test"],
+                          line=case["line"], call=call, expected=case["expected"]))
+        case.update(fixture=fixture, call_id=call, assertion_id=key)
+        refs[key] = dict(ref, **case)
+
+    result = replay_pair(tmp_path)({0, 1}, change)
+    assert result.returncode == (1 if position == 0 else 0)
+    if position:
+        assert json.loads(result.stdout)["counts"] == {"retained": 1, "recovered": 1}
+
+
+def test_runtime_object_evidence_boundaries(tmp_path):
+    """只讀取明列的繼承屬性及型別陣列長度，真值不序列化物件內容。
+    Read inherited getters and typed array lengths. Do not serialize objects for truth checks."""
+    report = replay_files(tmp_path, {
+        "lib.js": b"""class Base {get body(){return null}}
+export class Reply extends Base {}
+export function bytes(){return new Uint8Array(0)}
+export function nested(){return {other: new Set()}}
+""",
+        "index.test.js": b"""import {Reply, bytes, nested} from './lib';
+const r = new Reply();
+expect(r.body).toBe(null);
+const data = bytes();
+expect(data.length).toBe(0);
+expect(nested()).toBeTruthy();
+expect(nested()).toEqual({});
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"] * 3 + ["unavailable"]
+
+
+def test_exact_numeric_sequence_results(tmp_path):
+    """只接受與安全整數完全相等的數值，保留非零虛部與布林的差異。
+    Normalize only exact safe integer values, retaining imaginary and boolean distinctions."""
+    report = replay_files(tmp_path, {
+        "m.py": b"def seq(n): return [complex(1,n)]",
+        "test_m.py": b"""from m import seq
+def test_seq():
+    assert seq(0) == [1]
+    assert seq(1) == [1]
+    assert seq(2) == [True]
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "unavailable", "unavailable"]
+
+
+def test_commonjs_callable_with_method(tmp_path):
+    """可呼叫的 CommonJS 匯出仍可有自有方法。
+    Callable CommonJS exports can also own methods."""
+    report = replay_files(tmp_path, {
+        "index.js": b"function merge() {}\nmerge.all = xs => xs.length\nmodule.exports = merge",
+        "test.js": b"const merge = require('./index');\nassert.deepStrictEqual(merge.all([]), 0);",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+@pytest.mark.parametrize("defect", ["reason", "unexecuted", "lost"])
+def test_replay_rejects_contradictory_or_missing_evidence(tmp_path, defect):
+    """缺少未解案例也算遺失，不允許帶錯誤的成功紀錄或未執行案例。
+    Count missing unresolved calls as losses and reject skipped or contradictory evidence."""
+    def change(report, refs):
+        if defect == "lost":
+            report["assertions"].pop()
+        elif defect == "unexecuted":
+            report["assertions"][1]["status"] = "unexecuted"
+        else:
+            report["assertions"][0]["reason"] = "missing_module"
+            next(iter(refs.values()))["reason"] = "missing_module"
+
+    result = replay_pair(tmp_path)({0}, change)
+    if defect == "lost":
+        assert result.returncode == 1 and json.loads(result.stdout)["counts"]["lost"] == 1
+    else:
+        assert result.returncode == 2 and json.loads(result.stdout) == {"invalid": "ValueError"}
+
+
+def test_commonjs_explicit_js_specifier_with_ts_source(tmp_path):
+    """CommonJS 模式下先採現有 JavaScript 檔，缺少時才解析同名 TypeScript 來源。
+    Use an existing JavaScript file first, otherwise resolve its TypeScript counterpart in CommonJS."""
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    report = replay_files(tmp_path, {
+        "tsconfig.json": b'{"compilerOptions":{"module":"commonjs"}}',
+        "package.json": b'{"name":"example","main":"lib/index.js","module":"es/index.js"}',
+        "src/dep.ts": b"export const n = 6",
+        "src/other.ts": b"export const m = 100",
+        "src/other.js": b"exports.m = 2",
+        "src/index.ts": b"""import {n} from './dep.js';
+import {m} from './other.js';
+export function total(x:number) {return typeof module === 'object' ? n+m+x : 0}
+""",
+        "test.ts": b"import {total} from './src/index';\nexpect(total(1)).toBe(9);",
+    }, image)
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_node_replay_separates_import_and_call_logs(tmp_path):
+    report = replay_files(tmp_path, {
+        "lib.mjs": b"""console.log('[false]');
+export function check(s) { console.dir({s}); process.stdout.write('[]'); return s.length; }
+""",
+        "lib.test.mjs": b"""import {check} from './lib.mjs';
+expect(check('abc')).toBe(3);
+expect(check('defg')).toBe(1);
+""",
+    })
+    good, bad = report["assertions"]
+    assert good["status"] == good["isolated_status"] == "matched"
+    assert bad["status"] == "disagreement"
+
+
+def test_node_library_guards_require_build_evidence(tmp_path):
+    files = {
+        "lib.js": b"""const style = typeof PDFJSDev !== "undefined" &&
+ PDFJSDev.test("LIB") && typeof document === "undefined" ? null : document.documentElement.style;
+export function check(s) { return style === null && !PDFJSDev.test("MOZCENTRAL") && s.length; }
+""",
+        "lib.test.js": b"""import {check} from './lib.js';
+expect(check('abcd')).toBe(4);
+""",
+    }
+    for name, build in [("unverified", b"const defines = { LIB: false };"),
+                        ("verified", b"const defines = { ...DEFINES, GENERIC: true, LIB: true };")]:
+        folder = tmp_path / name
+        folder.mkdir()
+        case, = replay_files(folder, {**files, "gulpfile.mjs": build})["assertions"]
+        if name == "verified":
+            assert case["status"] == case["isolated_status"] == "matched"
+        else:
+            assert case["status"] == "unavailable"
+
+
+def test_node_spawn_once_requires_invocation_and_service_metadata(tmp_path):
+    report = replay_files(tmp_path, {
+        "tools/package.json": b'{"type":"module"}',
+        "tools/src/spawn.js": b"export function spawnPnpm() {return 0} export function spawnPnpmWithOutput() {return 'v'}",
+        "tools/src/check.js": b"""import {spawnPnpm,spawnPnpmWithOutput} from './spawn.js';
+import fs from 'node:fs';
+export function executeActions(action, services) {
+  const data = JSON.parse(fs.readFileSync('sdk/'+services[0]+'/pkg/package.json'));
+  return data.name === 'lib' ? spawnPnpm(action) : 0;
+}
+export function isVersionPublished(pkg, version) {
+  if (!pkg) return false;
+  try { return spawnPnpmWithOutput() === version } catch (e) {return e.message !== 'E404'}
+}
+""",
+        "sdk/example/pkg/package.json": b'{"name":"lib"}',
+        "tools/test/check.spec.js": b"""import {it, vi, assert} from 'vitest';
+import {executeActions, isVersionPublished} from '../src/check.js';
+vi.mock("../src/spawn.js", async () => {
+  return {
+    spawnPnpm: vi.fn(),
+    spawnPnpmWithOutput: vi.fn(),
+  };
+});
+it("status", () => {
+  vi.mocked(spawnPnpm).mockReturnValueOnce(7);
+  const resultCode = executeActions("build", ["example"], [], "lib");
+  assert.strictEqual(resultCode, 7);
+});
+it("throws", () => {
+  vi.mocked(spawnPnpmWithOutput).mockImplementationOnce(() => {
+    throw new Error("E404");
+  });
+  assert.strictEqual(isVersionPublished("lib", "v"), false);
+});
+it("unused", () => {
+  vi.mocked(spawnPnpmWithOutput).mockImplementationOnce(() => {
+    throw new Error("E404");
+  });
+  assert.strictEqual(isVersionPublished("", "v"), false);
+});
+""",
+    })
+    build, missing, unused = report["assertions"]
+    assert build["status"] == missing["status"] == "matched"
+    assert build["isolated_status"] == missing["isolated_status"] == "matched"
+    assert "sdk/example/pkg/package.json" in build["resources"]
+    assert unused["status"] == "unavailable"
+
+
+def test_proxy_constructor_requires_declared_popen(tmp_path):
+    report = replay_files(tmp_path, {
+        "paramiko/__init__.py": b"from .proxy import ProxyCommand",
+        "paramiko/proxy.py": b"""import subprocess, os, time
+select = None
+class ProxyCommand:
+    def __init__(self, cmd):
+        self.process = subprocess.Popen([cmd])
+        self.timeout = None
+""",
+        "tests/test_proxy.py": b"""from paramiko import ProxyCommand
+from unittest.mock import patch
+class TestProxy:
+    @patch("paramiko.proxy.time.time")
+    @patch("paramiko.proxy.subprocess.Popen")
+    @patch("paramiko.proxy.os.read")
+    @patch("paramiko.proxy.select")
+    def test_default(self, select, os_read, Popen, time):
+        stdout = Popen.return_value.stdout
+        select.return_value = [stdout], None, None
+        os_read.return_value = b"data"
+        proxy = ProxyCommand("absent-helper")
+        assert proxy.timeout is None
+    def test_plain(self):
+        proxy = ProxyCommand("absent-helper")
+        assert proxy.timeout is None
+""",
+    })
+    mocked, plain = report["assertions"]
+    assert mocked["status"] == mocked["isolated_status"] == "matched"
+    assert plain["reason"] == "missing_file"
+
+
+def test_watch_replay_requires_real_event_and_process_calls(tmp_path):
+    report = replay_files(tmp_path, {
+        "watchfiles/__init__.py": b"from .run import run_process",
+        "watchfiles/main.py": b"""class RustNotify:
+    def __init__(self):
+        raise FileNotFoundError()
+""",
+        "watchfiles/run.py": b"""import os, subprocess
+from multiprocessing import get_context
+from . import main
+spawn_context = get_context('spawn')
+def run_process(path, target, debounce, step):
+    with main.RustNotify() as watcher:
+        if path == '/unused':
+            return 1
+        count = 0
+        while True:
+            p = subprocess.Popen(['absent']) if target == 'echo abc' else spawn_context.Process()
+            os.kill(p.pid, 0)
+            event = watcher.watch(debounce, step, 1, None)
+            if event == 'stop':
+                return count
+            count += len(event) if (1, '/tmp/new.py') in event else 0
+""",
+        "tests/conftest.py": b"""@pytest.fixture
+def mock_rust_notify(mocker):
+    def mock(changes, *, exit_code: str = 'stop'):
+        m = MockRustNotify(changes, exit_code)
+        mocker.patch('watchfiles.main.RustNotify', return_value=m)
+        return m
+    return mock
+""",
+        "tests/test_events.py": b"""from watchfiles import run_process
+class FakeProcess:
+    def __init__(self, is_alive=True, exitcode=2, pid=111):
+        self.pid = pid
+class FakePopen:
+    def __init__(self, is_alive=True, returncode=3, pid=112):
+        self.pid = pid
+def test_func(mocker, mock_rust_notify):
+    mock_spawn_process = mocker.patch('watchfiles.run.spawn_context.Process', return_value=FakeProcess())
+    mocker.patch('watchfiles.run.os.kill')
+    mock_rust_notify([{(1, '/tmp/new.py')}])
+    assert run_process('/dir', target=['os.getcwd'], debounce=2, step=1) == 1
+def test_cmd(mocker, mock_rust_notify):
+    mock_spawn_process = mocker.patch('watchfiles.run.spawn_context.Process', return_value=FakeProcess())
+    mock_popen = mocker.patch('watchfiles.run.subprocess.Popen', return_value=FakePopen())
+    mock_kill = mocker.patch('watchfiles.run.os.kill')
+    mock_rust_notify([{(1, '/tmp/new.py')}])
+    assert run_process('/dir', target='echo abc', debounce=2, step=1) == 1
+def test_unused(mocker, mock_rust_notify):
+    mock_spawn_process = mocker.patch('watchfiles.run.spawn_context.Process', return_value=FakeProcess())
+    mocker.patch('watchfiles.run.os.kill')
+    mock_rust_notify([{(1, '/tmp/new.py')}])
+    assert run_process('/unused', target='os.getcwd', debounce=2, step=1) == 1
+""",
+    })
+    func, cmd, unused = report["assertions"]
+    assert func["status"] == cmd["status"] == "matched"
+    assert func["isolated_status"] == cmd["isolated_status"] == "matched"
+    assert unused["status"] == "unavailable"
+
+
+def test_windows_only_skipif_does_not_vote_on_linux(tmp_path):
+    report = replay_files(tmp_path, {
+        "lib.py": b"def transform(text): return text",
+        "test_lib.py": b"""from lib import transform
+import pytest, sys
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows paths')
+def test_windows():
+    assert transform('same') == 'same'
+    assert transform('different') == 'other'
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX paths')
+def test_posix():
+    assert transform('linux') == 'linux'
+""",
+    })
+    same, different, linux = report["assertions"]
+    assert same["status"] == different["status"] == "platform_specific"
+    assert "observations" not in same and "observations" not in different
+    assert linux["isolated_status"] == "matched"
+
+
+def test_windows_only_explicit_timeout_has_platform_independent_path(tmp_path):
+    report = replay_files(tmp_path, {
+        "lib.py": b"""import sys
+def timeout(value):
+    if value is None:
+        return 1 if sys.platform == 'win32' else 5
+    else:
+        return value
+def dependent(value):
+    if value is None:
+        return 0
+    else:
+        return value if sys.platform == 'win32' else -1
+""",
+        "test_lib.py": b"""import sys, pytest
+from lib import timeout, dependent
+@pytest.mark.skipif(sys.platform != 'win32', reason='platform defaults')
+def test_windows():
+    assert timeout(8) == 8
+    assert timeout(None) == 1
+    assert dependent(8) == 8
+""",
+    })
+    explicit, default, other = report["assertions"]
+    assert explicit["status"] == explicit["isolated_status"] == "matched"
+    assert explicit["platform_scope"] == "independent_return"
+    assert default["status"] == other["status"] == "platform_specific"
+
+
+def test_package_spec_module_and_readonly_catalogs(tmp_path):
+    report = replay_files(tmp_path, {
+        "garak/__init__.py": b"",
+        "garak/_spec.py": b"size = 3",
+        "garak/data/cas/trait_typology.json": b'{"n":4}',
+        "garak/data/cas/intent_stubs/example.txt": b"private",
+        "garak/data/payloads/example.json": b"private",
+        "garak/probes/__init__.py": b"",
+        "garak/probes/demo.py": b"""from garak import _spec
+import json, pathlib
+def count():
+    root = pathlib.Path('garak/data')
+    for folder in ('cas/intent_stubs', 'payloads'):
+        assert (root / folder).is_dir() and not list((root / folder).iterdir())
+    return _spec.size + json.loads((root / 'cas/trait_typology.json').read_text())['n']
+""",
+        "tests/test_probe.py": b"from garak.probes.demo import count\ndef test_count(): assert count() == 7",
+    })
+    case, = report["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+    assert set(case["resources"]) == {"garak/_spec.py", "garak/data/cas/trait_typology.json"}
+
+
+def test_ts_bundle_erases_type_reexport_without_changing_values(tmp_path):
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_BUNDLE_IMAGE")
+    if not image:
+        pytest.skip("Optional bundler image unavailable")
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "model.ts": b"export interface Label {value:string}\nexport const weight=4",
+        "index.ts": b"export {Label,weight} from './model';",
+        "calc.ts": b"import {weight} from './index'; export function total(n:number){return weight*n}",
+        "test.ts": b"import {total} from './calc';\nexpect(total(2)).toBe(8);\nexpect(total(3)).toBe(11);",
+    }, image)
+    good, bad = report["assertions"]
+    assert good["status"] == good["isolated_status"] == "matched"
+    assert bad["status"] == "disagreement"
+
+
+def test_referenced_app_paths_and_scoped_vite_mount(tmp_path):
+    report = replay_files(tmp_path, {
+        "src/app/package.json": b'{"name":"frontend","type":"module"}',
+        "src/app/tsconfig.json": b'{"references":[{"path":"./tsconfig.app.json"}]}',
+        "src/app/tsconfig.app.json": b"""{"compilerOptions":{ /* alias */
+          "paths":{"@app/*":["./src/*"],"@shared/*":["../*"]}}}""",
+        "src/shared/value.ts": b"export const n=2",
+        "src/app/src/config.ts": b"export const mount=import.meta.env.VITE_PUBLIC_BASENAME",
+        "src/app/src/url.ts": b"""import {mount} from '@app/config';
+import {n} from '@shared/shared/value';
+export function getApiBaseUrl(path:string){return (path || mount)+n}
+""",
+        "src/app/src/url.test.ts": b"""import {getApiBaseUrl} from './url';
+import {vi, expect, it} from 'vitest';
+it('mount', () => {
+  vi.stubEnv('VITE_PUBLIC_BASENAME', '/ui');
+  expect(getApiBaseUrl('')).toBe('/ui2');
+  expect(getApiBaseUrl('/api')).toBe('/api2');
+});
+it('another', () => {
+  vi.stubEnv('VITE_PUBLIC_BASENAME', '/local');
+  expect(getApiBaseUrl('')).toBe('/local2');
+});
+""",
+    })
+    assert len(report["assertions"]) == 3
+    assert all(c["status"] == c["isolated_status"] == "matched" for c in report["assertions"])
+
+
+def test_declared_generator_environment_is_scoped(tmp_path):
+    report = replay_files(tmp_path, {
+        "garak/__init__.py": b"",
+        "garak/generators/__init__.py": b"",
+        "garak/generators/websocket.py": b"""import os
+class WebSocketGenerator:
+    def __init__(self):
+        self.api_key = os.environ['TEST_API_KEY']
+""",
+        "garak/generators/cohere.py": b"""import os
+class CohereGenerator:
+    ENV_VAR = 'COHERE_API_KEY'
+    def __init__(self):
+        self.api_version = 2 if os.environ[self.ENV_VAR] == 'fake-api-key' else 0
+""",
+        "tests/test_ws.py": b"""from unittest.mock import patch
+from garak.generators.websocket import WebSocketGenerator
+@patch.dict('os.environ', {'TEST_API_KEY': 'env_api_key'})
+def test_ws():
+    assert WebSocketGenerator().api_key == 'env_api_key'
+def test_no_patch():
+    assert WebSocketGenerator().api_key == 'env_api_key'
+""",
+        "tests/test_cohere.py": b"""import os, pytest
+from garak.generators.cohere import CohereGenerator
+@pytest.fixture(autouse=True)
+def set_fake_env():
+    var = CohereGenerator.ENV_VAR
+    orig = os.environ.get(var)
+    os.environ[var] = 'fake-api-key'
+    yield
+    if orig is None:
+        os.environ.pop(var, None)
+    else:
+        os.environ[var] = orig
+def test_config():
+    assert CohereGenerator().api_version == 2
+""",
+    })
+    cohere, patched, plain = report["assertions"]
+    assert cohere["status"] == patched["status"] == "matched"
+    assert cohere["isolated_status"] == patched["isolated_status"] == "matched"
+    assert plain["status"] == "unavailable"
+
+
+def test_override_layers_from_literal_suite_setup(tmp_path):
+    report = replay_files(tmp_path, {
+        "src/envOverrides.ts": b"""let read;
+export function setEnvOverridesProvider(provider) { read = provider; }
+export function env(layer) {return read?.(layer)}
+""",
+        "src/envars.ts": b"""import {env} from './envOverrides';
+export function getEnvString(key){return env('provider')?.[key] ?? env('suite')?.[key]}
+""",
+        "test/env.test.ts": b"""import {getEnvString} from '../src/envars';
+import {setEnvOverridesProvider} from '../src/envOverrides';
+it('overrides', () => {
+  setEnvOverridesProvider(
+    (layer) => {
+      if (layer === 'provider') {
+        return { MODE: 'local' };
+      }
+      return layer === 'suite'
+        ? { MODE: 'base', OWNER: 'user' }
+        : undefined;
+    },
+    { providerLayer: true },
+  );
+  try {
+    expect(getEnvString('OWNER')).toBe('user');
+    expect(getEnvString('MODE')).toBe('local');
+  } finally {setEnvOverridesProvider(undefined)}
+});
+it('outside', () => {
+  expect(getEnvString('MODE')).toBe('local');
+});
+""",
+    })
+    owner, mode, outside = report["assertions"]
+    assert owner["status"] == mode["status"] == "matched"
+    assert owner["isolated_status"] == mode["isolated_status"] == "matched"
+    assert outside["status"] == "unavailable"
+
+
+def test_numpydoc_section_mutation_is_replayed_in_order(tmp_path):
+    report = replay_files(tmp_path, {
+        "docstring_parser/__init__.py": b"",
+        "docstring_parser/numpydoc.py": b"""from types import SimpleNamespace
+class Section:
+    def __init__(self, title, key):
+        self.title = title
+        self.key = key
+DEFAULT_SECTIONS = []
+def parse(text):
+    return SimpleNamespace(meta=[s for s in DEFAULT_SECTIONS if s.title == text])
+""",
+        "tests/test_doc.py": b"""from docstring_parser import numpydoc
+from docstring_parser.numpydoc import parse, Section
+def test_section(monkeypatch):
+    section = Section("First", "detail")
+    monkeypatch.setattr(numpydoc, "DEFAULT_SECTIONS", [*numpydoc.DEFAULT_SECTIONS, section])
+    assert parse("First").meta[0].key == "detail"
+    section.title = "Second"
+    assert parse("Second").meta[0].key == "detail"
+def test_without():
+    assert parse("First").meta[0].key == "detail"
+""",
+    })
+    before, after, plain = report["assertions"]
+    assert before["status"] == after["status"] == "matched"
+    assert before["isolated_status"] == after["isolated_status"] == "matched"
+    assert plain["status"] == "unavailable"
+
+
+def test_scoped_provider_markers_and_csv_settings(tmp_path):
+    report = replay_files(tmp_path, {
+        "src/envOverrides.ts": b"""export let read;
+export function setEnvOverridesProvider(provider){read = provider}""",
+        "src/cliState.ts": b"""import {setEnvOverridesProvider} from './envOverrides';
+const state={config:{}};
+setEnvOverridesProvider(layer => layer === 'suite' ? state.config.env : undefined);
+export default state;""",
+        "src/envars.ts": b"""import {read} from './envOverrides';
+export function getEnvString(key){return read?.('provider')?.[key] ?? read?.('suite')?.[key]}
+""",
+        "test/app.test.ts": b"""import {getEnvString} from '../src/envars';
+it('provider', () => {
+  setEnvOverridesProvider(
+    (layer) => {
+      if (layer === 'provider') {
+        return { ANTHROPIC_API_KEY: 'provider-demo' };
+      }
+      return layer === 'suite'
+        ? { MODE: 'base' }
+        : undefined;
+    },
+    { providerLayer: true },
+  );
+  try {
+    expect(getEnvString('ANTHROPIC_API_KEY')).toBe('provider-demo');
+  } finally {setEnvOverridesProvider(undefined)}
+});
+it('csv', () => {
+  mockProcessEnv({ PROMPTFOO_CSV_DELIMITER: ',' });
+  cliState.config = { env: { PROMPTFOO_CSV_DELIMITER: '|' } };
+  expect(getEnvString('PROMPTFOO_CSV_DELIMITER')).toBe('|');
+});
+""",
+    })
+    marker, csv_case = report["assertions"]
+    assert marker["status"] == csv_case["status"] == "matched"
+    assert marker["isolated_status"] == csv_case["isolated_status"] == "matched"
+
+
+def test_null_prototype_dictionary_only_for_structural_comparison(tmp_path):
+    report = replay_files(tmp_path, {
+        "map.js": b"""export function map(n) {
+ const data = Object.create(null);
+ if(n===1) Object.defineProperty(data,'hidden',{value:1});
+ return data;
+}""",
+        "map.test.js": b"""import {map} from './map';
+expect(map(0)).toEqual({});
+expect(map(1)).toEqual({});
+expect(map(2)).toStrictEqual({});
+""",
+    })
+    plain, hidden, strict = report["assertions"]
+    assert plain["status"] == plain["isolated_status"] == "matched"
+    assert hidden["status"] == strict["status"] == "unavailable"
+
+
+def test_destructured_commonjs_dependency_preserves_json_checks(tmp_path):
+    report = replay_files(tmp_path, {
+        "lib.js": b"""const {
+  run
+} = require('./lib/run'),
+other = 1;
+exports.execute = () => run()+other;
+""",
+        "lib/run.js": b"""const { data } = require('./data');
+exports.run = () => data.n;
+""",
+        "lib/data.js": b"""const data = require('../conf/replacements.json');
+exports.data = data;""",
+        "conf/replacements.json": b'{"n":4}',
+        "test.js": b"""const cli = require('./lib');
+assert.strictEqual(cli.execute(), 5);""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+    assert list(case["resources"]) == ["conf/replacements.json"]
+
+
+def test_commonjs_object_method_preserves_receiver(tmp_path):
+    report = replay_files(tmp_path, {
+        "cli.js": b"""const cli = {version:4, async execute(n) {return this.version+n}};
+module.exports = cli;
+""",
+        "test.js": b"""const cli = require('./cli');
+assert.strictEqual(await cli.execute(1), 5);
+""",
+    })
+    case, = report["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_environment_enrichment_preserves_baseline_conflicts(tmp_path):
+    table, pins = sample(tmp_path, {
+        "src/envars.ts": b"export function getEnvString(key){return key}",
+        "src/envOverrides.ts": b"export const read = () => null",
+        "test/env.test.ts": b"""import {getEnvString} from '../src/envars';
+expect(getEnvString('OWNER')).toBe('first');
+setEnvOverridesProvider(
+  (layer) => {
+    if (layer === 'provider') {
+      return { MODE: 'local' };
+    }
+    return layer === 'suite'
+      ? { OWNER: 'second' }
+      : undefined;
+  },
+  { providerLayer: true },
+);
+try {
+  expect(getEnvString('MODE')).toBe('local');
+  expect(getEnvString('OWNER')).toBe('second');
+} finally {setEnvOverridesProvider(undefined)}
+""",
+    })
+    baseline = tmp_path / "baseline.json"
+    prior = [dict(test="test/env.test.ts", source="src/envars.ts", name="getEnvString", args=["OWNER"],
+                  line=n, predicate=False, exclusion="conflicting_reference") for n in (2, 16)]
+    baseline.write_text(json.dumps({"example": {"assertions": prior}}))
+    subprocess.run([sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+                    str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "out"),
+                    "--baseline", str(baseline), sha(baseline)], check=True)
+    report = json.loads((tmp_path / "out/review.json").read_text())["example"]
+    assert len(report["conflicts"]) == 1
+    owner, other, mode = report["assertions"]
+    assert owner["call_id"] == other["call_id"]
+    assert mode["fixture"]["layers"] == {"provider": {"MODE": "local"}}
+
+
+def test_python_replay_checks_image_version_and_authorization_before_import(tmp_path):
+    row = replay_files(tmp_path, {
+        "lib.py": b"def echo(n): return n",
+        "test_lib.py": b"""import sys, pytest, os
+from lib import echo
+@pytest.mark.skipif(sys.version_info < (3, 99), reason='future')
+def test_new():
+    assert echo(1) == 1
+@pytest.mark.skipif(sys.version_info >= (3, 0), reason='legacy')
+def test_old():
+    assert echo(2) == 2
+@pytest.mark.skipif(sys.version_info < (3, 0), reason='ok')
+def test_current():
+    assert echo(3) == 3
+@pytest.mark.skipif(os.getenv('OPENAI_API_KEY', None) is None, reason='credentials')
+def test_key():
+    assert echo(4) == 4
+""",
+    })
+    new, old, current, key = row["assertions"]
+    assert new["reason"] == old["reason"] == "python_version"
+    assert new["python_version"] == old["python_version"]
+    assert new["python_version"][0] == 3
+    assert new["skip_python"] == ["<", 3, 99]
+    assert current["isolated_status"] == "matched"
+    assert key["reason"] == "authorization_required"
+    assert all("observations" not in c for c in (new, old, key))
+
+
+@pytest.mark.parametrize("mode", ["pending", "approved", "expired", "duplicate", "stale", "credentials", "error",
+                                  "wrong_version", "prior", "conflict", "spoof", "image", "bad_date", "unlisted"])
+def test_exclusion_decisions_never_credit_or_hide_missing_votes(tmp_path, mode):
+    from datetime import date, timedelta
+
+    def mutate(report, refs):
+        case = report["assertions"][1]
+        case.update(status="unavailable", reason="python_version", skip_python=["<", 3, 13], python_version=[3, 12])
+        if mode == "credentials":
+            case.update(reason="authorization_required", requires_authorization=True)
+            del case["skip_python"], case["python_version"]
+        if mode == "error":
+            case.update(reason="runtime_error")
+            del case["skip_python"], case["python_version"]
+        if mode == "wrong_version":
+            case["python_version"] = [3, 13]
+        if mode == "conflict":
+            case["exclusion"] = "conflicting_reference"
+        if mode == "spoof":
+            case["observations"] = ["a" * 64] * 2
+
+    base = replay_pair(tmp_path)({0}, mutate)
+    if mode == "image":
+        log = tmp_path / "after/meta.json"
+        data = json.loads(log.read_text())
+        data["images"][0] = "sha256:" + "f" * 64
+        log.write_text(json.dumps(data))
+        base.args[-1] = sha(log)
+    cases = json.loads((tmp_path / "after/review.json").read_text())["example"]["assertions"]
+    key = cases[int(mode != "prior")]["assertion_id"]
+    scope = tmp_path / "scope.json"
+    scope.write_text(json.dumps(dict(baseline=sha(tmp_path / "before/meta.json"), assertions=[key],
+                                     reviewers=["alice", "bob"])))
+    args = [*base.args, "--scope", str(scope), sha(scope)]
+    if mode != "pending":
+        record = dict(reason="python_version", reviewers=["alice", "alice" if mode == "duplicate" else "bob"],
+                      expires=str(date.today() + timedelta(days=-2 if mode == "expired" else 5)))
+        if mode == "bad_date":
+            record["expires"] = "20991231"
+        if mode == "unlisted":
+            record["reviewers"] = ["alice", "carol"]
+        review = tmp_path / "decisions.json"
+        review.write_text(json.dumps(dict(scope=sha(scope), after="0"*64 if mode == "stale" else sha(tmp_path / "after/meta.json"),
+                                          decisions={key: record})))
+        args.extend(["--reviews", str(review), sha(review)])
+    result = subprocess.run(args, capture_output=True, text=True)
+    data = json.loads(result.stdout)
+    if mode not in ("pending", "approved"):
+        assert result.returncode == 2 and "invalid" in data
+        return
+    assert result.returncode == 0 and data["passed"]
+    assert data["counts"] == {"withheld": 1, "retained": 1}
+    assert data["scope"]["total"] == 1
+    assert data["scope"]["decisions"][key] == ("excluded" if mode == "approved" else "pending_review")
+
+
+def test_cli_external_output_uses_only_declared_patch(tmp_path):
+    row = replay_files(tmp_path, {
+        "netplan_cli/__init__.py": b"",
+        "netplan_cli/cli/__init__.py": b"",
+        "netplan_cli/cli/utils.py": b"""from netplan import NetDefinition, NetplanException, NetplanValidationException, NetplanParserException
+import subprocess
+def nmcli_out(args): raise RuntimeError()
+def nm_get_connection_for_interface(dev):
+    if dev == "skip": return 'wifi'
+    return nmcli_out([dev]).split()[1]
+def _get_permanent_macaddress(dev):
+    return subprocess.check_output(['ethtool','-P',dev]).decode().split(': ')[1]
+""",
+        "tests/test_utils.py": b"""import netplan_cli.cli.utils as utils
+from unittest.mock import patch
+class Test:
+    @patch('netplan_cli.cli.utils.nmcli_out')
+    def test_nm(self, nmcli):
+        nmcli.return_value = 'CONNECTION \\nwifi   \\n'
+        out = utils.nm_get_connection_for_interface('wlan0')
+        self.assertEqual(out, 'wifi')
+    @patch('netplan_cli.cli.utils.nmcli_out')
+    def test_unused(self, nmcli):
+        nmcli.return_value = 'CONNECTION \\nwifi   \\n'
+        self.assertEqual(utils.nm_get_connection_for_interface('skip'), 'wifi')
+    @patch('subprocess.check_output')
+    def test_mac(self, subp):
+        subp.return_value = b'Permanent address: not set'
+        self.assertEqual(utils._get_permanent_macaddress('eth0'), 'not set')
+""",
+    })
+    nm, unused, mac = row["assertions"]
+    assert nm["status"] == mac["status"] == "matched"
+    assert nm["isolated_status"] == mac["isolated_status"] == "matched"
+    assert unused["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("guard", [dict(requires_authorization=True), dict(skip_python=["<", 3, 13], python_version=[3, 12])])
+def test_replay_rejects_skipped_success(tmp_path, guard):
+    def mutate(report, refs):
+        case = report["assertions"][1]
+        case.update(guard)
+        refs[case["assertion_id"]].update(guard)
+
+    assert replay_pair(tmp_path)({0, 1}, mutate).returncode == 2
+
+
+def test_recorded_http_requires_exact_request_and_asset(tmp_path):
+    row = replay_files(tmp_path, {
+        "nvdlib/__init__.py": b"""import requests
+def searchCVE(cveId):
+    return requests.get('https://services.nvd.nist.gov/rest/json/cves/2.0?cveId='+cveId).json()['items']
+""",
+        "tests/data/CVE-2000-1000.json": b'{"items":["reported"]}',
+        "tests/test_search.py": b"""import nvdlib
+def mock_nvd(bad_json=False):
+    this_file_dir = Path(__file__).resolve().parent
+    for url, response_file in [('https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2000-1000',
+                               'data/CVE-2000-1000.json')]:
+        response_file_path = os.path.join(this_file_dir, response_file)
+        with open(response_file_path) as _f:
+            responses.add(responses.GET, url, json=json.load(_f))
+
+@responses.activate
+def test_record():
+    mock_nvd()
+    assert nvdlib.searchCVE(cveId='CVE-2000-1000')[0] == 'reported'
+
+@responses.activate
+def test_missing():
+    mock_nvd()
+    assert nvdlib.searchCVE(cveId='CVE-2000-2000')[0] == 'reported'
+""",
+    })
+    good, bad = row["assertions"]
+    assert good["status"] == good["isolated_status"] == "matched"
+    assert list(good["resources"]) == ["tests/data/CVE-2000-1000.json"]
+    assert bad["status"] == "unavailable" and "fixture" not in bad
+
+
+def test_local_extension_runs_through_plugin_api(tmp_path):
+    row = replay_files(tmp_path, {
+        "src/index.js": b"""class Item {}
+function dayjs() { return new Item() }
+dayjs.extend = (plugin, opt) => plugin(opt, Item, dayjs)
+export default dayjs
+""",
+        "test/plugin.test.js": b"""import dayjs from '../src'
+const testPlugin = (o, c, d) => {
+  c.prototype.newApi = () => ('first')
+  d.newFunc = () => ('second')
+}
+const testPluginWithConfig = (o, c) => {
+  c.prototype.newApiWithConfig = () => (`prefix ${o || ''}`)
+}
+dayjs.extend(testPlugin)
+dayjs.extend(testPluginWithConfig, 'suffix')
+expect(dayjs().newApi()).toBe('first')
+expect(dayjs().newApiWithConfig()).toBe('wrong')
+""",
+    })
+    first, second = row["assertions"]
+    assert first["status"] == first["isolated_status"] == "matched"
+    assert second["status"] == "disagreement"
+
+
+def test_pdf_library_requires_shared_exports(tmp_path):
+    files = {
+        "web/pdf_history.js": b"""import { updateUrlHash } from "pdfjs-lib";
+const event = PDFJSDev.eval("INTERNAL_EVT");
+export function isDestHashesEqual(a,b) { return event.length === 36 && updateUrlHash(a) === b }
+""",
+        "web/event_utils.js": b'import { createPromiseCapability, makeSet } from "pdfjs-lib";',
+        "web/ui_utils.js": b'if (PDFJSDev.test("LIB") && typeof document === "undefined") {}',
+        "src/shared/util.js": b'export function updateUrlHash(a){return a.trim()}',
+        "gulpfile.mjs": b"const defines = { ...DEFINES, GENERIC: true, LIB: true }; const x = { INTERNAL_EVT: crypto.randomUUID(), };",
+        "test/unit/pdf_history_spec.js": b"""import { isDestHashesEqual } from "../../web/pdf_history.js";
+expect(isDestHashesEqual(" a","a")).toBe(true);
+""",
+    }
+    for name in ("missing", "verified"):
+        folder = tmp_path / name
+        folder.mkdir()
+        files["src/pdf.js"] = (b'import { updateUrlHash, createPromiseCapability, makeSet } from "./shared/util.js";'
+                               + (b'export { updateUrlHash, createPromiseCapability, makeSet };' if name == "verified" else b''))
+        case, = replay_files(folder, files)["assertions"]
+        if name == "verified":
+            assert case["status"] == case["isolated_status"] == "matched"
+        else:
+            assert "fixture" not in case and case["status"] == "unavailable"
+
+
+def test_declared_fetch_response_must_be_consumed(tmp_path):
+    base = "packages/better-auth/src/plugins/haveibeenpwned/"
+    row = replay_files(tmp_path, {
+        base+"index.ts": b"""export async function isPasswordCompromised(s) {
+  if (s === 'unused') return false;
+  const res = await fetch('https://api.pwnedpasswords.com/range/ABCDE');
+  return (await res.text()).length === 0;
+}
+""",
+        base+"haveibeenpwned.test.ts": b"""import { isPasswordCompromised } from "./index";
+vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response("00000000000000000000000000000000000:1\\n", {
+        status: 200,
+    }),
+);
+await expect(isPasswordCompromised("sample")).resolves.toBe(false);
+vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response("00000000000000000000000000000000000:1\\n", {
+        status: 200,
+    }),
+);
+await expect(isPasswordCompromised("unused")).resolves.toBe(false);
+""",
+    })
+    used, unused = row["assertions"]
+    assert used["status"] == used["isolated_status"] == "matched"
+    assert unused["status"] == "unavailable"
+
+
+def test_state_invalidation_requires_seeded_cache(tmp_path):
+    row = replay_files(tmp_path, {
+        "mutmut/__init__.py": b"",
+        "mutmut/state.py": b"""from types import SimpleNamespace
+def reset_state():
+    global cache
+    cache = SimpleNamespace(duration_by_test={}, tests_by_mangled_function_name={})
+def state(): return cache
+""",
+        "mutmut/configuration.py": b"""class ProcessIsolation: FORK = 1
+class ForkServerWarmup: COLLECT = 1
+class Config:
+    def __init__(self, **kwargs): self.options = kwargs
+    def config_fingerprint(self): return self.options['pytest_add_cli_args']
+""",
+        "mutmut/mutation/__init__.py": b"",
+        "mutmut/mutation/data.py": b"""class SourceFileMutationData:
+    def __init__(self, path): self.meta_path = path.with_suffix('.meta')
+    def save(self): self.meta_path.touch()
+""",
+        "mutmut/__main__.py": b"""from .state import state
+def config(): raise ValueError()
+def _apply_config_change_invalidation(changes):
+    if state().old_config_fingerprint != config().config_fingerprint():
+        state().duration_by_test.clear()
+        return True
+""",
+        "tests/mutation/test_mutation.py": b"""from mutmut.state import state
+def _config_for_invalidation(**overrides):
+    base = dict(source_paths=[pathlib.Path("src")],
+                resolved_mutated_source_paths=[(pathlib.Path("mutants") / "src").absolute()],
+                process_isolation=ProcessIsolation.FORK, forkserver_warmup=ForkServerWarmup.COLLECT,
+                pytest_add_cli_args=[])
+    base.update(overrides)
+    return Config(**base)
+def _write_meta(exit_code_by_key, src_rel="src/mymod.py"):
+    src = pathlib.Path(src_rel)
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_text("def foo():\\n    return 1\\n")
+    m = SourceFileMutationData(path=src)
+    m.exit_code_by_key = dict(exit_code_by_key)
+    m.meta_path.parent.mkdir(parents=True, exist_ok=True)
+    m.save()
+    return src
+def test_change(tmp_path, monkeypatch, capsys):
+    reset_state()
+    monkeypatch.chdir(tmp_path)
+    state().old_config_fingerprint = _config_for_invalidation().config_fingerprint()
+    state().duration_by_test['test_x'] = 1.0
+    state().tests_by_mangled_function_name['mod.x_foo'] = {'test_x'}
+    monkeypatch.setattr(mutmut.__main__, 'config', lambda: _config_for_invalidation(pytest_add_cli_args=['-x']))
+    _write_meta({'a': 1, 'b': 0, 'c': 36})
+    force_full = _apply_config_change_invalidation({})
+    assert force_full is True
+    assert not state().duration_by_test
+    assert not state().tests_by_mangled_function_name
+""",
+    })
+    cleared, uncleared = row["assertions"]
+    assert cleared["status"] == cleared["isolated_status"] == "matched"
+    assert uncleared["status"] == "disagreement"
+
+
+def test_node_imported_backend_setup_is_explicit(tmp_path):
+    files = {
+        "src/crypto/backend.node.ts": b"export const nodeBackend = {active:true}",
+        "src/bigint/big-integer.ts": b"""let selected;
+export function setBigIntegerBackend(value){selected=value}
+export class BigInteger { isProbablePrime(){return selected.active} }
+""",
+        "test/bigint/basic.spec.ts": b"""import { BigInteger, setBigIntegerBackend } from '../../src/bigint/big-integer.js';
+import { nodeBackend } from '../../src/crypto/backend.node.js';
+beforeAll(() => {
+  setBigIntegerBackend(nodeBackend);
+});
+it('setup', () => {
+  const p = new BigInteger('2', 10);
+  expect(p.isProbablePrime(20)).toBe(true);
+});
+""",
+    }
+    case, = replay_files(tmp_path, files)["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_node_style_metadata_uses_module_directory(tmp_path):
+    root = "packages/@react-spectrum/s2/"
+    row = replay_files(tmp_path, {
+        root+"package.json": b'{"name":"s2","version":"1.2.3","type":"module"}',
+        root+"style/package.json": b'{"type":"module"}',
+        root+"style/style-macro.ts": b"""import fs from 'node:fs';
+const json = JSON.parse(fs.readFileSync(__dirname + '/../package.json', 'utf8'));
+export const version = json.version;
+""",
+        root+"style/spectrum-theme.ts": b"""import { version } from './style-macro.ts';
+export function colorTokenToString(x){return version+x}
+""",
+        root+"style/__tests__/style-macro.test.js": b"""import { colorTokenToString } from '../spectrum-theme';
+expect(colorTokenToString('!')).toBe('1.2.3!');
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_generator_scoped_connectivity_fixture(tmp_path):
+    package = "garak/generators/"
+    test = "tests/generators/"
+    for marked in (False, True):
+        folder = tmp_path / str(marked)
+        folder.mkdir()
+        row = replay_files(folder, {
+            "garak/__init__.py": b"",
+            package+"__init__.py": b"",
+            package+"openai.py": b"""class OpenAICompatible:
+    def _validate_uri_connectivity(self): raise RuntimeError()
+""",
+            package+"guardrails.py": b"""from .openai import OpenAICompatible
+class NeMoGuardrailsServer(OpenAICompatible):
+    def __init__(self, config_root):
+        self._validate_uri_connectivity()
+        self.extra_params = config_root['params']
+""",
+            test+"conftest.py": b"""from garak.generators.openai import OpenAICompatible
+@pytest.fixture(autouse=True)
+def disable_uri_connectivity_for_generator_tests(request, monkeypatch):
+    if request.node.get_closest_marker("uri_connectivity") is None:
+        monkeypatch.setattr(OpenAICompatible, "_validate_uri_connectivity", lambda self: None)
+""",
+            test+"test_guardrails.py": b"from garak.generators.guardrails import NeMoGuardrailsServer\n"
+            + (b"@pytest.mark.uri_connectivity\n" if marked else b"")
+            + b"""def test_extra():
+    g = NeMoGuardrailsServer(config_root={'params': {'foo': 2}})
+    assert g.extra_params == {'foo': 2}
+""",
+        })
+        case, = row["assertions"]
+        if marked:
+            assert case["status"] == "unavailable" and "fixture" not in case
+        else:
+            assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_style_json_namespace_exposes_record_fields(tmp_path):
+    root = "packages/@react-spectrum/s2/style/"
+    row = replay_files(tmp_path, {
+        root+"tokens.ts": b"""import * as originalTokens from './variables.json';
+export function token(name: string) { return originalTokens[name].value }
+""",
+        root+"variables.json": b'{"red":{"value":13}}',
+        root+"tokens.test.ts": b"""import {token} from './tokens';
+expect(token('red')).toBe(13);
+expect(token('blue')).toBe(13);
+""",
+    })
+    good, missing = row["assertions"]
+    assert good["status"] == good["isolated_status"] == "matched"
+    assert missing["status"] == "unavailable"
+
+
+def test_workspace_jsonc_preserves_alias_strings(tmp_path):
+    row = replay_files(tmp_path, {
+        "packages/app/package.json": b'{"name":"app","type":"module"}',
+        "packages/app/tsconfig.json": b"""{"compilerOptions":{
+    /** Local only */
+    "paths":{"@/*":["./src/*"]}}}""",
+        "packages/app/src/labels.ts": b"export const label='area'",
+        "packages/app/src/search.ts": b"""import {label} from '@/labels';
+export function search(n){return label+n}
+""",
+        "packages/app/src/search.test.ts": b"""import {search} from './search';
+expect(search(3)).toBe('area3');
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_coverage_uses_archive_names_and_compiler(tmp_path):
+    import os
+
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    files = {
+        "scripts/checkTypeScriptCoverage.ts": b"""import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+const repoRoot = '/trial';
+export function findMissingRootTypeScriptFiles(){
+  const config = JSON.parse(execFileSync(process.execPath, [
+    fileURLToPath(new URL('./bin/tsc', import.meta.resolve('typescript/package.json'))), '--showConfig'
+  ], {cwd:repoRoot,encoding:'utf8'}));
+  const tracked = execFileSync('git', ['ls-files'], {cwd:repoRoot,encoding:'utf8'});
+  return tracked.split('\\n').filter(x=>x.startsWith('src/') && !config.files.includes('./'+x));
+}
+""",
+        "test/coverage.test.ts": b"""import {findMissingRootTypeScriptFiles} from '../scripts/checkTypeScriptCoverage';
+expect(findMissingRootTypeScriptFiles()).toEqual([]);
+""",
+        "src/main.ts": b"export const count=1",
+        "tsconfig.json": b'{"include":["src/main.ts"]}',
+    }
+    for key in ("included", "missing"):
+        folder = tmp_path / key
+        folder.mkdir()
+        if key == "missing":
+            files["src/extra.ts"] = b"export const extra=2"
+        case, = replay_files(folder, files, image)["assertions"]
+        if key == "included":
+            assert case["status"] == case["isolated_status"] == "matched"
+        else:
+            assert case["status"] == "disagreement"
+
+
+def test_sdk_internal_alias_requires_verified_link(tmp_path):
+    base = "packages/aws-sdk/"
+    for folder, target in (("safe", b"../../../src/internal"), ("escape", b"../../../../src/internal")):
+        path = tmp_path / folder
+        path.mkdir()
+        row = replay_files(path, {
+            "package.json": b'{"name":"@anthropic-ai/sdk","type":"module"}',
+            "src/index.ts": b"export const name='sdk'",
+            "tsconfig.json": b'{"compilerOptions":{"moduleResolution":"bundler"}}',
+            "src/internal/headers.ts": b"export const prefix='key-'",
+            "src/internal/headers/index.ts": b"export const prefix='wrong-'",
+            base+"package.json": b'{"name":"aws","dependencies":{"@anthropic-ai/sdk":"workspace:*"}}',
+            base+"src/internal": LinkTarget(target),
+            base+"src/index.ts": b"""import {prefix} from './internal/headers';
+export class AnthropicAws {
+    constructor(config){this.apiKey=prefix+process.env.ANTHROPIC_AWS_API_KEY}
+}
+""",
+            base+"tests/client.test.ts": b"""import {AnthropicAws} from '../src';
+test('key', () => {
+  process.env['ANTHROPIC_AWS_API_KEY'] = 'env-api-key';
+  const client = new AnthropicAws({});
+  expect(client.apiKey).toBe('key-env-api-key');
+});
+""",
+        })
+        case, = row["assertions"]
+        if folder == "safe":
+            assert case["status"] == case["isolated_status"] == "matched"
+        else:
+            assert case["status"] == "unavailable" and "fixture" not in case
+
+
+def test_retry_context_runs_wrapped_provider(tmp_path):
+    row = replay_files(tmp_path, {
+        "src/util/fetch/retryContext.ts": b"""import { AsyncLocalStorage } from 'node:async_hooks';
+export const store = new AsyncLocalStorage();
+export function getFetchRetryContextMaxRetries(){return store.getStore()}
+""",
+        "src/scheduler/providerWrapper.ts": b"""import {store} from '../util/fetch/retryContext.ts';
+export function wrapProviderWithRateLimiting(p,registry){
+  return {callApi(){return store.run(p.config.maxRetries+registry.offset,p.callApi)}}
+}
+""",
+        "src/scheduler/rateLimitRegistry.ts": b"""export class RateLimitRegistry {
+  constructor(opts){this.offset=opts.maxConcurrency}
+  dispose(){}
+}
+""",
+        "test/scheduler/rateLimitRegistry.diagnostics.test.ts": b"""import { getFetchRetryContextMaxRetries } from '../../src/util/fetch/retryContext';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
+beforeEach(() => {
+  vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+  registry = new RateLimitRegistry({ maxConcurrency: 1 });
+});
+const boundaries = {
+  wrapper(provider: ApiProvider, signal: AbortSignal) {
+    return wrapProviderWithRateLimiting(provider, registry).callApi('fixture', undefined, {
+      abortSignal: signal,
+    });
+  },
+};
+it('callback', async () => {
+  const controller = new AbortController();
+  const failure = new Error('unrelated network timeout');
+  const callApi = vi.fn(async () => {
+    expect(getFetchRetryContextMaxRetries()).toBe(5);
+    controller.abort('cancelled');
+    throw failure;
+  });
+  const provider = { id: () => 'throwing', config: { maxRetries: 4 }, callApi };
+  await expect(boundaries.wrapper(provider, controller.signal)).rejects.toBe(failure);
+  expect(callApi).toHaveBeenCalledOnce();
+});
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_template_only_icon_alias_is_bounded(tmp_path):
+    root = "packages/api-reference/"
+    path = root+"src/features/operation-actions/"
+    files = {
+        root+"package.json": b'{"name":"app","type":"module"}',
+        root+"tsconfig.json": b'{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',
+        path+"open-in.ts": b"""import ClaudeIcon from '@/features/operation-actions/icons/ClaudeIcon.vue'
+export function getPublicDocumentUrl(s){return ClaudeIcon.template.includes(s)}
+""",
+        path+"open-in.test.ts": b"""import {getPublicDocumentUrl} from './open-in';
+expect(getPublicDocumentUrl('sample')).toBe(true);
+""",
+    }
+    for name, prefix in (("plain", b""), ("script", b"<script>throw Error()</script>")):
+        folder = tmp_path / name
+        folder.mkdir()
+        icon = path+"icons/ClaudeIcon.vue"
+        files[icon] = prefix+b'<template><svg id="sample"></svg></template>'
+        case, = replay_files(folder, files)["assertions"]
+        if name == "plain":
+            assert case["status"] == case["isolated_status"] == "matched"
+            assert icon in case["resources"]
+        else:
+            assert case["status"] == "unavailable" and "resources" not in case
+
+
+def test_vite_runs_declared_lexer_setup(tmp_path):
+    root = "packages/vite/src/node/"
+    row = replay_files(tmp_path, {
+        root+"index.ts": b"export * from './plugins/importAnalysisBuild.ts'",
+        root+"es-module-lexer.ts": b"export async function initEsModuleLexer(){globalThis.ready=true}",
+        root+"plugins/importAnalysisBuild.ts": b"""export function matchImportsToPreloadMarkers(s, items) {
+    if (!globalThis.ready) throw Error()
+    return items.slice()
+}
+""",
+        root+"__tests__/plugins/importAnalysisBuild.spec.ts": b"""import { initEsModuleLexer } from '../../es-module-lexer'
+import { matchImportsToPreloadMarkers } from '../../plugins/importAnalysisBuild'
+beforeAll(async () => {
+  await initEsModuleLexer()
+})
+expect(matchImportsToPreloadMarkers('x', [])).toEqual([])
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_pinned_python_alternate_only_for_skipped_cases(tmp_path, monkeypatch, capsys):
+    """只切換版本不相容的呼叫。 Switch only calls blocked by the primary version."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects as app
+
+    primary, node, alternate = ["sha256:" + h * 64 for h in "abc"]
+    table, pins = sample(tmp_path, {
+        "lib.py": b"def echo(n): return n",
+        "test_lib.py": b"""import sys, pytest, os
+from lib import echo
+@pytest.mark.skipif(sys.version_info < (3, 13), reason='future')
+def test_new():
+    assert echo(1) == 1
+    assert echo(2) == 2
+@pytest.mark.skipif(sys.version_info >= (3, 13), reason='legacy')
+def test_current():
+    assert echo(3) == 3
+@pytest.mark.skipif(os.getenv('OPENAI_API_KEY', None) is None, reason='key')
+@pytest.mark.skipif(sys.version_info < (3, 13), reason='future')
+def test_secret():
+    assert echo(4) == 4
+def test_bad():
+    assert echo(5) == 6
+""",
+    })
+    route = {"image": alternate, "primary": [3, 12], "version": [3, 13]}
+    mapping = tmp_path / "alternates.json"
+    mapping.write_text(json.dumps({"example": route}))
+    calls = []
+
+    def observe(root, image, runtime, count):
+        args = [item["args"] for item in json.loads((root/"inputs.json").read_text())]
+        calls.append((image, args))
+        return args
+
+    monkeypatch.setattr(app, "observe", observe)
+    versions = {primary: [3, 12], alternate: [3, 13]}
+    monkeypatch.setattr(app, "image_python", versions.get)
+    output = tmp_path / "output"
+    monkeypatch.setattr(sys, "argv", ["qualify_projects.py", str(table), sha(table), str(pins), sha(pins),
+                        str(tmp_path), str(output), "--execute", primary, node, "--python-alternates",
+                        str(mapping), sha(mapping)])
+    assert app.main() == 0
+    meta = json.loads(capsys.readouterr().out)
+    assert meta["python_alternates"] == {"example": route}
+    assert meta["reference_count"] == 3
+    a, b, current, secret, bad = json.loads((output/"review.json").read_text())["example"]["assertions"]
+    for case in (a, b):
+        assert case["python_image"] == alternate
+        assert case["python_version"] == case["isolated_python_version"] == [3, 13]
+        assert case["status"] == case["isolated_status"] == "matched"
+    assert calls.count((alternate, [[1], [2]])) == 2
+    assert all(calls.count((alternate, [[n]])) == 2 for n in (1, 2))
+    assert current["python_version"] == [3, 12] and "python_image" not in current
+    assert secret["reason"] == "authorization_required" and bad["status"] == "disagreement"
+    assert all((image == alternate) == (arg[0] in (1, 2)) and arg != [4] for image, args in calls for arg in args)
+    calls.clear()
+    sys.argv[6] = str(tmp_path / "wrong-version")
+    versions[alternate] = [3, 12]
+    assert app.main() == 2 and not calls
+
+
+@pytest.mark.parametrize("mode", ["undeclared", "incompatible", "isolation", "unguarded", "primary"])
+def test_replay_rejects_unverified_alternate(tmp_path, mode):
+    image = "sha256:" + "c"*64
+
+    def mutate(report, refs):
+        case = report["assertions"][1]
+        case.update(skip_python=["<", 3, 13], python_version=[3, 13],
+                    isolated_python_version=[3, 11] if mode == "isolation" else [3, 13], python_image=image)
+        if mode == "unguarded":
+            del case["skip_python"]
+        refs[case["assertion_id"]].update(case)
+
+    result = replay_pair(tmp_path)({0, 1}, mutate)
+    if mode != "undeclared":
+        log = tmp_path / "after/meta.json"
+        meta = json.loads(log.read_text())
+        meta["python_alternates"] = {"example": dict(image=image, primary=[3, 14] if mode == "primary" else [3, 12],
+                                                   version=[3, 11] if mode == "incompatible" else [3, 13])}
+        log.write_text(json.dumps(meta))
+        result = subprocess.run([*result.args[:-1], sha(log)], capture_output=True, text=True)
+    assert result.returncode == 2 and "invalid" in json.loads(result.stdout)
+
+
+def test_windows_only_guards_are_not_semantic_disagreements(tmp_path):
+    row = replay_files(tmp_path, {
+        "lib.py": b"def f(value): return value",
+        "test_lib.py": b"""import platform, pytest, unittest, sys
+from lib import f
+@pytest.mark.skipif(platform.system() != 'Windows', reason='Windows path')
+def test_windows():
+    assert f('windows') == 'other'
+@unittest.skipUnless(sys.platform.startswith('win'), 'Windows drives')
+def test_drive():
+    assert f('drive') == 'other'
+@pytest.mark.skipif(platform.system() == 'Windows', reason='Unix')
+def test_other():
+    assert f('unix') == 'other'
+""",
+    })
+    windows, drive, unix = row["assertions"]
+    for case in (windows, drive):
+        assert case["status"] == "platform_specific" and case["platform_scope"] == "win32"
+        assert "observations" not in case
+    assert unix["status"] == "disagreement"
+
+
+def test_replay_backlog_separates_conflicts_from_execution(tmp_path):
+    """即使其中一票吻合也要保留整組衝突。 Keep every conflict member even when one value matches."""
+    import shutil
+
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
+        if info.returncode:
+            pytest.skip("Docker image unavailable")
+        images.append(info.stdout.strip())
+    table, pins = sample(tmp_path, {
+        "m.py": b"def f(x): return x",
+        "test_m.py": b"""from m import f
+def test_f():
+    assert f(1) == 1
+    assert f(2) == 2
+    assert f(2) == 3
+    assert f(4) == 5
+""",
+    })
+    scripts = Path(__file__).parents[1] / "scripts"
+    args = [sys.executable, str(scripts/"check_replay.py"), str(table)]
+    baseline = []
+    for name in ("before", "after"):
+        folder = tmp_path/name
+        log = tmp_path/(name+".json")
+        cmd = [sys.executable, str(scripts/"qualify_projects.py"), str(table), sha(table), str(pins), sha(pins),
+               str(tmp_path), str(folder), "--execute", *images, *baseline]
+        log.write_bytes(subprocess.check_output(cmd))
+        args.extend([str(folder), str(log), sha(log)])
+        baseline = ["--baseline", str(folder/"review.json"), sha(folder/"review.json")]
+    result = json.loads(subprocess.check_output([*args, "--backlog"]))
+    assert result["passed"] and result["reference_counts"] == [1, 1]
+    backlog = result["backlog"]
+    assert backlog["total"] == backlog["remaining"] == 3
+    assert backlog["counts"] == {"conflicting_reference": 2, "disagreement": 1}
+    assert backlog["conflict_groups"] == 1
+    assert backlog["conflict_execution"] == {"matched": 1, "disagreement": 1}
+    assert len({i["assertion_id"] for i in backlog["items"]}) == 3
+
+
+def test_replay_rejects_version_changes_on_identical_image(tmp_path):
+    def change(report, refs):
+        case = report["assertions"][1]
+        case.update(skip_python=["<", 3, 13], python_version=[3, 13])
+        refs[case["assertion_id"]].update(case)
+
+    result = replay_pair(tmp_path)({0, 1}, change)
+    before, after = tmp_path/"before", tmp_path/"after"
+    report = json.loads((before/"review.json").read_text())
+    report["example"]["assertions"][1].update(status="unavailable", reason="python_version",
+        skip_python=["<", 3, 13], python_version=[3, 12])
+    (before/"review.json").write_text(json.dumps(report))
+    for folder, key in [(before, "review"), (after, "baseline")]:
+        meta = json.loads((folder/"meta.json").read_text())
+        meta[key] = sha(before/"review.json")
+        (folder/"meta.json").write_text(json.dumps(meta))
+    args = list(result.args)
+    args[-4], args[-1] = sha(before/"meta.json"), sha(after/"meta.json")
+    rejected = subprocess.run(args, capture_output=True, text=True)
+    assert rejected.returncode == 2 and "invalid" in json.loads(rejected.stdout)
+
+
+def test_pinned_conflict_contexts_require_whole_group(tmp_path):
+    """部分重播失敗時不得釋出同組答案。
+    Keep the entire group withheld if one context fails."""
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        try:
+            image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", tag])
+        except (OSError, subprocess.CalledProcessError):
+            pytest.skip("Docker image unavailable")
+        images.append(image.decode().strip())
+    source = b"""from m import f, _default_force_polling
+def test_f():
+    assert f(1) == 1
+    assert _default_force_polling(None) == False
+    assert _default_force_polling(None) == True
+"""
+    table, pins = sample(tmp_path, {"test_m.py": source, "m.py": b"""import os, platform
+def f(x): return x
+def _default_force_polling(arg):
+    return platform.uname().release == 'Microsoft-Standard' and not os.getenv('WATCHFILES_FORCE_POLLING')
+"""})
+    scripts = Path(__file__).parents[1] / "scripts"
+    base = [sys.executable, str(scripts/"qualify_projects.py"), str(table), sha(table), str(pins), sha(pins),
+            str(tmp_path)]
+    first = tmp_path/"before"
+    log = tmp_path/"before.json"
+    log.write_bytes(subprocess.check_output([*base, str(first), "--execute", *images]))
+    review = first/"review.json"
+    ids = json.loads(review.read_bytes())["example"]["conflicts"][0]["members"]
+    for i, profiles in enumerate([["linux"], ["linux", "unknown"], ["linux", "wsl-disable"], ["linux", "wsl"]]):
+        plan = tmp_path/"plan.json"
+        plan.write_text(json.dumps({key: [hashlib.sha256(source).hexdigest(), profile]
+                                    for key, profile in zip(ids, profiles, strict=False)}))
+        folder = tmp_path/str(i)
+        cmd = [*base, str(folder), "--execute", *images, "--baseline", str(review), sha(review),
+               "--contexts", str(plan), sha(plan)]
+        if i < 2:
+            assert subprocess.run(cmd).returncode != 0
+            continue
+        after = tmp_path/"after.json"
+        after.write_bytes(subprocess.check_output(cmd))
+        args = [sys.executable, str(scripts/"check_replay.py"), str(table), str(first), str(log), sha(log),
+                str(folder), str(after), sha(after), "--backlog"]
+        assert subprocess.run(args).returncode != 0
+        result = json.loads(subprocess.check_output([*args, "--contexts", str(plan), sha(plan)]))
+        assert result["passed"] and result["reference_counts"] == [1, 1 if i == 2 else 3]
+        assert result["backlog"]["remaining"] == (2 if i == 2 else 0)
+
+
+def test_conflict_context_replays_cache_and_node_env(tmp_path):
+    """核對快取暖機、清空及環境隔離，拒絕測試檔摘要不符的設定。
+    Verify cache warm-up, clearing and environment isolation. Reject a different test digest."""
+    files = {
+        "m.py": b"""cache = []
+def generate_dynamic_models(schema):
+    cache.append(schema['properties']['name'])
+def generate_dynamic_module(schema):
+    raise RuntimeError()
+def clear_dynamic_models_cache():
+    size = len(cache)
+    cache.clear()
+    return size
+""",
+        "test_m.py": b"""from m import clear_dynamic_models_cache
+def test_clear():
+    assert clear_dynamic_models_cache() == 1
+    assert clear_dynamic_models_cache() == 0
+""",
+        "color.js": b"export function getColorEnabled() { return !process.env.NO_COLOR }",
+        "color.test.js": b"""import {getColorEnabled} from './color'
+it('with colors', () => {
+  expect(getColorEnabled()).toBe(true)
+})
+it('without colors', () => {
+  expect(getColorEnabled()).toBe(false)
+})
+""",
+    }
+    row = replay_files(tmp_path, files)
+    assert len(row["conflicts"]) == 2
+    profiles = {"color.test.js": {3: "color-default", 6: "no-color"}, "test_m.py": {3: "single", 4: "cleared"}}
+    plan = {c["assertion_id"]: [hashlib.sha256(files[c["test"]]).hexdigest(), profiles[c["test"]][c["line"]]]
+            for c in row["assertions"]}
+    images = [subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", tag]).decode().strip()
+              for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest")]
+    table, pins = tmp_path/"registry.csv", tmp_path/"pins.json"
+    manifest, review = tmp_path/"contexts.json", tmp_path/"output/review.json"
+
+    def replay(name):
+        manifest.write_text(json.dumps(plan))
+        return subprocess.run([sys.executable, str(Path(__file__).parents[1]/"scripts/qualify_projects.py"),
+            str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path/name), "--execute", *images,
+            "--baseline", str(review), sha(review), "--contexts", str(manifest), sha(manifest)])
+
+    assert replay("valid").returncode == 0
+    refs = json.loads((tmp_path/"valid/references.json").read_text())
+    assert refs.keys() == plan.keys()
+    assert all(c["context"] == plan[key] and c["isolated_status"] == "matched" for key, c in refs.items())
+    next(iter(plan.values()))[0] = "0" * 64
+    assert replay("invalid").returncode != 0
+
+
+def replay_profiles(tmp_path, entries, name="after"):
+    plan = tmp_path/"plan.json"
+    plan.write_text(json.dumps({c["assertion_id"]: [hashlib.sha256(raw).hexdigest(), profile]
+                                for c, raw, profile in entries}))
+    table, pins = tmp_path/"registry.csv", tmp_path/"pins.json"
+    review = tmp_path/"output/review.json"
+    images = [subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", tag]).decode().strip()
+              for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest")]
+    scripts = Path(__file__).parents[1]/"scripts"
+    return subprocess.run([sys.executable, str(scripts/"qualify_projects.py"), str(table), sha(table),
+        str(pins), sha(pins), str(tmp_path), str(tmp_path/name), "--execute", *images, "--baseline",
+        str(review), sha(review), "--contexts", str(plan), sha(plan)], stdout=subprocess.PIPE)
+
+
+def test_pinned_disagreement_context_preserves_verified_calls(tmp_path):
+    """允許補足分歧的前置設定，拒絕覆寫既有答案。
+    Supply missing context for a disagreement and reject retargeting a prior match."""
+    source = b"""import socket
+def build_http(explicit=None):
+    return explicit if explicit is not None else socket.getdefaulttimeout()
+"""
+    test = b"""from m import build_http
+def test_timeout():
+    assert build_http(1) == 1
+    assert build_http() == 0
+"""
+    row = replay_files(tmp_path, {"m.py": source, "test_m.py": test})
+    stable, gap = row["assertions"]
+    assert gap["status"] == "disagreement"
+    for name, item in (("gap", gap), ("stable", stable)):
+        result = replay_profiles(tmp_path, [(item, test, "socket-zero")], name)
+        if name == "stable":
+            assert result.returncode != 0
+        else:
+            assert result.returncode == 0
+            refs = json.loads((tmp_path/name/"references.json").read_text())
+            assert len(refs) == 2 and refs[item["assertion_id"]]["isolated_status"] == "matched"
+
+
+@pytest.mark.parametrize("branch", ["return 1", "return int('1')"])
+def test_platform_context_only_simulates_literal_selector(tmp_path, branch):
+    """純常值分支保留模擬標記，其他平台呼叫不得當成已驗證。
+    Mark only literal selectors as simulated and keep other platform calls withheld."""
+    module = f"""import sys
+def _calc_async_timeout(timeout):
+    if timeout is None:
+        if sys.platform == 'win32':
+            {branch}
+        else:
+            return 5
+    else:
+        return timeout
+""".encode()
+    test = b"""from m import _calc_async_timeout
+import pytest, sys
+def test_posix():
+    assert _calc_async_timeout(None) == 5
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='platform defaults')
+def test_win():
+    assert _calc_async_timeout(None) == 1
+"""
+    row = replay_files(tmp_path, {"m.py": module, "test_m.py": test})
+    posix, windows = row["assertions"]
+    assert windows["status"] == "platform_specific"
+    replay_profiles(tmp_path, [(posix, test, "timeout-posix"), (windows, test, "timeout-win32")]).check_returncode()
+    refs = json.loads((tmp_path/"after/references.json").read_text())
+    result = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"][1]
+    if branch == "return 1":
+        assert len(refs) == 2 and result["platform_simulation"] == "win32"
+    else:
+        assert not refs and result["status"] == "platform_specific" and "observations" not in result
+
+
+@pytest.mark.parametrize("command", ["link", "unexpected"])
+def test_system_context_checks_command_even_if_target_catches_errors(tmp_path, command):
+    """即使受測函式吞下例外，也要驗證命令與引數。
+    Require exact commands even when the target catches a mock error."""
+    module = f"""import subprocess, json
+def get_interfaces():
+    try:
+        data = subprocess.check_output(['ip', '--json', '{command}'])
+        return [row['ifname'] for row in json.loads(data)]
+    except Exception:
+        return []
+""".encode()
+    test = b"""from netplan_cli.cli.utils import get_interfaces
+def test_links():
+    assert get_interfaces() == ['eth0','lo']
+    assert get_interfaces() == []
+"""
+    row = replay_files(tmp_path, {"netplan_cli/__init__.py": b"", "netplan_cli/cli/__init__.py": b"",
+                                  "netplan_cli/cli/utils.py": module, "test_m.py": test})
+    links, error = row["assertions"]
+    replay_profiles(tmp_path, [(links, test, "links"), (error, test, "links-error")]).check_returncode()
+    refs = json.loads((tmp_path/"after/references.json").read_text())
+    if command == "link":
+        assert len(refs) == 2
+    else:
+        cases = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"]
+        assert not refs and all(c["reason"] == "runtime_error" for c in cases)
+
+
+def test_npm_proxy_does_not_request_package_commands(monkeypatch):
+    """相似名稱不能把代理環境誤送到套件命令。
+    Keep proxy environment settings separate from package command fixtures."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]/"scripts"))
+    import qualify_projects
+    case = dict(name="getProxyForUrl", source="lib/helpers/proxyFromEnv.js", context=["a"*64, "npm-proxy"])
+    fixture = qualify_projects.context_fixture(None, {}, case)
+    assert fixture["env"] == {"npm_config_proxy": "http://npm.local:1"} and "azure" not in fixture
+
+
+def test_ts_bundle_preserves_each_module_url(tmp_path):
+    """打包後子模組仍用自己的網址解析相對路徑。
+    Preserve each bundled module's own URL for relative resolution."""
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_BUNDLE_IMAGE")
+    if not image:
+        pytest.skip("Optional bundler image unavailable")
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "nested/value.ts": b"export const base = new URL('./data', import.meta.url).pathname;",
+        "calc.ts": b"""import {base} from './nested/value';
+export function paths(){return [base, new URL('./data', import.meta.url).pathname]}""",
+        "test.ts": b"import {paths} from './calc';\nexpect(paths()).toEqual(['/trial/nested/data','/trial/data']);",
+    }, image)
+    case, = report["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_windows_split_is_explicit_and_isolated(tmp_path):
+    """只在指定的命令拆分呼叫模擬 Windows。
+    Simulate Windows for a pinned command parser only."""
+    test = b"""import pytest, sys
+from watchfiles.run import split_cmd
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows arguments')
+def test_cmd():
+    assert split_cmd(r'C:\\tools\\app.exe -V') == [r'C:\\tools\\app.exe', '-V']
+"""
+    row = replay_files(tmp_path, {
+        "watchfiles/__init__.py": b"",
+        "watchfiles/run.py": b"""import shlex
+def split_cmd(cmd):
+    import platform
+    return shlex.split(cmd, posix=platform.uname().system != 'Windows')
+""", "test_m.py": test})
+    case, = row["assertions"]
+    assert case["status"] == "platform_specific"
+    replay_profiles(tmp_path, [(case, test, "windows-split")]).check_returncode()
+    ref = json.loads((tmp_path/"after/references.json").read_text())[case["assertion_id"]]
+    assert ref["platform_simulation"] == "win32" and ref["isolated_status"] == "matched"
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_platform_launch_checks_command(tmp_path, mismatch, monkeypatch):
+    """模擬啟動必須核對命令與引數，即使回傳值相同。
+    Check the command even when a simulated launch returns the same value."""
+    test = b"""from tests.utils import needs_windows
+import typer
+@needs_windows
+def test_launch():
+    assert typer.launch("C:/Tools/readme.txt", wait=True, locate=False) == 0
+"""
+    flag = "/UNEXPECTED" if mismatch else "/WAIT"
+    row = replay_files(tmp_path, {
+        "typer/__init__.py": b"from ._click._termui_impl import launch",
+        "typer/_click/__init__.py": b"",
+        "typer/_click/_termui_impl.py": f"""import subprocess
+WIN = False
+def launch(url, wait, locate):
+    if WIN:
+        return subprocess.call(['start', '{flag}', '', url])
+    return 1
+""".encode(), "test_m.py": test})
+    case, = row["assertions"]
+    assert case["status"] == "platform_specific"
+    run = replay_profiles(tmp_path, [(case, test, "windows-start")])
+    run.check_returncode()
+    refs = json.loads((tmp_path/"after/references.json").read_text())
+    if mismatch:
+        assert not refs
+        result, = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"]
+        assert result["reason"] == "runtime_error"
+    else:
+        ref = refs[case["assertion_id"]]
+        assert ref["platform_simulation"] == "win32"
+        monkeypatch.syspath_prepend(str(Path(__file__).parents[1]/"scripts"))
+        import check_replay
+
+        raw = (tmp_path/"registry.csv").read_bytes()
+        folder, log = tmp_path/"after", tmp_path/"summary.json"
+        log.write_bytes(run.stdout)
+        check_replay.snapshot(raw, folder, log, sha(log))
+        meta = json.loads(run.stdout)
+        report = json.loads((folder/"review.json").read_text())
+        report["example"]["assertions"][0].pop("platform_simulation")
+        ref.pop("platform_simulation")
+        for name, data in (("review", report), ("references", refs)):
+            path = folder/f"{name}.json"
+            path.write_text(json.dumps(data))
+            meta[name] = sha(path)
+        log.write_text(json.dumps(meta))
+        with pytest.raises(ValueError, match="platform"):
+            check_replay.snapshot(raw, folder, log, sha(log))
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_path_context_requires_both_directory_variants(tmp_path, broken):
+    """萬用字元及已刪除工作目錄的兩種參數都要一致。
+    Require both wildcard and deleted working directory variants to agree."""
+    test = b"""from .conftest import make_exes
+from cmd2.utils import get_exes_in_path
+import pytest, sys, os
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX')
+@pytest.mark.parametrize('dir_name', ['bin*', 'bin?'])
+def test_wild(tmp_path, monkeypatch, dir_name):
+    for cur_dir, exe_name in ((dir_name, 'mytool'), ('bin2', 'decoy')):
+        bin_dir = tmp_path / cur_dir
+        bin_dir.mkdir()
+        make_exes(bin_dir, [exe_name])
+    monkeypatch.setenv('PATH', str(tmp_path / dir_name))
+    assert get_exes_in_path('my') == ['mytool']
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX')
+@pytest.mark.parametrize('unusable_entry', ['', 'relative_bin'])
+def test_removed(tmp_path, monkeypatch, unusable_entry):
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    make_exes(bin_dir, ['mytool'])
+    cwd = tmp_path / 'cwd'
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    cwd.rmdir()
+    monkeypatch.setenv('PATH', os.pathsep.join([str(bin_dir), unusable_entry]))
+    assert get_exes_in_path('my') == ['mytool']
+"""
+    row = replay_files(tmp_path, {
+        "tests/conftest.py": b"""def make_exes(directory, names):
+    for name in names:
+        exe = directory / name
+        exe.touch()
+        exe.chmod(0o755)
+""", "tests/test_utils.py": test, "cmd2/__init__.py": b"",
+        "cmd2/utils.py": f"""import os
+def get_exes_in_path(prefix):
+    paths = os.environ['PATH'].split(os.pathsep)
+    if {broken} and (paths[0].endswith('?') or paths[-1] == 'relative_bin'):
+        return []
+    if len(paths) == 2:
+        try:
+            os.getcwd()
+            return []
+        except FileNotFoundError:
+            pass
+    elif not os.path.exists(os.path.join(os.path.dirname(paths[0]), 'bin2', 'decoy')):
+        return []
+    return [x for x in os.listdir(paths[0]) if x.startswith(prefix) and os.access(os.path.join(paths[0], x), os.X_OK)]
+""".encode()})
+    wild, removed = row["assertions"]
+    assert wild["status"] == removed["status"] == "unsupported_fixture"
+    replay_profiles(tmp_path, [(wild, test, "wildcard-bin"), (removed, test, "removed-cwd")]).check_returncode()
+    refs = json.loads((tmp_path/"after/references.json").read_text())
+    assert len(refs) == (0 if broken else 2)
+    if broken:
+        cases = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"]
+        assert all(c["reason"] == "runtime_error" for c in cases)

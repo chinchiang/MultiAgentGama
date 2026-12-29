@@ -297,7 +297,8 @@ MultiAgentGama/
 │   ├── update_dependencies.py  # 同步工具、掛鉤與雜湊鎖檔
 │   ├── calibration_trial.py  # 分類對照、盲測複核與稽核
 │   ├── check_calibration.py  # 盲測驗收
-│   ├── qualify_projects.py  # 候選專案與上游斷言核對
+│   ├── qualify_projects.py  # 候選專案審查、多版本重播與受限平台模擬
+│   ├── check_replay.py  # 逐筆驗證重播、未結缺口與雙人複核排除紀錄
 │   ├── check_image_scan.py  # 容器公告與例外期限檢查
 │   ├── release_evidence.py      # 發布產物校驗碼及測試環境清單
 │   ├── check_bi_english.py      # bi-english 的判斷：與基準 commit 比對每個 bi() 的英文半，改了或移除的要寫進兩份 CHANGELOG
