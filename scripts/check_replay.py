@@ -12,7 +12,7 @@ import re
 
 from calibration_trial import COLUMNS
 from check_calibration import load, require
-from qualify_projects import fingerprint, image_pair, index_cases, version_skipped
+from qualify_projects import fingerprint, image_pair, index_cases, uses_alternate, validate_alternates, version_skipped
 
 
 def snapshot(raw, folder, log, digest):
@@ -28,6 +28,8 @@ def snapshot(raw, folder, log, digest):
     overrides = meta.get("project_images", {})
     require(image_pair(meta["images"]) and isinstance(overrides, dict) and overrides.keys() <= review.keys()
             and all(map(image_pair, overrides.values())), "images")
+    routes = meta.get("python_alternates", {})
+    validate_alternates(routes, review.keys(), meta["images"], overrides)
     cases = {}
     expected = {}
     trees = set()
@@ -47,6 +49,16 @@ def snapshot(raw, folder, log, digest):
             require(case["status"] in {"matched", "unavailable", "unstable", "disagreement", "isolation_gap",
                                        "unsupported_fixture", "platform_specific", "execution_gap", "staging_gap"},
                     "status")
+            route = routes.get(project)
+            if uses_alternate(case, route):
+                require(case["python_image"] == route["image"] and case["python_version"] == route["version"],
+                        "python_image")
+                if case["status"] == "matched":
+                    require(fingerprint(case["isolated_python_version"]) == fingerprint(route["version"]), "isolation")
+            else:
+                require("python_image" not in case and "isolated_python_version" not in case, "python_image")
+                if route and "skip_python" in case and case["status"] == "matched":
+                    require(case["python_version"] == route["primary"], "primary")
             if case["status"] == "matched":
                 require("reason" not in case and "isolated_reason" not in case, "reason")
                 require(not case.get("requires_authorization") and not case.get("multiple_versions")
@@ -134,12 +146,61 @@ def dispositions(args, results, before, after, prior):
                 digest=args.scope[-1], reviews=args.reviews[-1] if args.reviews else None)
 
 
+def backlog(results, before, after, prior):
+    """逐筆追蹤原始缺口。衝突只計一次，另列執行結果。
+    Follow each original gap once and report execution within conflict groups separately."""
+    items = []
+    groups = set()
+    execution = Counter()
+    for row in results:
+        key = row["assertion_id"]
+        if key not in before or key in prior:
+            continue
+        current = row["current_id"]
+        case = after[current][1] if current is not None else before[key][1]
+        outcome = case.get("reason", case["status"]) if current is not None else None
+        category = row["state"]
+        if category == "withheld":
+            if case.get("exclusion") == "conflicting_reference":
+                category = "conflicting_reference"
+                groups.add((row["project"], case["call_id"]))
+                execution[outcome] += 1
+            else:
+                category = outcome
+        items.append(dict(**row, category=category, execution=outcome, call_id=case["call_id"],
+                          test=case["test"], line=case["line"], function=case["name"], runtime=case["runtime"]))
+    require(len(items) == len(before) - len(prior), "backlog")
+    return dict(total=len(items), remaining=sum(item["state"] != "recovered" for item in items),
+                counts=Counter(item["category"] for item in items), conflict_groups=len(groups),
+                conflict_execution=execution, items=items)
+
+
+def check_image_versions(snapshots):
+    """同一個映像摘要只能對應一個實測 Python 版本。
+    Bind each Python image digest to one measured version across both snapshots."""
+    seen = {}
+
+    def bind(image, version):
+        require(fingerprint(seen.setdefault(image, version)) == fingerprint(version), "python_version")
+
+    for meta, cases in snapshots:
+        overrides = meta.get("project_images", {})
+        for project, route in meta.get("python_alternates", {}).items():
+            bind(overrides.get(project, meta["images"])[0], route["primary"])
+            bind(route["image"], route["version"])
+        for project, case in cases.values():
+            if "python_version" in case:
+                require(case["runtime"] == "python" and "skip_python" in case, "python_version")
+                bind(case.get("python_image", overrides.get(project, meta["images"])[0]), case["python_version"])
+
+
 def compare(args):
     raw = Path(args.registry).read_bytes()
     old, trees, before, prior = snapshot(raw, *args.before)
     new, current, after, refs = snapshot(raw, *args.after)
     require(prior and new["baseline"] == old["review"] and old["pins"] == new["pins"]
             and old["versions"] == new["versions"], "baseline")
+    check_image_versions(((old, before), (new, after)))
     results = []
     linked = repaired(before, after, prior)
     for key in sorted((before.keys() | after.keys()) - set(linked.values())):
@@ -158,6 +219,10 @@ def compare(args):
             require(resources.items() <= refs[key].get("resources", {}).items(), "resources")
         if key in before and key in after:
             require(after[key][0] == project, "project")
+            previous = before[key][1]
+            for guard in ("skip_python", "multiple_versions", "requires_authorization"):
+                if guard in previous:
+                    require(previous[guard] == after[key][1].get(guard), "guard")
             fields = ("runtime", "module", "root", "required", "distribution", "construct")
             require(all(fingerprint(before[key][1].get(field)) == fingerprint(after[key][1].get(field))
                         for field in fields), "target")
@@ -166,9 +231,13 @@ def compare(args):
     counts = Counter(x["state"] for x in results)
     require(args.scope or not args.reviews, "scope")
     if args.reviews:
-        require(all(old.get(k) == new.get(k) for k in ("images", "project_images", "built_assets")), "environment")
+        require(all(old.get(k) == new.get(k) for k in ("images", "project_images", "built_assets", "python_alternates")), "environment")
         require(not (counts["lost"] or counts["regressed"] or trees - current), "regression")
     extra = {"scope": dispositions(args, results, before, after, prior)} if args.scope else {}
+    if args.backlog:
+        extra["backlog"] = backlog(results, before, after, prior)
+    if old.get("python_alternates") or new.get("python_alternates"):
+        extra["python_alternates"] = [old.get("python_alternates", {}), new.get("python_alternates", {})]
     return dict(**extra, passed=not (counts["lost"] or counts["regressed"] or trees - current),
                 counts=counts, reference_counts=[len(prior), len(refs)], lost_trees=sorted(trees - current), before=args.before[-1], after=args.after[-1],
                 images=[old["images"], new["images"]],
@@ -188,6 +257,7 @@ def main():
     parser.add_argument("registry")
     parser.add_argument("before", nargs=3)
     parser.add_argument("after", nargs=3)
+    parser.add_argument("--backlog", action="store_true")
     parser.add_argument("--scope", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--reviews", nargs=2, metavar=("JSON", "SHA256"))
     try:

@@ -3923,3 +3923,176 @@ expect(matchImportsToPreloadMarkers('x', [])).toEqual([])
     })
     case, = row["assertions"]
     assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_pinned_python_alternate_only_for_skipped_cases(tmp_path, monkeypatch, capsys):
+    """只切換版本不相容的呼叫。 Switch only calls blocked by the primary version."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects as app
+
+    primary, node, alternate = ["sha256:" + h * 64 for h in "abc"]
+    table, pins = sample(tmp_path, {
+        "lib.py": b"def echo(n): return n",
+        "test_lib.py": b"""import sys, pytest, os
+from lib import echo
+@pytest.mark.skipif(sys.version_info < (3, 13), reason='future')
+def test_new():
+    assert echo(1) == 1
+    assert echo(2) == 2
+@pytest.mark.skipif(sys.version_info >= (3, 13), reason='legacy')
+def test_current():
+    assert echo(3) == 3
+@pytest.mark.skipif(os.getenv('OPENAI_API_KEY', None) is None, reason='key')
+@pytest.mark.skipif(sys.version_info < (3, 13), reason='future')
+def test_secret():
+    assert echo(4) == 4
+def test_bad():
+    assert echo(5) == 6
+""",
+    })
+    route = {"image": alternate, "primary": [3, 12], "version": [3, 13]}
+    mapping = tmp_path / "alternates.json"
+    mapping.write_text(json.dumps({"example": route}))
+    calls = []
+
+    def observe(root, image, runtime, count):
+        args = [item["args"] for item in json.loads((root/"inputs.json").read_text())]
+        calls.append((image, args))
+        return args
+
+    monkeypatch.setattr(app, "observe", observe)
+    versions = {primary: [3, 12], alternate: [3, 13]}
+    monkeypatch.setattr(app, "image_python", versions.get)
+    output = tmp_path / "output"
+    monkeypatch.setattr(sys, "argv", ["qualify_projects.py", str(table), sha(table), str(pins), sha(pins),
+                        str(tmp_path), str(output), "--execute", primary, node, "--python-alternates",
+                        str(mapping), sha(mapping)])
+    assert app.main() == 0
+    meta = json.loads(capsys.readouterr().out)
+    assert meta["python_alternates"] == {"example": route}
+    assert meta["reference_count"] == 3
+    a, b, current, secret, bad = json.loads((output/"review.json").read_text())["example"]["assertions"]
+    for case in (a, b):
+        assert case["python_image"] == alternate
+        assert case["python_version"] == case["isolated_python_version"] == [3, 13]
+        assert case["status"] == case["isolated_status"] == "matched"
+    assert calls.count((alternate, [[1], [2]])) == 2
+    assert all(calls.count((alternate, [[n]])) == 2 for n in (1, 2))
+    assert current["python_version"] == [3, 12] and "python_image" not in current
+    assert secret["reason"] == "authorization_required" and bad["status"] == "disagreement"
+    assert all((image == alternate) == (arg[0] in (1, 2)) and arg != [4] for image, args in calls for arg in args)
+    calls.clear()
+    sys.argv[6] = str(tmp_path / "wrong-version")
+    versions[alternate] = [3, 12]
+    assert app.main() == 2 and not calls
+
+
+@pytest.mark.parametrize("mode", ["undeclared", "incompatible", "isolation", "unguarded", "primary"])
+def test_replay_rejects_unverified_alternate(tmp_path, mode):
+    image = "sha256:" + "c"*64
+
+    def mutate(report, refs):
+        case = report["assertions"][1]
+        case.update(skip_python=["<", 3, 13], python_version=[3, 13],
+                    isolated_python_version=[3, 11] if mode == "isolation" else [3, 13], python_image=image)
+        if mode == "unguarded":
+            del case["skip_python"]
+        refs[case["assertion_id"]].update(case)
+
+    result = replay_pair(tmp_path)({0, 1}, mutate)
+    if mode != "undeclared":
+        log = tmp_path / "after/meta.json"
+        meta = json.loads(log.read_text())
+        meta["python_alternates"] = {"example": dict(image=image, primary=[3, 14] if mode == "primary" else [3, 12],
+                                                   version=[3, 11] if mode == "incompatible" else [3, 13])}
+        log.write_text(json.dumps(meta))
+        result = subprocess.run([*result.args[:-1], sha(log)], capture_output=True, text=True)
+    assert result.returncode == 2 and "invalid" in json.loads(result.stdout)
+
+
+def test_windows_only_guards_are_not_semantic_disagreements(tmp_path):
+    row = replay_files(tmp_path, {
+        "lib.py": b"def f(value): return value",
+        "test_lib.py": b"""import platform, pytest, unittest, sys
+from lib import f
+@pytest.mark.skipif(platform.system() != 'Windows', reason='Windows path')
+def test_windows():
+    assert f('windows') == 'other'
+@unittest.skipUnless(sys.platform.startswith('win'), 'Windows drives')
+def test_drive():
+    assert f('drive') == 'other'
+@pytest.mark.skipif(platform.system() == 'Windows', reason='Unix')
+def test_other():
+    assert f('unix') == 'other'
+""",
+    })
+    windows, drive, unix = row["assertions"]
+    for case in (windows, drive):
+        assert case["status"] == "platform_specific" and case["platform_scope"] == "win32"
+        assert "observations" not in case
+    assert unix["status"] == "disagreement"
+
+
+def test_replay_backlog_separates_conflicts_from_execution(tmp_path):
+    """即使其中一票吻合也要保留整組衝突。 Keep every conflict member even when one value matches."""
+    import shutil
+
+    if not shutil.which("docker"):
+        pytest.skip("Docker unavailable")
+    images = []
+    for tag in ("vibeharness-sandbox:latest", "vibeharness-sandbox-node:latest"):
+        info = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", tag], capture_output=True, text=True)
+        if info.returncode:
+            pytest.skip("Docker image unavailable")
+        images.append(info.stdout.strip())
+    table, pins = sample(tmp_path, {
+        "m.py": b"def f(x): return x",
+        "test_m.py": b"""from m import f
+def test_f():
+    assert f(1) == 1
+    assert f(2) == 2
+    assert f(2) == 3
+    assert f(4) == 5
+""",
+    })
+    scripts = Path(__file__).parents[1] / "scripts"
+    args = [sys.executable, str(scripts/"check_replay.py"), str(table)]
+    baseline = []
+    for name in ("before", "after"):
+        folder = tmp_path/name
+        log = tmp_path/(name+".json")
+        cmd = [sys.executable, str(scripts/"qualify_projects.py"), str(table), sha(table), str(pins), sha(pins),
+               str(tmp_path), str(folder), "--execute", *images, *baseline]
+        log.write_bytes(subprocess.check_output(cmd))
+        args.extend([str(folder), str(log), sha(log)])
+        baseline = ["--baseline", str(folder/"review.json"), sha(folder/"review.json")]
+    result = json.loads(subprocess.check_output([*args, "--backlog"]))
+    assert result["passed"] and result["reference_counts"] == [1, 1]
+    backlog = result["backlog"]
+    assert backlog["total"] == backlog["remaining"] == 3
+    assert backlog["counts"] == {"conflicting_reference": 2, "disagreement": 1}
+    assert backlog["conflict_groups"] == 1
+    assert backlog["conflict_execution"] == {"matched": 1, "disagreement": 1}
+    assert len({i["assertion_id"] for i in backlog["items"]}) == 3
+
+
+def test_replay_rejects_version_changes_on_identical_image(tmp_path):
+    def change(report, refs):
+        case = report["assertions"][1]
+        case.update(skip_python=["<", 3, 13], python_version=[3, 13])
+        refs[case["assertion_id"]].update(case)
+
+    result = replay_pair(tmp_path)({0, 1}, change)
+    before, after = tmp_path/"before", tmp_path/"after"
+    report = json.loads((before/"review.json").read_text())
+    report["example"]["assertions"][1].update(status="unavailable", reason="python_version",
+        skip_python=["<", 3, 13], python_version=[3, 12])
+    (before/"review.json").write_text(json.dumps(report))
+    for folder, key in [(before, "review"), (after, "baseline")]:
+        meta = json.loads((folder/"meta.json").read_text())
+        meta[key] = sha(before/"review.json")
+        (folder/"meta.json").write_text(json.dumps(meta))
+    args = list(result.args)
+    args[-4], args[-1] = sha(before/"meta.json"), sha(after/"meta.json")
+    rejected = subprocess.run(args, capture_output=True, text=True)
+    assert rejected.returncode == 2 and "invalid" in json.loads(rejected.stdout)

@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Support pinned alternate Python versions for upstream version guards, recognize additional Windows-only tests and track every baseline gap independently of review scope.
 - Replay declared connectivity and lexer setup, provider callbacks, TypeScript project inventories, scoped workspace aliases and template-only icons in offline qualification.
 - Add scoped replay decisions with expiring two-reviewer exclusions for incompatible Python versions. Verify declared offline fixtures and keep missing authorization open.
 - Preserve unresolved Node call conflicts in the baseline when inferring additional environment settings.

@@ -826,12 +826,13 @@ def python_cases(text, paths):
                         fixture = checker_fixture(fn, start)
                     if source == "wn/__init__.py" and package == "wn":
                         fixture = database_fixture(fn, start) or fixture
-                    if any(isinstance(d, ast.Call) and ast.unparse(d.func) == "pytest.mark.skipif"
-                           and len(d.args) == 1 and ast.unparse(d.args[0]) == "sys.platform != 'win32'"
-                           for d in fn.decorator_list):
-                        windows_only = True
-                    else:
-                        windows_only = False
+                    windows_only = any(
+                        isinstance(d, ast.Call) and d.args and (
+                            (ast.unparse(d.func) == "pytest.mark.skipif" and len(d.args) == 1
+                             and ast.unparse(d.args[0]) in ("sys.platform != 'win32'", "platform.system() != 'Windows'"))
+                            or (ast.unparse(d.func) == "unittest.skipUnless" and len(d.args) in (1, 2)
+                                and ast.unparse(d.args[0]) == "sys.platform.startswith('win')"))
+                        for d in fn.decorator_list)
                     *inputs, value = [literal(n, scope=scope) for n in nodes]
                     args = inputs[:len(target.args)]
                     kwargs = dict(zip(names, inputs[len(args):], strict=True))
@@ -3107,6 +3108,46 @@ def version_skipped(case):
     return (version < [major, minor]) == (op == "<")
 
 
+def validate_alternates(routes, projects, images, overrides):
+    """驗證每個專案的主要及替代版本。 Check the primary and alternate version declarations."""
+    require(isinstance(routes, dict) and routes.keys() <= projects, "python_alternates")
+    for key, route in routes.items():
+        require(isinstance(route, dict) and route.keys() == {"primary", "version", "image"}
+                and isinstance(route["image"], str) and re.fullmatch(r"sha256:[0-9a-f]{64}", route["image"])
+                and route["image"] not in overrides.get(key, images), "python_image")
+        for version in (route["primary"], route["version"]):
+            require(isinstance(version, list) and len(version) == 2 and all(type(v) is int for v in version)
+                    and version[0] == 3 and 0 <= version[1] <= 99, "python_version")
+        require(route["primary"] != route["version"], "python_version")
+
+
+def uses_alternate(case, route):
+    if (not route or case["runtime"] != "python" or "skip_python" not in case
+            or case.get("multiple_versions") or case.get("requires_authorization")):
+        return False
+    return (version_skipped(dict(case, python_version=route["primary"]))
+            and not version_skipped(dict(case, python_version=route["version"])))
+
+
+def replay_project(archive, files, cases, images, built, route):
+    """按上游版本條件分流，批次與單獨重播使用同一映像。
+    Route by upstream version guards and keep each batch and isolation on the same image."""
+    primary, alternate = [], []
+    for case in cases:
+        if uses_alternate(case, route):
+            case["python_image"] = route["image"]
+            alternate.append(case)
+        else:
+            primary.append(case)
+    if primary:
+        replay(archive, files, primary, images, built)
+        verify_isolated(archive, files, primary, images, built)
+    if alternate:
+        selected = [route["image"], images[1]]
+        replay(archive, files, alternate, selected, built)
+        verify_isolated(archive, files, alternate, selected, built)
+
+
 def replay(archive, files, cases, images, built=None):
     """整批掛載失敗或輸出無效時按來源與函式拆開，維持原有資源限制。
     Retry staging failures and invalid batch output by source and function without increasing resource limits."""
@@ -3658,7 +3699,10 @@ def verify_isolated(archive, files, cases, images, built=None):
             continue
         single = dict(case, status="unexecuted")
         del single["observations"]
+        single.pop("python_version", None)
         replay(archive, files, [single], images, built)
+        if "python_image" in case:
+            case["isolated_python_version"] = single.get("python_version")
         case["isolated_status"] = single["status"]
         if "reason" in single:
             case["isolated_reason"] = single["reason"]
@@ -3780,6 +3824,15 @@ def review(args):
     overrides = load(*args.project_images) if args.project_images else {}
     require(isinstance(overrides, dict) and overrides.keys() <= pins.keys()
             and (not args.project_images or args.execute) and all(map(image_pair, overrides.values())), "images")
+    routes = load(*args.python_alternates) if args.python_alternates else {}
+    require(not args.python_alternates or (args.execute and routes), "python_alternates")
+    validate_alternates(routes, pins.keys(), args.execute, overrides)
+    probed = {}
+    for key, route in routes.items():
+        for image, version in ((overrides.get(key, args.execute)[0], route["primary"]), (route["image"], route["version"])):
+            if image not in probed:
+                probed[image] = image_python(image)
+            require(probed[image] == version, "python_version")
     versions = load(*args.versions) if args.versions else {}
     require(isinstance(versions, dict) and versions.keys() <= pins.keys(), "versions")
     applied = set()
@@ -3838,8 +3891,7 @@ def review(args):
                                 require(not files.keys() & built.keys() and any(
                                     c["runtime"] == "node" for c in result["assertions"]), "assets")
                                 staged.add(key)
-                            replay(archive, files, result["assertions"], images, built)
-                            verify_isolated(archive, files, result["assertions"], images, built)
+                            replay_project(archive, files, result["assertions"], images, built, routes.get(key))
                         except (OSError, RuntimeError, ValueError):
                             blockers.append("execution_gap")
         except (ValueError, OSError, RuntimeError, zipfile.BadZipFile, EOFError):
@@ -3859,7 +3911,8 @@ def review(args):
         result["eligible"] = not result["blockers"]
     digest = dump(folder / "review.json", reports)
     refs = dump(folder / "references.json", references)
-    return dict(images=args.execute, project_images=overrides, built_assets=args.built_assets[1] if assets else None,
+    return dict(images=args.execute, project_images=overrides, **({"python_alternates": routes} if routes else {}),
+                built_assets=args.built_assets[1] if assets else None,
                 versions=args.versions[1] if args.versions else None,
                 baseline=args.baseline[1] if args.baseline else None,
                 references=refs, reference_count=len(references),
@@ -3874,6 +3927,7 @@ def main():
     for name in ("registry", "registry_sha", "pins", "pins_sha", "archives", "output"):
         parser.add_argument(name)
     parser.add_argument("--built-assets", nargs=2, metavar=("JSON", "SHA256"))
+    parser.add_argument("--python-alternates", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--project-images", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--versions", nargs=2, metavar=("JSON", "SHA256"))
     parser.add_argument("--baseline", nargs=2, metavar=("REVIEW", "SHA256"))
