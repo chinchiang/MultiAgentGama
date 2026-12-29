@@ -2837,7 +2837,7 @@ function coverageCommands(c, cleanup) {
     sync();
     return () => listed === 1 && compiled === 1;
 }
-function bundleTypescript(source) {
+async function bundleTypescript(source) {
     const entry = '/trial/'+source;
     if (bundles.has(entry)) return bundles.get(entry);
     const alias = {};
@@ -2852,7 +2852,18 @@ function bundleTypescript(source) {
     const old = process.env.GOMAXPROCS;
     try {
         process.env.GOMAXPROCS = '1';
-        const result = require('/node_modules/esbuild').buildSync({
+        const esbuild = require('/node_modules/esbuild');
+        const result = await esbuild.build({
+            plugins:[{name:'source-url',setup(build) {
+                build.onLoad({filter:/^[/]trial[/].*[.]ts$/}, async ({path})=>{
+                    const text = fs.readFileSync(path,'utf8');
+                    if (!text.includes('import.meta.url')) return;
+                    const url = require('node:url').pathToFileURL(path).href;
+                    const result = await esbuild.transform(text,{loader:'ts',target:'node22',sourcefile:path,
+                        define:{'import.meta.url':JSON.stringify(url)}});
+                    return {contents:result.code,loader:'js',resolveDir:require('node:path').dirname(path)};
+                });
+            }}],
             entryPoints:[entry], write:false, bundle:true, packages:'external', platform:'node',
             format:'cjs', alias, logLevel:'silent', target:'node22', tsconfigRaw:{},
         });
@@ -3181,7 +3192,7 @@ function valid(x, depth=0, structuralMap=false) {
             }
             let mod;
             if (['other-config','test-id'].includes(c.fixture.profile)) mod = await import('/trial/'+c.source+'?compile');
-            else if (entries.includes(c.source)) mod = bundleTypescript(c.source);
+            else if (entries.includes(c.source)) mod = await bundleTypescript(c.source);
             else try {
                 mod = useCommonJS('file:///trial/'+c.source) ? require('/trial/'+c.source) : await import('/trial/' + c.source);
             }

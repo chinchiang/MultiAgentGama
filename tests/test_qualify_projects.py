@@ -4312,3 +4312,21 @@ def test_npm_proxy_does_not_request_package_commands(monkeypatch):
     case = dict(name="getProxyForUrl", source="lib/helpers/proxyFromEnv.js", context=["a"*64, "npm-proxy"])
     fixture = qualify_projects.context_fixture(None, {}, case)
     assert fixture["env"] == {"npm_config_proxy": "http://npm.local:1"} and "azure" not in fixture
+
+
+def test_ts_bundle_preserves_each_module_url(tmp_path):
+    """打包後子模組仍用自己的網址解析相對路徑。
+    Preserve each bundled module's own URL for relative resolution."""
+    import os
+    image = os.environ.get("VIBEHARNESS_QUALIFY_BUNDLE_IMAGE")
+    if not image:
+        pytest.skip("Optional bundler image unavailable")
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "nested/value.ts": b"export const base = new URL('./data', import.meta.url).pathname;",
+        "calc.ts": b"""import {base} from './nested/value';
+export function paths(){return [base, new URL('./data', import.meta.url).pathname]}""",
+        "test.ts": b"import {paths} from './calc';\nexpect(paths()).toEqual(['/trial/nested/data','/trial/data']);",
+    }, image)
+    case, = report["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"

@@ -69,7 +69,7 @@ Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*`
 可搭配 `--execute` 指定 `--project-images JSON SHA256`，以專案群組對應兩個可信任映像識別碼的陣列（依序為 Python、Node）。未指定的專案使用預設映像。原生擴充須在隔離環境從相符的來源及鎖檔建置，放入可信任 Python 映像的 `/opt/replay-native/<commit>/<package>/`。僅在一般匯入找不到子模組時查找擴充。Python 診斷輸出不參與答案比對。
 需要預先建置的 Node 檔案時，可加上 `--built-assets JSON SHA256`，各群組對應 `{"commit":"<commit>","files":{"dist/client.mjs":"<sha256>"}}`。檔案放在清單旁，以小寫 SHA-256 命名。限 dist 下的 js、mjs 或 cjs，每群組至多 16 個，每檔至多 2 MiB，合計至多 64 MiB。另核對建置來源，禁止覆寫封存檔。重播支援部分 CommonJS 設定、tsdown 套件版本注入、靜態相對匯入的 JSON 及固定 CPU 數量替身。仍須人工核對建置等效性。
 Node 重播將一般標準輸出寫入導向診斷通道。可辨識特定的單次 pnpm 模擬、服務套件清單、PDF.js 函式庫旗標、代理程序建構及單次檔案變更。這些結果只驗證模擬條件下的個別斷言。遇到函式層級的 `pytest.mark.skipif(sys.platform != "win32", ...)`，Linux 重播標為 `platform_specific`。唯一例外是經語法及執行時程式碼核對、在非 None 分支直接回傳明確整數引數的函式，標為 `platform_scope=independent_return`。此結果不證明 Windows 相容性。
-若受信任的 Node 映像含有 `/opt/replay-bundle/<commit>.json`，可列出至多 32 個專案內的 TypeScript 入口路徑（JSON 陣列）。使用映像內釘選的 esbuild 在隔離容器中將指定入口打包為記憶體內的 CommonJS，單檔輸出上限 8 MiB。另支援特定的前端路徑別名、Vite 掛載點、環境設定層及 Python 測試設定。請核對打包語意和相依版本，模擬的環境與服務不提供線上服務驗證。
+若受信任的 Node 映像含有 `/opt/replay-bundle/<commit>.json`，可列出至多 32 個專案內的 TypeScript 入口路徑（JSON 陣列）。使用映像內釘選的 esbuild 在隔離容器中將指定入口打包為記憶體內的 CommonJS，單檔輸出上限 8 MiB。另支援特定的前端路徑別名、Vite 掛載點、環境設定層及 Python 測試設定。請核對打包語意和相依版本，模擬的環境與服務不提供線上服務驗證。針對含有 `import.meta.url` 的本機 TypeScript 檔案，esbuild 在打包前代入各檔案在容器內的網址。
 保留基準中尚未解決的 Node 呼叫衝突，避免個別補上環境設定時拆散同組斷言。
 執行 `python scripts/check_replay.py REGISTRY OLD OLD_LOG OLD_SHA NEW NEW_LOG NEW_SHA`。OLD 和 NEW 是輸出目錄，LOG 是各次摘要檔。結束碼 0 表示無退步，1 表示遺失樹、斷言或既有答案，2 表示證據無效。逐筆結果記錄保留、退步、恢復、未採用、新增與遺失。只允許原本未通過、沒有衝突且能唯一配對的案例補上前置設定。既有答案須保留相同識別碼、資源及兩次批次與兩次獨立觀察。此檢查無法證明執行紀錄的來源，也不授予正式保留組資格。
 
