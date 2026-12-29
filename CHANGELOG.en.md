@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Add scoped replay decisions with expiring two-reviewer exclusions for incompatible Python versions. Verify declared offline fixtures and keep missing authorization open.
 - Preserve unresolved Node call conflicts in the baseline when inferring additional environment settings.
 - Extend candidate replay with TypeScript path resolution, revision-scoped isolated bundling, CommonJS object methods and bounded configuration fixtures.
 - Separate Node replay logs from results, support bounded process and event mocks and PDF.js library flags, and withhold platform-dependent assertions explicitly restricted to Windows.

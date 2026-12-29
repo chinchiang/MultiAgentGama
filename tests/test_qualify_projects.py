@@ -3323,3 +3323,354 @@ try {
     owner, other, mode = report["assertions"]
     assert owner["call_id"] == other["call_id"]
     assert mode["fixture"]["layers"] == {"provider": {"MODE": "local"}}
+
+
+def test_python_replay_checks_image_version_and_authorization_before_import(tmp_path):
+    row = replay_files(tmp_path, {
+        "lib.py": b"def echo(n): return n",
+        "test_lib.py": b"""import sys, pytest, os
+from lib import echo
+@pytest.mark.skipif(sys.version_info < (3, 99), reason='future')
+def test_new():
+    assert echo(1) == 1
+@pytest.mark.skipif(sys.version_info >= (3, 0), reason='legacy')
+def test_old():
+    assert echo(2) == 2
+@pytest.mark.skipif(sys.version_info < (3, 0), reason='ok')
+def test_current():
+    assert echo(3) == 3
+@pytest.mark.skipif(os.getenv('OPENAI_API_KEY', None) is None, reason='credentials')
+def test_key():
+    assert echo(4) == 4
+""",
+    })
+    new, old, current, key = row["assertions"]
+    assert new["reason"] == old["reason"] == "python_version"
+    assert new["python_version"] == old["python_version"]
+    assert new["python_version"][0] == 3
+    assert new["skip_python"] == ["<", 3, 99]
+    assert current["isolated_status"] == "matched"
+    assert key["reason"] == "authorization_required"
+    assert all("observations" not in c for c in (new, old, key))
+
+
+@pytest.mark.parametrize("mode", ["pending", "approved", "expired", "duplicate", "stale", "credentials", "error",
+                                  "wrong_version", "prior", "conflict", "spoof", "image", "bad_date", "unlisted"])
+def test_exclusion_decisions_never_credit_or_hide_missing_votes(tmp_path, mode):
+    from datetime import date, timedelta
+
+    def mutate(report, refs):
+        case = report["assertions"][1]
+        case.update(status="unavailable", reason="python_version", skip_python=["<", 3, 13], python_version=[3, 12])
+        if mode == "credentials":
+            case.update(reason="authorization_required", requires_authorization=True)
+            del case["skip_python"], case["python_version"]
+        if mode == "error":
+            case.update(reason="runtime_error")
+            del case["skip_python"], case["python_version"]
+        if mode == "wrong_version":
+            case["python_version"] = [3, 13]
+        if mode == "conflict":
+            case["exclusion"] = "conflicting_reference"
+        if mode == "spoof":
+            case["observations"] = ["a" * 64] * 2
+
+    base = replay_pair(tmp_path)({0}, mutate)
+    if mode == "image":
+        log = tmp_path / "after/meta.json"
+        data = json.loads(log.read_text())
+        data["images"][0] = "sha256:" + "f" * 64
+        log.write_text(json.dumps(data))
+        base.args[-1] = sha(log)
+    cases = json.loads((tmp_path / "after/review.json").read_text())["example"]["assertions"]
+    key = cases[int(mode != "prior")]["assertion_id"]
+    scope = tmp_path / "scope.json"
+    scope.write_text(json.dumps(dict(baseline=sha(tmp_path / "before/meta.json"), assertions=[key],
+                                     reviewers=["alice", "bob"])))
+    args = [*base.args, "--scope", str(scope), sha(scope)]
+    if mode != "pending":
+        record = dict(reason="python_version", reviewers=["alice", "alice" if mode == "duplicate" else "bob"],
+                      expires=str(date.today() + timedelta(days=-2 if mode == "expired" else 5)))
+        if mode == "bad_date":
+            record["expires"] = "20991231"
+        if mode == "unlisted":
+            record["reviewers"] = ["alice", "carol"]
+        review = tmp_path / "decisions.json"
+        review.write_text(json.dumps(dict(scope=sha(scope), after="0"*64 if mode == "stale" else sha(tmp_path / "after/meta.json"),
+                                          decisions={key: record})))
+        args.extend(["--reviews", str(review), sha(review)])
+    result = subprocess.run(args, capture_output=True, text=True)
+    data = json.loads(result.stdout)
+    if mode not in ("pending", "approved"):
+        assert result.returncode == 2 and "invalid" in data
+        return
+    assert result.returncode == 0 and data["passed"]
+    assert data["counts"] == {"withheld": 1, "retained": 1}
+    assert data["scope"]["total"] == 1
+    assert data["scope"]["decisions"][key] == ("excluded" if mode == "approved" else "pending_review")
+
+
+def test_cli_external_output_uses_only_declared_patch(tmp_path):
+    row = replay_files(tmp_path, {
+        "netplan_cli/__init__.py": b"",
+        "netplan_cli/cli/__init__.py": b"",
+        "netplan_cli/cli/utils.py": b"""from netplan import NetDefinition, NetplanException, NetplanValidationException, NetplanParserException
+import subprocess
+def nmcli_out(args): raise RuntimeError()
+def nm_get_connection_for_interface(dev):
+    if dev == "skip": return 'wifi'
+    return nmcli_out([dev]).split()[1]
+def _get_permanent_macaddress(dev):
+    return subprocess.check_output(['ethtool','-P',dev]).decode().split(': ')[1]
+""",
+        "tests/test_utils.py": b"""import netplan_cli.cli.utils as utils
+from unittest.mock import patch
+class Test:
+    @patch('netplan_cli.cli.utils.nmcli_out')
+    def test_nm(self, nmcli):
+        nmcli.return_value = 'CONNECTION \\nwifi   \\n'
+        out = utils.nm_get_connection_for_interface('wlan0')
+        self.assertEqual(out, 'wifi')
+    @patch('netplan_cli.cli.utils.nmcli_out')
+    def test_unused(self, nmcli):
+        nmcli.return_value = 'CONNECTION \\nwifi   \\n'
+        self.assertEqual(utils.nm_get_connection_for_interface('skip'), 'wifi')
+    @patch('subprocess.check_output')
+    def test_mac(self, subp):
+        subp.return_value = b'Permanent address: not set'
+        self.assertEqual(utils._get_permanent_macaddress('eth0'), 'not set')
+""",
+    })
+    nm, unused, mac = row["assertions"]
+    assert nm["status"] == mac["status"] == "matched"
+    assert nm["isolated_status"] == mac["isolated_status"] == "matched"
+    assert unused["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("guard", [dict(requires_authorization=True), dict(skip_python=["<", 3, 13], python_version=[3, 12])])
+def test_replay_rejects_skipped_success(tmp_path, guard):
+    def mutate(report, refs):
+        case = report["assertions"][1]
+        case.update(guard)
+        refs[case["assertion_id"]].update(guard)
+
+    assert replay_pair(tmp_path)({0, 1}, mutate).returncode == 2
+
+
+def test_recorded_http_requires_exact_request_and_asset(tmp_path):
+    row = replay_files(tmp_path, {
+        "nvdlib/__init__.py": b"""import requests
+def searchCVE(cveId):
+    return requests.get('https://services.nvd.nist.gov/rest/json/cves/2.0?cveId='+cveId).json()['items']
+""",
+        "tests/data/CVE-2000-1000.json": b'{"items":["reported"]}',
+        "tests/test_search.py": b"""import nvdlib
+def mock_nvd(bad_json=False):
+    this_file_dir = Path(__file__).resolve().parent
+    for url, response_file in [('https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2000-1000',
+                               'data/CVE-2000-1000.json')]:
+        response_file_path = os.path.join(this_file_dir, response_file)
+        with open(response_file_path) as _f:
+            responses.add(responses.GET, url, json=json.load(_f))
+
+@responses.activate
+def test_record():
+    mock_nvd()
+    assert nvdlib.searchCVE(cveId='CVE-2000-1000')[0] == 'reported'
+
+@responses.activate
+def test_missing():
+    mock_nvd()
+    assert nvdlib.searchCVE(cveId='CVE-2000-2000')[0] == 'reported'
+""",
+    })
+    good, bad = row["assertions"]
+    assert good["status"] == good["isolated_status"] == "matched"
+    assert list(good["resources"]) == ["tests/data/CVE-2000-1000.json"]
+    assert bad["status"] == "unavailable" and "fixture" not in bad
+
+
+def test_local_extension_runs_through_plugin_api(tmp_path):
+    row = replay_files(tmp_path, {
+        "src/index.js": b"""class Item {}
+function dayjs() { return new Item() }
+dayjs.extend = (plugin, opt) => plugin(opt, Item, dayjs)
+export default dayjs
+""",
+        "test/plugin.test.js": b"""import dayjs from '../src'
+const testPlugin = (o, c, d) => {
+  c.prototype.newApi = () => ('first')
+  d.newFunc = () => ('second')
+}
+const testPluginWithConfig = (o, c) => {
+  c.prototype.newApiWithConfig = () => (`prefix ${o || ''}`)
+}
+dayjs.extend(testPlugin)
+dayjs.extend(testPluginWithConfig, 'suffix')
+expect(dayjs().newApi()).toBe('first')
+expect(dayjs().newApiWithConfig()).toBe('wrong')
+""",
+    })
+    first, second = row["assertions"]
+    assert first["status"] == first["isolated_status"] == "matched"
+    assert second["status"] == "disagreement"
+
+
+def test_pdf_library_requires_shared_exports(tmp_path):
+    files = {
+        "web/pdf_history.js": b"""import { updateUrlHash } from "pdfjs-lib";
+const event = PDFJSDev.eval("INTERNAL_EVT");
+export function isDestHashesEqual(a,b) { return event.length === 36 && updateUrlHash(a) === b }
+""",
+        "web/event_utils.js": b'import { createPromiseCapability, makeSet } from "pdfjs-lib";',
+        "web/ui_utils.js": b'if (PDFJSDev.test("LIB") && typeof document === "undefined") {}',
+        "src/shared/util.js": b'export function updateUrlHash(a){return a.trim()}',
+        "gulpfile.mjs": b"const defines = { ...DEFINES, GENERIC: true, LIB: true }; const x = { INTERNAL_EVT: crypto.randomUUID(), };",
+        "test/unit/pdf_history_spec.js": b"""import { isDestHashesEqual } from "../../web/pdf_history.js";
+expect(isDestHashesEqual(" a","a")).toBe(true);
+""",
+    }
+    for name in ("missing", "verified"):
+        folder = tmp_path / name
+        folder.mkdir()
+        files["src/pdf.js"] = (b'import { updateUrlHash, createPromiseCapability, makeSet } from "./shared/util.js";'
+                               + (b'export { updateUrlHash, createPromiseCapability, makeSet };' if name == "verified" else b''))
+        case, = replay_files(folder, files)["assertions"]
+        if name == "verified":
+            assert case["status"] == case["isolated_status"] == "matched"
+        else:
+            assert "fixture" not in case and case["status"] == "unavailable"
+
+
+def test_declared_fetch_response_must_be_consumed(tmp_path):
+    base = "packages/better-auth/src/plugins/haveibeenpwned/"
+    row = replay_files(tmp_path, {
+        base+"index.ts": b"""export async function isPasswordCompromised(s) {
+  if (s === 'unused') return false;
+  const res = await fetch('https://api.pwnedpasswords.com/range/ABCDE');
+  return (await res.text()).length === 0;
+}
+""",
+        base+"haveibeenpwned.test.ts": b"""import { isPasswordCompromised } from "./index";
+vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response("00000000000000000000000000000000000:1\\n", {
+        status: 200,
+    }),
+);
+await expect(isPasswordCompromised("sample")).resolves.toBe(false);
+vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response("00000000000000000000000000000000000:1\\n", {
+        status: 200,
+    }),
+);
+await expect(isPasswordCompromised("unused")).resolves.toBe(false);
+""",
+    })
+    used, unused = row["assertions"]
+    assert used["status"] == used["isolated_status"] == "matched"
+    assert unused["status"] == "unavailable"
+
+
+def test_state_invalidation_requires_seeded_cache(tmp_path):
+    row = replay_files(tmp_path, {
+        "mutmut/__init__.py": b"",
+        "mutmut/state.py": b"""from types import SimpleNamespace
+def reset_state():
+    global cache
+    cache = SimpleNamespace(duration_by_test={}, tests_by_mangled_function_name={})
+def state(): return cache
+""",
+        "mutmut/configuration.py": b"""class ProcessIsolation: FORK = 1
+class ForkServerWarmup: COLLECT = 1
+class Config:
+    def __init__(self, **kwargs): self.options = kwargs
+    def config_fingerprint(self): return self.options['pytest_add_cli_args']
+""",
+        "mutmut/mutation/__init__.py": b"",
+        "mutmut/mutation/data.py": b"""class SourceFileMutationData:
+    def __init__(self, path): self.meta_path = path.with_suffix('.meta')
+    def save(self): self.meta_path.touch()
+""",
+        "mutmut/__main__.py": b"""from .state import state
+def config(): raise ValueError()
+def _apply_config_change_invalidation(changes):
+    if state().old_config_fingerprint != config().config_fingerprint():
+        state().duration_by_test.clear()
+        return True
+""",
+        "tests/mutation/test_mutation.py": b"""from mutmut.state import state
+def _config_for_invalidation(**overrides):
+    base = dict(source_paths=[pathlib.Path("src")],
+                resolved_mutated_source_paths=[(pathlib.Path("mutants") / "src").absolute()],
+                process_isolation=ProcessIsolation.FORK, forkserver_warmup=ForkServerWarmup.COLLECT,
+                pytest_add_cli_args=[])
+    base.update(overrides)
+    return Config(**base)
+def _write_meta(exit_code_by_key, src_rel="src/mymod.py"):
+    src = pathlib.Path(src_rel)
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_text("def foo():\\n    return 1\\n")
+    m = SourceFileMutationData(path=src)
+    m.exit_code_by_key = dict(exit_code_by_key)
+    m.meta_path.parent.mkdir(parents=True, exist_ok=True)
+    m.save()
+    return src
+def test_change(tmp_path, monkeypatch, capsys):
+    reset_state()
+    monkeypatch.chdir(tmp_path)
+    state().old_config_fingerprint = _config_for_invalidation().config_fingerprint()
+    state().duration_by_test['test_x'] = 1.0
+    state().tests_by_mangled_function_name['mod.x_foo'] = {'test_x'}
+    monkeypatch.setattr(mutmut.__main__, 'config', lambda: _config_for_invalidation(pytest_add_cli_args=['-x']))
+    _write_meta({'a': 1, 'b': 0, 'c': 36})
+    force_full = _apply_config_change_invalidation({})
+    assert force_full is True
+    assert not state().duration_by_test
+    assert not state().tests_by_mangled_function_name
+""",
+    })
+    cleared, uncleared = row["assertions"]
+    assert cleared["status"] == cleared["isolated_status"] == "matched"
+    assert uncleared["status"] == "disagreement"
+
+
+def test_node_imported_backend_setup_is_explicit(tmp_path):
+    files = {
+        "src/crypto/backend.node.ts": b"export const nodeBackend = {active:true}",
+        "src/bigint/big-integer.ts": b"""let selected;
+export function setBigIntegerBackend(value){selected=value}
+export class BigInteger { isProbablePrime(){return selected.active} }
+""",
+        "test/bigint/basic.spec.ts": b"""import { BigInteger, setBigIntegerBackend } from '../../src/bigint/big-integer.js';
+import { nodeBackend } from '../../src/crypto/backend.node.js';
+beforeAll(() => {
+  setBigIntegerBackend(nodeBackend);
+});
+it('setup', () => {
+  const p = new BigInteger('2', 10);
+  expect(p.isProbablePrime(20)).toBe(true);
+});
+""",
+    }
+    case, = replay_files(tmp_path, files)["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_node_style_metadata_uses_module_directory(tmp_path):
+    root = "packages/@react-spectrum/s2/"
+    row = replay_files(tmp_path, {
+        root+"package.json": b'{"name":"s2","version":"1.2.3","type":"module"}',
+        root+"style/package.json": b'{"type":"module"}',
+        root+"style/style-macro.ts": b"""import fs from 'node:fs';
+const json = JSON.parse(fs.readFileSync(__dirname + '/../package.json', 'utf8'));
+export const version = json.version;
+""",
+        root+"style/spectrum-theme.ts": b"""import { version } from './style-macro.ts';
+export function colorTokenToString(x){return version+x}
+""",
+        root+"style/__tests__/style-macro.test.js": b"""import { colorTokenToString } from '../spectrum-theme';
+expect(colorTokenToString('!')).toBe('1.2.3!');
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"

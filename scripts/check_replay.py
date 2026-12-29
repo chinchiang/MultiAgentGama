@@ -3,14 +3,16 @@ Compare pinned candidate replay evidence per assertion. See docs/checks.en.md.""
 import argparse
 from collections import Counter, defaultdict
 import csv
+from datetime import date, datetime, timezone
 import hashlib
 import io
 import json
 from pathlib import Path
+import re
 
 from calibration_trial import COLUMNS
 from check_calibration import load, require
-from qualify_projects import fingerprint, image_pair, index_cases
+from qualify_projects import fingerprint, image_pair, index_cases, version_skipped
 
 
 def snapshot(raw, folder, log, digest):
@@ -47,6 +49,8 @@ def snapshot(raw, folder, log, digest):
                     "status")
             if case["status"] == "matched":
                 require("reason" not in case and "isolated_reason" not in case, "reason")
+                require(not case.get("requires_authorization") and not case.get("multiple_versions")
+                        and ("skip_python" not in case or not version_skipped(case)), "guard")
                 observations = [fingerprint(case["expected"])] * 2
                 require(case["isolated_status"] == "matched"
                         and case["observations"] == case["isolated_observations"] == observations, "observations")
@@ -75,6 +79,59 @@ def repaired(before, after, prior):
     missing = candidates(before, before.keys() - after.keys(), False)
     added = candidates(after, after.keys() - before.keys(), True)
     return {keys[0]: added[k][0] for k, keys in missing.items() if len(keys) == len(added[k]) == 1}
+
+
+def dispositions(args, results, before, after, prior):
+    """僅將經雙人複核的版本限制列為本次環境排除，不改變原始分母或票數。
+    Record reviewed version exclusions for this environment without changing the denominator or votes."""
+    scope = load(*args.scope)
+    require(set(scope) == {"baseline", "assertions", "reviewers"} and scope["baseline"] == args.before[-1], "scope")
+    ids = scope["assertions"]
+    require(isinstance(ids, list) and ids and len(set(ids)) == len(ids) and set(ids) <= before.keys() - prior.keys()
+            and all("exclusion" not in before[key][1] for key in ids), "scope")
+    roster = scope["reviewers"]
+    require(isinstance(roster, list) and all(re.fullmatch("[a-z0-9][a-z0-9-]{0,63}", name) for name in roster)
+            and len(set(roster)) == len(roster), "roster")
+    approvals = {}
+    if args.reviews:
+        review = load(*args.reviews)
+        require(set(review) == {"scope", "after", "decisions"} and review["scope"] == args.scope[-1]
+                and review["after"] == args.after[-1], "binding")
+        approvals = review["decisions"]
+        require(isinstance(approvals, dict) and approvals.keys() <= set(ids), "decisions")
+    today = datetime.now(timezone.utc).date()
+    decisions = {}
+    indexed = {r["assertion_id"]: r for r in results}
+    for key in ids:
+        row = indexed[key]
+        status = row["state"]
+        if status == "withheld":
+            case = after[row["current_id"]][1]
+            status = "repair"
+            if "exclusion" in case:
+                status = "conflict"
+            elif case.get("reason") == "python_version":
+                require(case["runtime"] == "python" and case["status"] == "unavailable"
+                        and not case.get("multiple_versions") and not case.get("requires_authorization")
+                        and not any(k in case for k in ("observations", "isolated_observations", "isolated_status",
+                                                       "isolated_reason")) and version_skipped(case), "version")
+                status = "pending_review"
+            elif case.get("reason") == "authorization_required":
+                require(case["status"] == "unavailable" and case.get("requires_authorization") is True, "authorization")
+                status = "pending_access"
+        if key in approvals:
+            decision = approvals[key]
+            require(status == "pending_review" and key == row["current_id"] and set(decision) == {"reason", "reviewers", "expires"}
+                    and decision["reason"] == "python_version"
+                    and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", decision["expires"])
+                    and date.fromisoformat(decision["expires"]) > today, "decision")
+            reviewers = decision["reviewers"]
+            require(isinstance(reviewers, list) and len(reviewers) == len(set(reviewers)) == 2
+                    and set(reviewers) <= set(roster), "reviewers")
+            status = "excluded"
+        decisions[key] = status
+    return dict(total=len(ids), counts=Counter(decisions.values()), decisions=decisions,
+                digest=args.scope[-1], reviews=args.reviews[-1] if args.reviews else None)
 
 
 def compare(args):
@@ -107,7 +164,12 @@ def compare(args):
         results.append(dict(project=project, assertion_id=key, current_id=new_key if new_key in after else None, state=state,
                             before=reason(before, key), after=reason(after, new_key)))
     counts = Counter(x["state"] for x in results)
-    return dict(passed=not (counts["lost"] or counts["regressed"] or trees - current),
+    require(args.scope or not args.reviews, "scope")
+    if args.reviews:
+        require(all(old.get(k) == new.get(k) for k in ("images", "project_images", "built_assets")), "environment")
+        require(not (counts["lost"] or counts["regressed"] or trees - current), "regression")
+    extra = {"scope": dispositions(args, results, before, after, prior)} if args.scope else {}
+    return dict(**extra, passed=not (counts["lost"] or counts["regressed"] or trees - current),
                 counts=counts, reference_counts=[len(prior), len(refs)], lost_trees=sorted(trees - current), before=args.before[-1], after=args.after[-1],
                 images=[old["images"], new["images"]],
                 built_assets=[old.get("built_assets"), new.get("built_assets")],
@@ -126,6 +188,8 @@ def main():
     parser.add_argument("registry")
     parser.add_argument("before", nargs=3)
     parser.add_argument("after", nargs=3)
+    parser.add_argument("--scope", nargs=2, metavar=("JSON", "SHA256"))
+    parser.add_argument("--reviews", nargs=2, metavar=("JSON", "SHA256"))
     try:
         result = compare(parser.parse_args())
     except (OSError, ValueError, KeyError, TypeError, AttributeError, csv.Error, RecursionError) as exc:

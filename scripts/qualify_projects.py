@@ -569,6 +569,91 @@ def section_fixture(fn, start):
     return spec
 
 
+def invalidation_fixture(module, fn, start):
+    """只接受完整的狀態初始化及設定變更序列。
+    Require the entire state initialization and configuration change sequence."""
+    def body(func):
+        return [ast.unparse(n) for n in func.body[int(ast.get_docstring(func) is not None):]]
+
+    steps = body(fn)[:start - int(ast.get_docstring(fn) is not None)]
+    if steps[:9] != [
+        "reset_state()", "monkeypatch.chdir(tmp_path)",
+        "state().old_config_fingerprint = _config_for_invalidation().config_fingerprint()",
+        "state().duration_by_test['test_x'] = 1.0",
+        "state().tests_by_mangled_function_name['mod.x_foo'] = {'test_x'}",
+        "monkeypatch.setattr(mutmut.__main__, 'config', lambda: _config_for_invalidation(pytest_add_cli_args=['-x']))",
+        "_write_meta({'a': 1, 'b': 0, 'c': 36})", "force_full = _apply_config_change_invalidation({})",
+        "assert force_full is True",
+    ] or any(s not in ("assert all((v is None for v in _load_results().values()))",
+                       "assert not state().duration_by_test") for s in steps[9:]):
+        return None
+    helpers = [n for n in module.body if isinstance(n, ast.FunctionDef) and not n.decorator_list]
+    configs = [n for n in helpers if n.name == "_config_for_invalidation"]
+    writers = [n for n in helpers if n.name == "_write_meta"]
+    if (len(configs) != 1 or len(writers) != 1 or ast.unparse(writers[0].args) != "exit_code_by_key, src_rel='src/mymod.py'"
+            or body(writers[0]) != ["src = pathlib.Path(src_rel)", "src.parent.mkdir(parents=True, exist_ok=True)",
+                r"src.write_text('def foo():\n    return 1\n')", "m = SourceFileMutationData(path=src)",
+                "m.exit_code_by_key = dict(exit_code_by_key)", "m.meta_path.parent.mkdir(parents=True, exist_ok=True)",
+                "m.save()", "return src"]):
+        return None
+    config = configs[0]
+    init = config.body[0]
+    if (body(config)[1:] != ["base.update(overrides)", "return Config(**base)"]
+            or not isinstance(init, ast.Assign) or [ast.unparse(t) for t in init.targets] != ["base"]
+            or not isinstance(init.value, ast.Call) or ast.unparse(init.value.func) != "dict" or init.value.args):
+        return None
+    options = {kw.arg: kw.value for kw in init.value.keywords}
+    for key, expr in {"source_paths": "[pathlib.Path('src')]",
+                      "resolved_mutated_source_paths": "[(pathlib.Path('mutants') / 'src').absolute()]",
+                      "process_isolation": "ProcessIsolation.FORK", "forkserver_warmup": "ForkServerWarmup.COLLECT"}.items():
+        if key not in options or ast.unparse(options.pop(key)) != expr:
+            return None
+    settings = {k: ast.literal_eval(v) for k, v in options.items()}
+    if (all(k and (type(v) in (int, bool, float) or v is None or v == [] or v in ("warn", "mutants/mutmut-debug.log"))
+            for k, v in settings.items()) and settings.get("pytest_add_cli_args") == []):
+        return {"invalidation": settings}
+    return None
+
+
+def network_fixture(fn, name):
+    """僅重播測試直接指定的命令輸出。 Replay only command output assigned directly by the test."""
+    targets = {"nm_get_connection_for_interface": ("netplan_cli.cli.utils.nmcli_out", str),
+               "_get_permanent_macaddress": ("subprocess.check_output", bytes)}
+    if name not in targets or not fn.args.args:
+        return None
+    target, kind = targets[name]
+    stmt = fn.body[0]
+    if ([ast.unparse(d) for d in fn.decorator_list] != [f"patch('{target}')"]
+            or not isinstance(stmt, ast.Assign) or not isinstance(stmt.value, ast.Constant)
+            or [ast.unparse(t) for t in stmt.targets] != [fn.args.args[-1].arg + ".return_value"]
+            or type(stmt.value.value) is not kind):
+        return None
+    output = stmt.value.value
+    if kind is bytes:
+        output = output.decode("ascii")
+    if re.fullmatch(r"[a-zA-Z0-9: _\n.-]{1,256}", output):
+        return {"network_output": output}
+    return None
+
+
+def skip_conditions(fn):
+    """僅辨識直接比較的版本條件及明列的授權需求。
+    Recognize direct version comparisons and explicit authorization requirements."""
+    guards = {}
+    for d in fn.decorator_list:
+        if not (isinstance(d, ast.Call) and ast.unparse(d.func) == "pytest.mark.skipif" and len(d.args) == 1):
+            continue
+        expr = ast.unparse(d.args[0])
+        match = re.fullmatch(r"sys\.version_info (<|>=) \(3, ([0-9]{1,2})\)", expr)
+        if match:
+            if "skip_python" in guards:
+                guards["multiple_versions"] = True
+            guards["skip_python"] = [match[1], 3, int(match[2])]
+        if re.fullmatch(r"(?:os\.)?getenv\((?:'[A-Z_]+_API_KEY'|OpenAIGenerator\.ENV_VAR), None\) is None", expr):
+            guards["requires_authorization"] = True
+    return guards
+
+
 def python_cases(text, paths):
     """只採用明確匯入、常值引數與單一等值比較。
     Accept explicit imports, literal arguments and one equality comparison."""
@@ -692,6 +777,10 @@ def python_cases(text, paths):
                 try:
                     scope = {**row, **local}
                     fixture = terminal_fixture(fn, start, scope, helpers)
+                    if package == "mutmut.state" and name == "state" and predicate:
+                        fixture = invalidation_fixture(module, fn, start) or fixture
+                    if package == "netplan_cli.cli.utils" and start == 1:
+                        fixture = network_fixture(fn, name) or fixture
                     if package == "docstring_parser.numpydoc" and name == "parse":
                         fixture = section_fixture(fn, start) or fixture
                     if (package == "garak.generators.websocket" and name == "WebSocketGenerator"
@@ -754,6 +843,7 @@ def python_cases(text, paths):
                     continue
                 yield dict(source=source, root=parent, module=package, name=name, args=args,
                            expected=value, line=stmt.lineno, runtime="python", predicate=predicate, awaited=awaited,
+                           **skip_conditions(fn),
                            **({"platform_scope": "win32"} if windows_only else {}),
                            **({"fixture": fixture} if fixture else {}),
                            **({"steps": steps} if steps else {}),
@@ -1741,6 +1831,110 @@ def spawn_fixture(path, text, files, case):
     return None
 
 
+def recorded_response(archive, files, text, case):
+    """只讀取測試明列且與查詢一對一對應的離線資料。
+    Accept only a unique offline recording explicitly registered for this query."""
+    if case["module"] != "nvdlib" or case["name"] != "searchCVE" or case.get("fixture"):
+        return
+    key = case.get("kwargs", {}).get("cveId")
+    if not isinstance(key, str) or not re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,8}", key):
+        return
+    path = f"tests/data/{key}.json"
+    url = f"https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={key}"
+    if case["test"] != "tests/test_search.py" or path not in files or files[path].file_size > 256000:
+        return
+    functions = [n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef)]
+    helpers = [n for n in functions if n.name == "mock_nvd"]
+    tests = [n for n in functions if n.lineno < case["line"] <= n.end_lineno]
+    if len(helpers) != 1 or len(tests) != 1:
+        return
+    fn, helper = tests[0], helpers[0]
+    if ([ast.unparse(d) for d in fn.decorator_list] != ["responses.activate"]
+            or ast.unparse(fn.body[int(bool(ast.get_docstring(fn)))]) != "mock_nvd()"
+            or helper.decorator_list or len(helper.body) != 2
+            or ast.unparse(helper.body[0]) != "this_file_dir = Path(__file__).resolve().parent"):
+        return
+    loop = helper.body[1]
+    if (not isinstance(loop, ast.For) or loop.orelse or ast.unparse(loop.target) != "(url, response_file)"
+            or [ast.unparse(n) for n in loop.body] != [
+                "response_file_path = os.path.join(this_file_dir, response_file)",
+                "with open(response_file_path) as _f:\n    responses.add(responses.GET, url, json=json.load(_f))"]):
+        return
+    pairs = ast.literal_eval(loop.iter)
+    if (not isinstance(pairs, list) or not all(isinstance(p, tuple) and len(p) == 2 for p in pairs)
+            or [p[1] for p in pairs if p[0] == url] != [path.removeprefix("tests/")]):
+        return
+    json.loads(archive.read(files[path]), object_pairs_hook=unique)
+    case["fixture"] = {"recording": path, "request_url": url}
+
+
+def backend_fixture(text, files, case):
+    """只重播測試明列的本機後端註冊。 Replay only explicit local backend registration."""
+    backend = "src/crypto/backend.node.ts"
+    if (case["source"] == "src/bigint/big-integer.ts" and case["test"] == "test/bigint/basic.spec.ts"
+            and (case.get("steps") or [[]])[0][:2] == ["method", "isProbablePrime"] and backend in files
+            and "import { BigInteger, setBigIntegerBackend } from '../../src/bigint/big-integer.js';" in text
+            and "import { nodeBackend } from '../../src/crypto/backend.node.js';" in text
+            and "beforeAll(() => {\n  setBigIntegerBackend(nodeBackend);\n});" in text):
+        return {"node_backend": backend}
+    return None
+
+
+def plugin_fixture(text, case):
+    """以宣告中的文字與參數註冊本機外掛。 Register local plugins from literal definitions and options."""
+    if (case["source"] != "src/index.js" or case["test"] != "test/plugin.test.js" or case["name"] != "default"
+            or case.get("steps") not in ([["method", "newApi", []]], [["method", "newApiWithConfig", []]])):
+        return None
+    pattern = (r"const testPlugin = \(o, c, d\) => \{\s*c.prototype.newApi = \(\) => \('([a-zA-Z ]+)'\)\s*"
+               r"d.newFunc = \(\) => \('([a-zA-Z ]+)'\)\s*\}\s*const testPluginWithConfig = \(o, c\) => \{\s*"
+               r"c.prototype.newApiWithConfig = \(\) => \(`([a-zA-Z ]+)\$\{o \|\| ''\}`\)\s*\}\s*"
+               r"dayjs\.extend\(testPlugin\)\s*dayjs\.extend\(testPluginWithConfig, '([a-zA-Z ]+)'\)")
+    match = re.search(pattern, text)
+    if match and text.count("const testPlugin ") == 1:
+        return {"local_plugins": list(match.groups())}
+    return None
+
+
+def pdf_fixture(archive, files, case):
+    """僅在入口重新匯出相同的共用函式時解析別名。
+    Resolve the library alias only for confirmed re-exports of shared utilities."""
+    paths = ["web/ui_utils.js", "web/event_utils.js", "src/pdf.js", "src/shared/util.js", "web/pdf_history.js"]
+    if (case["source"] != paths[-1] or case["name"] != "isDestHashesEqual"
+            or any(p not in files or files[p].file_size > 256000 for p in paths)):
+        return None
+    fixture = library_fixture(archive, files, paths[0])
+    if not fixture or b"INTERNAL_EVT: crypto.randomUUID()," not in archive.read(files["gulpfile.mjs"]):
+        return None
+    events, entry, history = (archive.read(files[p]).decode() for p in (paths[1], paths[2], paths[-1]))
+    imported = re.search(r'import \{([\w,\s]+)\} from "\./shared/util\.js";', entry)
+    exported = re.search(r'export \{([\w,\s]+)\};', entry)
+    names = {"updateUrlHash", "createPromiseCapability", "makeSet"}
+    if (imported and exported and names <= set(re.findall(r"\w+", imported[1])) & set(re.findall(r"\w+", exported[1]))
+            and 'import { updateUrlHash } from "pdfjs-lib";' in history
+            and 'import { createPromiseCapability, makeSet } from "pdfjs-lib";' in events):
+        return dict(**fixture, shared_util=hashlib.sha256(entry.encode()).hexdigest())
+    return None
+
+
+def fetch_fixture(text, case):
+    """限定上游測試宣告的單次離線回應。 Allow only a single response declared by the upstream test."""
+    if (case["source"] != "packages/better-auth/src/plugins/haveibeenpwned/index.ts"
+            or case["name"] != "isPasswordCompromised" or not case["awaited"]):
+        return None
+    prior = "".join(line.strip() for line in text.splitlines()[max(0, case["line"] - 8):case["line"] - 1])
+    match = re.search(r'vi\.spyOn\(globalThis, "fetch"\)\.mockResolvedValue\('
+                      r'new Response\("([0-9A-F]{35}:[0-9]{1,4})\\n", \{status: 200,\}\),\);$', prior)
+    if match:
+        return {"offline_body": match[1] + "\n"}
+    if (case["args"] == [""] and prior.endswith('await mockBreached("");')
+            and 'await createHash("SHA-1", "hex").digest(password)' in text
+            and 'const suffix = sha1Hash.substring(5);' in text
+            and 'return new Response(`${suffix}:42\\n`, { status: 200 });' in text
+            and 'if (url.startsWith("https://api.pwnedpasswords.com/range/"))' in text):
+        return {"offline_body": hashlib.sha1(b"", usedforsecurity=False).hexdigest().upper()[5:] + ":42\n"}
+    return None
+
+
 def library_fixture(archive, files, source):
     build = files.get("gulpfile.mjs")
     if not build or build.file_size > 256000 or files[source].file_size > 256000:
@@ -1793,6 +1987,7 @@ def mine(archive, files, previous, kinds=None):
                     if path.endswith(".py"):
                         if fresh.get("platform_scope") == "win32":
                             fresh["platform_scope"] = platform_scope(archive, files, fresh)
+                        recorded_response(archive, files, text, fresh)
                         watch_fixture(archive, files, path, text, fresh)
                         command_fixture(archive, files, path, text, fresh)
                         if "command" in fresh:
@@ -1800,6 +1995,10 @@ def mine(archive, files, previous, kinds=None):
                     elif not fresh.get("fixture") and location(fresh) not in unresolved_conflicts:
                         fixture = (spawn_fixture(path, text, files, case) or vite_mount(text, case)
                                    or override_layers(text, files, case)
+                                   or pdf_fixture(archive, files, fresh)
+                                   or fetch_fixture(text, fresh)
+                                   or backend_fixture(text, files, fresh)
+                                   or plugin_fixture(text, fresh)
                                    or library_fixture(archive, files, case["source"]))
                         if fixture:
                             fresh["fixture"] = fixture
@@ -1858,6 +2057,26 @@ def environment(c):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "recording" in fixture:
+                import requests
+                def recorded(request, **kwargs):
+                    if request.method != "GET" or request.url != fixture["request_url"]:
+                        raise ValueError()
+                    response = requests.Response()
+                    response.status_code = 200
+                    response.url = request.url
+                    response.request = request
+                    response._content = pathlib.Path("/trial", fixture["recording"]).read_bytes()
+                    return response
+                send = stack.enter_context(patch.object(requests.sessions.Session, "send", side_effect=recorded))
+                stack.callback(send.assert_called_once)
+            if "network_output" in fixture:
+                output = fixture["network_output"]
+                target = "netplan_cli.cli.utils.nmcli_out"
+                if c["name"] == "_get_permanent_macaddress":
+                    target, output = "subprocess.check_output", output.encode("ascii")
+                command = stack.enter_context(patch(target, return_value=output))
+                stack.callback(command.assert_called_once)
             if "section" in fixture:
                 from docstring_parser import numpydoc
                 title, key, *change = fixture["section"]
@@ -1943,6 +2162,33 @@ def environment(c):
                     pathlib.Path("pyproject.toml").write_text(fixture["project_config"])
                 for name in fixture["dirs"]:
                     pathlib.Path(name).mkdir()
+            if "invalidation" in fixture:
+                from contextlib import chdir
+                from mutmut import __main__ as main
+                from mutmut.configuration import Config, ForkServerWarmup, ProcessIsolation
+                from mutmut.mutation.data import SourceFileMutationData
+                from mutmut.state import reset_state, state
+                reset_state()
+                stack.callback(reset_state)
+                stack.enter_context(chdir(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))))
+                src = pathlib.Path("src/mymod.py")
+                def configuration(**updates):
+                    settings = dict(fixture["invalidation"], **updates)
+                    return Config(**settings, source_paths=[src.parent],
+                                  resolved_mutated_source_paths=[pathlib.Path("mutants/src").absolute()],
+                                  process_isolation=ProcessIsolation.FORK, forkserver_warmup=ForkServerWarmup.COLLECT)
+                state().old_config_fingerprint = configuration().config_fingerprint()
+                state().duration_by_test["test_x"] = 1.0
+                state().tests_by_mangled_function_name["mod.x_foo"] = {"test_x"}
+                stack.enter_context(patch.object(main, "config", lambda: configuration(pytest_add_cli_args=["-x"])))
+                src.parent.mkdir(parents=True, exist_ok=True)
+                src.write_text("def foo():\\n    return 1\\n")
+                metadata = SourceFileMutationData(path=src)
+                metadata.exit_code_by_key = {"a": 1, "b": 0, "c": 36}
+                metadata.meta_path.parent.mkdir(parents=True, exist_ok=True)
+                metadata.save()
+                if main._apply_config_change_invalidation({}) is not True:
+                    raise ValueError()
             if "checker" in fixture:
                 from contextlib import chdir, redirect_stdout
                 stack.enter_context(redirect_stdout(sys.stderr))
@@ -2055,6 +2301,19 @@ if cases[0].get("workspace"):
             if source:
                 return importlib.util.spec_from_file_location(fullname, pathlib.Path('/trial', source))
     sys.meta_path.insert(0, Members)
+if all("network_output" in c["fixture"] and c["module"] == "netplan_cli.cli.utils"
+       and c["name"] in ("nm_get_connection_for_interface", "_get_permanent_macaddress") for c in cases):
+    import types
+    class NetDefinition:
+        def __new__(cls, *args, **kwargs):
+            raise RuntimeError()
+    class NetplanException(Exception):
+        pass
+    binding = types.ModuleType("netplan")
+    binding.NetDefinition, binding.NetplanException = NetDefinition, NetplanException
+    binding.NetplanValidationException = type("NetplanValidationException", (NetplanException,), {})
+    binding.NetplanParserException = type("NetplanParserException", (NetplanException,), {})
+    sys.modules["netplan"] = binding
 values = []
 for c in cases:
     try:
@@ -2098,7 +2357,7 @@ for c in cases:
                     integer = int(item.real)
                     if -(2**53) < integer < 2**53 and item == integer:
                         value[i] = integer
-        if c["predicate"] and (valid(value) or "database" in c["fixture"]
+        if c["predicate"] and ("invalidation" in c["fixture"] or valid(value) or "database" in c["fixture"]
                 or (not c["steps"] and isinstance(getattr(m, c["name"]), type))):
             value = bool(value)
         if not valid(value) or len(json.dumps(value)) > 1024:
@@ -2215,11 +2474,12 @@ if (registerHooks) registerHooks({
                 export {unexpected as spawnPnpmRun, unexpected as spawnGitWithOutput};
             `};
         }
-        const prefix = versionPrefix(url);
+        const style = url.split('?')[0] === 'file:///trial/packages/@react-spectrum/s2/style/style-macro.ts';
+        const prefix = style && !useCommonJS(url) ? 'const __dirname = import.meta.dirname;' : versionPrefix(url);
         const cjs = useCommonJS(url);
         if (!cjs && (!url.startsWith('file:///trial/') || !url.endsWith('.ts?compile'))) {
             const result = next(url, context);
-            if (!prefix || !result.source || !result.source.toString().includes('import.meta.env')) return result;
+            if (!prefix || !result.source || (!style && !result.source.toString().includes('import.meta.env'))) return result;
             return {...result, source:prefix+result.source.toString()};
         }
         const ts = require(compiler);
@@ -2232,6 +2492,9 @@ if (registerHooks) registerHooks({
         return {format:cjs ? 'commonjs' : 'module', source:prefix+outputText, shortCircuit:true};
     },
     resolve(spec, context, nextResolve) {
+        if (spec === 'pdfjs-lib' && cases[0].fixture.shared_util &&
+            ['file:///trial/web/pdf_history.js','file:///trial/web/event_utils.js'].includes(context.parentURL))
+            return nextResolve('file:///trial/src/shared/util.js', context);
         const registration = registrations.get(context.parentURL);
         if (registration && registration.name === spec)
             return nextResolve(registration.source, context);
@@ -2243,7 +2506,9 @@ if (registerHooks) registerHooks({
                 && context.parentURL?.split('?')[0].endsWith('.ts') && (!context.importAttributes?.type || context.importAttributes.type === 'json'))
                 return typeof JSON.parse(fs.readFileSync(new URL(result.url), 'utf8'))?.version === 'string'
                     ? {...result, url:result.url+'?metadata', importAttributes:{}} : {...result, importAttributes:{type:'json'}};
-            if (result.url.startsWith('file:///trial/') && result.url.endsWith('.json') &&
+            if ((result.url.startsWith('file:///trial/') ||
+                 (result.url.startsWith('file:///node_modules/@adobe/spectrum-tokens/') &&
+                  context.parentURL?.startsWith('file:///trial/packages/@react-spectrum/s2/style/'))) && result.url.endsWith('.json') &&
                 context.parentURL?.split('?')[0].endsWith('.ts') && !context.importAttributes?.type)
                 return {...result, importAttributes:{type:'json'}};
             return result;
@@ -2311,8 +2576,14 @@ function valid(x, depth=0, structuralMap=false) {
             }
             if (c.fixture.pdf_library) {
                 if ('PDFJSDev' in globalThis) throw Error();
-                globalThis.PDFJSDev = Object.freeze({test(flag) {
+                const event = c.fixture.shared_util ? require('node:crypto').randomUUID() : null;
+                globalThis.PDFJSDev = Object.freeze({eval(key) {
+                    if (event && key === 'INTERNAL_EVT') return event;
+                    throw Error();
+                }, test(flag) {
                     if (flag === 'LIB' || flag === 'GENERIC') return true;
+                    if (c.fixture.shared_util && flag === 'SKIP_BABEL') return true;
+                    if (c.fixture.shared_util && ['WORKER_THREAD','TESTING'].includes(flag)) return false;
                     if (flag === 'MOZCENTRAL') return false;
                     throw Error();
                 }});
@@ -2333,6 +2604,20 @@ function valid(x, depth=0, structuralMap=false) {
                 if (!(err instanceof SyntaxError || err.code === 'ERR_MODULE_NOT_FOUND') ||
                     !c.source.endsWith('.ts') || !registerHooks || !fs.existsSync(compiler)) throw err;
                 mod = await import('/trial/' + c.source + '?compile');
+            }
+            if (c.fixture.node_backend) {
+                const backend = await import('/trial/' + c.fixture.node_backend);
+                mod.setBigIntegerBackend(backend.nodeBackend);
+            }
+            if (c.fixture.local_plugins) {
+                const [first, second, prefix, option] = c.fixture.local_plugins;
+                mod.default.extend((o, cls, factory) => {
+                    cls.prototype.newApi = () => first;
+                    factory.newFunc = () => second;
+                });
+                mod.default.extend((o, cls) => {
+                    cls.prototype.newApiWithConfig = () => prefix + (o || '');
+                }, option);
             }
             if (c.locale) {
                 const name = JSON.parse(fs.readFileSync('/trial/package.json', 'utf8')).name;
@@ -2357,6 +2642,14 @@ function valid(x, depth=0, structuralMap=false) {
             for (const [key, version] of Object.entries(c.fixture.versions ?? {})) {
                 override(process.versions, key, version);
             }
+            let fetches = 0;
+            if (c.fixture.offline_body) override(globalThis, 'fetch', async (input, init) => {
+                const url = input instanceof Request ? input.url : String(input);
+                const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+                if (++fetches !== 1 || method !== 'GET' || !/^https:\\/\\/api[.]pwnedpasswords[.]com\\/range\\/[A-F0-9]{5}$/.test(url))
+                    throw Error();
+                return new Response(c.fixture.offline_body, {status:200});
+            });
             if (c.fixture.parallelism) override(require('node:os'), 'availableParallelism', () => c.fixture.parallelism);
             if (c.fixture.width) {
                 const width = c.fixture.width;
@@ -2430,6 +2723,7 @@ function valid(x, depth=0, structuralMap=false) {
             const raw = c.construct ? new mod[c.name](...c.args) : exported ? exported[c.name](...c.args) :
                 c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
             let value = c.awaited ? await raw : raw;
+            if (c.fixture.offline_body && fetches !== 1) throw Error();
             if (spawn && spawn.calls !== 1) throw Error();
             for (const [kind, key, args] of c.steps) {
                 if (kind === 'method') value = value[key](...args);
@@ -2576,11 +2870,49 @@ def stage_distribution(root, metadata):
             stream.write(f"__version__ = version = {version!r}\n")
 
 
+def image_python(image):
+    """不掛載受測專案，先在指定的離線映像確認執行版本。
+    Probe the offline image without mounting any project files."""
+    require(re.fullmatch("sha256:[0-9a-f]{64}", image), "image")
+    cmd = ["docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+           "--security-opt=no-new-privileges", "--user=65534:65534", "--pids-limit=16", "--memory=128m",
+           "--memory-swap=128m", "--cpus=1", "--log-driver=none", "--entrypoint=/usr/bin/timeout",
+           image, "-k", "1", "5", "python", "-ISB", "-c", "import sys; print(*sys.version_info[:2])"]
+    try:
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if result.returncode == 0 and re.fullmatch(rb"3 [0-9]{1,2}\n", result.stdout):
+        return list(map(int, result.stdout.split()))
+    return None
+
+
+def version_skipped(case):
+    version = case["python_version"]
+    op, major, minor = case["skip_python"]
+    require(op in ("<", ">=") and type(major) is int and major == 3 and type(minor) is int and 0 <= minor <= 99
+            and isinstance(version, list) and len(version) == 2 and all(type(v) is int for v in version)
+            and version[0] == 3 and 0 <= version[1] <= 99, "python_version")
+    return (version < [major, minor]) == (op == "<")
+
+
 def replay(archive, files, cases, images, built=None):
     """整批掛載失敗或輸出無效時按來源與函式拆開，維持原有資源限制。
     Retry staging failures and invalid batch output by source and function without increasing resource limits."""
     groups = {}
+    version = image_python(images[0]) if any("skip_python" in c for c in cases) else None
     for case in cases:
+        if case.get("requires_authorization"):
+            case.update(status="unavailable", reason="authorization_required")
+            continue
+        if "skip_python" in case:
+            if version is None or case.get("multiple_versions"):
+                case.update(status="unavailable", reason="version_unverified")
+                continue
+            case["python_version"] = version
+            if version_skipped(case):
+                case.update(status="unavailable", reason="python_version")
+                continue
         if case.get("unresolved_path"):
             case["status"] = "unsupported_fixture"
             continue
@@ -2898,6 +3230,11 @@ def node_resources(archive, files, source):
 
 def direct_resources(archive, files, text, source):
     paths = {}
+    manifest = "packages/@react-spectrum/s2/package.json"
+    if (source == "packages/@react-spectrum/s2/style/style-macro.ts" and manifest in files
+            and files[manifest].file_size <= 65536
+            and "JSON.parse(fs.readFileSync(__dirname + '/../package.json', 'utf8'))" in text):
+        paths[manifest] = hashlib.sha256(archive.read(files[manifest])).hexdigest()
     for _, line in js_lines(text):
         match = re.fullmatch(r"""(?:const \w+\s*=\s*require\(('[^']+'|"[^"]+")\)|"""
                              r"""import \w+ from ('[^']+'|"[^"]+")(?: with \{ type: ['"]json['"] \})?);?""", line)
@@ -2985,6 +3322,8 @@ def replay_batch(archive, files, cases, images, built=None):
             if runtime == "python":
                 for case in selected:
                     assets = package_resources(case, files) | (set(paths) if database else set())
+                    if "recording" in case.get("fixture", {}):
+                        assets.add(case["fixture"]["recording"])
                     if assets:
                         case["resources"] = {p: hashlib.sha256(archive.read(files[p])).hexdigest()
                                              for p in sorted(assets)}
