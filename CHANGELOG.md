@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-30
+
+本次修補改善原始碼儲存庫的離線候選專案重播工具，核對釘選的輸入、逐條比較不同輪次的斷言，並標示平台模擬結果。安裝後的命令列工具與 Python API 行為不變。
+
 ### 工程
 
 - 重播 cmd2 的參數化路徑案例，核對模擬啟動命令，並在驗收時檢查 Windows 與 macOS 模擬標記。
@@ -1051,7 +1055,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.3...v0.21.0
 [0.20.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...v0.20.3
 [0.20.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.1...v0.20.2
