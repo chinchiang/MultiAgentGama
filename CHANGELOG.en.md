@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Replay parameterized cmd2 paths, verify simulated launch commands and check Windows and macOS simulation markers during acceptance.
 - Preserve per-module TypeScript source URLs in offline CommonJS bundles.
 - Send replay worker source through stdin to avoid the Windows command length limit and separate npm proxy settings from Azure command fixtures.
 - Extend pinned replay to disagreements, verify external command order and arguments, and label simulated platform selectors.

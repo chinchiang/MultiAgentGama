@@ -4212,7 +4212,7 @@ def replay_profiles(tmp_path, entries, name="after"):
     scripts = Path(__file__).parents[1]/"scripts"
     return subprocess.run([sys.executable, str(scripts/"qualify_projects.py"), str(table), sha(table),
         str(pins), sha(pins), str(tmp_path), str(tmp_path/name), "--execute", *images, "--baseline",
-        str(review), sha(review), "--contexts", str(plan), sha(plan)])
+        str(review), sha(review), "--contexts", str(plan), sha(plan)], stdout=subprocess.PIPE)
 
 
 def test_pinned_disagreement_context_preserves_verified_calls(tmp_path):
@@ -4330,3 +4330,141 @@ export function paths(){return [base, new URL('./data', import.meta.url).pathnam
     }, image)
     case, = report["assertions"]
     assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_windows_split_is_explicit_and_isolated(tmp_path):
+    """只在指定的命令拆分呼叫模擬 Windows。
+    Simulate Windows for a pinned command parser only."""
+    test = b"""import pytest, sys
+from watchfiles.run import split_cmd
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows arguments')
+def test_cmd():
+    assert split_cmd(r'C:\\tools\\app.exe -V') == [r'C:\\tools\\app.exe', '-V']
+"""
+    row = replay_files(tmp_path, {
+        "watchfiles/__init__.py": b"",
+        "watchfiles/run.py": b"""import shlex
+def split_cmd(cmd):
+    import platform
+    return shlex.split(cmd, posix=platform.uname().system != 'Windows')
+""", "test_m.py": test})
+    case, = row["assertions"]
+    assert case["status"] == "platform_specific"
+    replay_profiles(tmp_path, [(case, test, "windows-split")]).check_returncode()
+    ref = json.loads((tmp_path/"after/references.json").read_text())[case["assertion_id"]]
+    assert ref["platform_simulation"] == "win32" and ref["isolated_status"] == "matched"
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_platform_launch_checks_command(tmp_path, mismatch, monkeypatch):
+    """模擬啟動必須核對命令與引數，即使回傳值相同。
+    Check the command even when a simulated launch returns the same value."""
+    test = b"""from tests.utils import needs_windows
+import typer
+@needs_windows
+def test_launch():
+    assert typer.launch("C:/Tools/readme.txt", wait=True, locate=False) == 0
+"""
+    flag = "/UNEXPECTED" if mismatch else "/WAIT"
+    row = replay_files(tmp_path, {
+        "typer/__init__.py": b"from ._click._termui_impl import launch",
+        "typer/_click/__init__.py": b"",
+        "typer/_click/_termui_impl.py": f"""import subprocess
+WIN = False
+def launch(url, wait, locate):
+    if WIN:
+        return subprocess.call(['start', '{flag}', '', url])
+    return 1
+""".encode(), "test_m.py": test})
+    case, = row["assertions"]
+    assert case["status"] == "platform_specific"
+    run = replay_profiles(tmp_path, [(case, test, "windows-start")])
+    run.check_returncode()
+    refs = json.loads((tmp_path/"after/references.json").read_text())
+    if mismatch:
+        assert not refs
+        result, = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"]
+        assert result["reason"] == "runtime_error"
+    else:
+        ref = refs[case["assertion_id"]]
+        assert ref["platform_simulation"] == "win32"
+        monkeypatch.syspath_prepend(str(Path(__file__).parents[1]/"scripts"))
+        import check_replay
+
+        raw = (tmp_path/"registry.csv").read_bytes()
+        folder, log = tmp_path/"after", tmp_path/"summary.json"
+        log.write_bytes(run.stdout)
+        check_replay.snapshot(raw, folder, log, sha(log))
+        meta = json.loads(run.stdout)
+        report = json.loads((folder/"review.json").read_text())
+        report["example"]["assertions"][0].pop("platform_simulation")
+        ref.pop("platform_simulation")
+        for name, data in (("review", report), ("references", refs)):
+            path = folder/f"{name}.json"
+            path.write_text(json.dumps(data))
+            meta[name] = sha(path)
+        log.write_text(json.dumps(meta))
+        with pytest.raises(ValueError, match="platform"):
+            check_replay.snapshot(raw, folder, log, sha(log))
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_path_context_requires_both_directory_variants(tmp_path, broken):
+    """萬用字元及已刪除工作目錄的兩種參數都要一致。
+    Require both wildcard and deleted working directory variants to agree."""
+    test = b"""from .conftest import make_exes
+from cmd2.utils import get_exes_in_path
+import pytest, sys, os
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX')
+@pytest.mark.parametrize('dir_name', ['bin*', 'bin?'])
+def test_wild(tmp_path, monkeypatch, dir_name):
+    for cur_dir, exe_name in ((dir_name, 'mytool'), ('bin2', 'decoy')):
+        bin_dir = tmp_path / cur_dir
+        bin_dir.mkdir()
+        make_exes(bin_dir, [exe_name])
+    monkeypatch.setenv('PATH', str(tmp_path / dir_name))
+    assert get_exes_in_path('my') == ['mytool']
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX')
+@pytest.mark.parametrize('unusable_entry', ['', 'relative_bin'])
+def test_removed(tmp_path, monkeypatch, unusable_entry):
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    make_exes(bin_dir, ['mytool'])
+    cwd = tmp_path / 'cwd'
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    cwd.rmdir()
+    monkeypatch.setenv('PATH', os.pathsep.join([str(bin_dir), unusable_entry]))
+    assert get_exes_in_path('my') == ['mytool']
+"""
+    row = replay_files(tmp_path, {
+        "tests/conftest.py": b"""def make_exes(directory, names):
+    for name in names:
+        exe = directory / name
+        exe.touch()
+        exe.chmod(0o755)
+""", "tests/test_utils.py": test, "cmd2/__init__.py": b"",
+        "cmd2/utils.py": f"""import os
+def get_exes_in_path(prefix):
+    paths = os.environ['PATH'].split(os.pathsep)
+    if {broken} and (paths[0].endswith('?') or paths[-1] == 'relative_bin'):
+        return []
+    if len(paths) == 2:
+        try:
+            os.getcwd()
+            return []
+        except FileNotFoundError:
+            pass
+    elif not os.path.exists(os.path.join(os.path.dirname(paths[0]), 'bin2', 'decoy')):
+        return []
+    return [x for x in os.listdir(paths[0]) if x.startswith(prefix) and os.access(os.path.join(paths[0], x), os.X_OK)]
+""".encode()})
+    wild, removed = row["assertions"]
+    assert wild["status"] == removed["status"] == "unsupported_fixture"
+    replay_profiles(tmp_path, [(wild, test, "wildcard-bin"), (removed, test, "removed-cwd")]).check_returncode()
+    refs = json.loads((tmp_path/"after/references.json").read_text())
+    assert len(refs) == (0 if broken else 2)
+    if broken:
+        cases = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"]
+        assert all(c["reason"] == "runtime_error" for c in cases)

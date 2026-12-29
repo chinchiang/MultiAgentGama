@@ -1634,6 +1634,49 @@ def literal_search_path(fn, case):
         del case["unresolved_path"]
 
 
+def parameterized_path(fn, line):
+    """只接受兩種完整的參數表與目錄設定。
+    Accept only the two complete parameter tables and directory setups."""
+    if len(fn.decorator_list) != 2:
+        return None
+    skip, params = fn.decorator_list
+    if (not isinstance(skip, ast.Call) or ast.unparse(skip.func) != "pytest.mark.skipif"
+            or len(skip.args) != 1 or ast.unparse(skip.args[0]) != "sys.platform == 'win32'"):
+        return None
+    before = [stmt for stmt in fn.body if stmt.lineno < line]
+    while before and isinstance(before[-1], ast.Assert):
+        before.pop()
+    setup = list(map(ast.unparse, before))
+    if (ast.unparse(params) == "pytest.mark.parametrize('dir_name', ['bin*', 'bin?'])" and setup == [
+            "for cur_dir, exe_name in ((dir_name, 'mytool'), ('bin2', 'decoy')):\n"
+            "    bin_dir = tmp_path / cur_dir\n    bin_dir.mkdir()\n    make_exes(bin_dir, [exe_name])",
+            "monkeypatch.setenv('PATH', str(tmp_path / dir_name))"]):
+        return "wildcard-bin"
+    if (ast.unparse(params) == "pytest.mark.parametrize('unusable_entry', ['', 'relative_bin'])" and setup == [
+            "bin_dir = tmp_path / 'bin'", "bin_dir.mkdir()", "make_exes(bin_dir, ['mytool'])",
+            "cwd = tmp_path / 'cwd'", "cwd.mkdir()", "monkeypatch.chdir(cwd)", "cwd.rmdir()",
+            "monkeypatch.setenv('PATH', os.pathsep.join([str(bin_dir), unusable_entry]))"]):
+        return "removed-cwd"
+    return None
+
+
+def stage_path_variants(root, profile):
+    folder = Path(tempfile.mkdtemp(dir=root))
+    folder.chmod(0o755)
+    for index, name in enumerate(("bin*", "bin?")):
+        base = folder / str(index)
+        base.mkdir(mode=0o755)
+        base.chmod(0o755)
+        dirs = [(name, "mytool"), ("bin2", "decoy")] if profile == "wildcard-bin" else [("bin", "mytool")]
+        for directory, command in dirs:
+            path = base / directory
+            path.mkdir()
+            path.chmod(0o755)
+            (path / command).touch(exist_ok=False)
+            (path / command).chmod(0o555)
+    return folder.name
+
+
 def command_fixture(archive, files, path, text, case):
     """只重建可靜態驗證的 pytest 空執行檔與 PATH 目錄連結。
     Recreate only verified empty command files and a temporary PATH symlink."""
@@ -1664,6 +1707,10 @@ def command_fixture(archive, files, path, text, case):
         if not isinstance(fn, ast.FunctionDef) or not (fn.lineno < case["line"] <= fn.end_lineno):
             continue
         prefix = [ast.unparse(stmt) for stmt in fn.body if stmt.lineno < case["line"]]
+        if case.get("unresolved_path") and case["name"] == "get_exes_in_path":
+            scenario = parameterized_path(fn, case["line"])
+            if scenario:
+                return scenario
         literal_search_path(fn, case)
         if "search_path" in case:
             return
@@ -2172,6 +2219,72 @@ import importlib, json, sys, pathlib, numbers, os, tempfile
 results_fd = os.dup(1)
 os.dup2(2, 1)
 from contextlib import contextmanager
+def platform_context(stack, profile):
+    import ntpath, subprocess
+    from types import SimpleNamespace
+    from unittest.mock import ANY, patch
+    if profile == "windows-path":
+        module = importlib.import_module("anyio._core._fileio")
+        stack.enter_context(patch.object(module,"pathlib",SimpleNamespace(Path=pathlib.PureWindowsPath)))
+    elif profile == "windows-uri":
+        stack.enter_context(patch("mkdocs.structure.files.PurePath",pathlib.PureWindowsPath))
+    elif profile == "windows-split":
+        uname = stack.enter_context(patch("platform.uname",return_value=SimpleNamespace(system="Windows")))
+        stack.callback(uname.assert_called_once_with)
+    elif profile in ("mac-app","windows-app"):
+        module = importlib.import_module("typer._click.utils")
+        windows = profile == "windows-app"
+        stack.enter_context(patch.object(module,"WIN",windows))
+        if windows:
+            os.environ.pop("APPDATA",None)
+            stack.enter_context(patch.object(os,"path",ntpath))
+        else:
+            stack.enter_context(patch.object(sys,"platform","darwin"))
+        home = "C:/Users/Tester".replace("/",chr(92)) if windows else "/Users/tester/Library/Application Support"
+        expand = stack.enter_context(patch.object(os.path,"expanduser",return_value=home))
+        stack.callback(expand.assert_called_once_with,"~" if windows else "~/Library/Application Support")
+    else:
+        module = importlib.import_module("typer._click._termui_impl")
+        stack.enter_context(patch.object(module,"WIN",profile != "mac-open"))
+        if profile == "mac-open":
+            stack.enter_context(patch.object(sys,"platform","darwin"))
+            process = stack.enter_context(patch.object(subprocess,"Popen"))
+            process.return_value.wait.return_value = 42
+            stack.callback(process.return_value.wait.assert_called_once_with)
+            stack.callback(process.assert_called_once_with,["open","-W","-R","/path/to/file"],stderr=ANY)
+        else:
+            args = {"windows-start":["start","/WAIT","","C:/Tools/readme.txt"],
+                    "windows-select":["explorer","/select,/C:/tmp/a.txt"],
+                    "windows-missing":["start","","D:/no/such/file.txt"]}[profile]
+            call = stack.enter_context(patch.object(subprocess,"call",return_value=0))
+            if profile == "windows-missing":
+                call.side_effect = OSError
+            stack.callback(call.assert_called_once_with,args)
+
+def path_variants(c, target):
+    from contextlib import chdir
+    root = pathlib.Path("/trial",c["bin"])
+    results = []
+    for index in range(2):
+        directory = root/str(index)
+        if c["fixture"]["profile"] == "wildcard-bin":
+            os.environ["PATH"] = str(directory/("bin*","bin?")[index])
+            value = target(*c["args"])
+        else:
+            with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+                cwd = pathlib.Path(tmp,"cwd")
+                cwd.mkdir()
+                with chdir(cwd):
+                    cwd.rmdir()
+                    os.environ["PATH"] = os.pathsep.join([str(directory/"bin"),("","relative_bin")[index]])
+                    value = target(*c["args"])
+        if not valid(value):
+            raise ValueError()
+        results.append(json.dumps(value))
+    if results[0] != results[1]:
+        raise ValueError()
+    return value
+
 def system_context(stack, c, profile):
     import io, subprocess
     from types import SimpleNamespace
@@ -2445,6 +2558,8 @@ def environment(c):
                 for name in fixture["dirs"]:
                     pathlib.Path(name).mkdir()
             profile = fixture.get("profile")
+            if fixture.get("simulate"):
+                platform_context(stack,profile)
             if fixture.get("netplan"):
                 system_context(stack,c,profile)
             if profile in ("token-file","token-rotate","token-unset"):
@@ -2707,7 +2822,10 @@ for c in cases:
                 original = compile(pathlib.Path(m.__file__).read_bytes(), m.__file__, "exec", dont_inherit=True)
                 if [co for co in original.co_consts if isinstance(co, types.CodeType) and co.co_name == c['name']] != [code]:
                     raise ValueError()
-            value = target(*c['args'], **c['kwargs'])
+            if c["fixture"].get("profile") in ("wildcard-bin", "removed-cwd"):
+                value = path_variants(c,target)
+            else:
+                value = target(*c['args'], **c['kwargs'])
             if c["awaited"]:
                 import asyncio
                 value = asyncio.run(value)
@@ -3718,6 +3836,8 @@ def uses_alternate(case, route):
 
 def context_fixture(archive, files, case):
     profile = case["context"][1]
+    if profile in _PLATFORM_PROFILES:
+        return dict(profile=profile, simulate=True)
     if case["name"] in ("isVersionPublished", "verifyPackages", "resolveTagToCommit"):
         require(case["source"] == "eng/tools/ci-runner/src/verifyPackages.js", "azure")
         return dict(profile=profile, azure=True)
@@ -3816,13 +3936,17 @@ def replay(archive, files, cases, images, built=None):
             if version_skipped(case):
                 case.update(status="unavailable", reason="python_version")
                 continue
-        if case.get("unresolved_path"):
+        profile = case.get("context", [None, None])[1]
+        if case.get("unresolved_path") and profile not in _PATH_PROFILES:
             case["status"] = "unsupported_fixture"
             continue
-        if case.get("fixture", {}).get("platform"):
+        if profile in _PLATFORM_PROFILES:
+            require(context_shape(case, profile), "platform")
+            case["platform_simulation"] = simulation_platform(case)
+        elif case.get("fixture", {}).get("platform"):
             case["status"] = "platform_specific"
             continue
-        if case.get("platform_scope") == "win32" or case.get("context", [None, ""])[1] == "timeout-win32":
+        elif case.get("platform_scope") == "win32" or profile == "timeout-win32":
             if case.get("platform_scope") != "win32" or not simulated_selector(archive, files, case):
                 case["status"] = "platform_specific"
                 continue
@@ -4224,7 +4348,8 @@ def replay_batch(archive, files, cases, images, built=None):
                     item["structural_map"] = case.get("structural_map", False)
                 else:
                     item["module"] = case["module"]
-                    item["direct_return"] = case.get("platform_scope") in ("independent_return", "win32")
+                    item["direct_return"] = (case.get("platform_scope") == "independent_return"
+                                             or item["fixture"].get("profile") in ("timeout-win32", "windows-split"))
                     item["kwargs"] = case.get("kwargs", {})
             inputs[0]["revision"] = archive.comment.decode("ascii")
             if runtime == "python":
@@ -4318,7 +4443,9 @@ def replay_batch(archive, files, cases, images, built=None):
             for child in root.rglob("*"):
                 child.chmod(0o755 if child.is_dir() else 0o444)
             for item, case in zip(inputs, selected, strict=True):
-                if "command" in case or "search_path" in case:
+                if item["fixture"].get("profile") in _PATH_PROFILES:
+                    item["bin"] = stage_path_variants(root, item["fixture"]["profile"])
+                elif "command" in case or "search_path" in case:
                     folder = Path(tempfile.mkdtemp(dir=root))
                     folder.chmod(0o755)
                     item["bin"] = folder.name
@@ -4407,9 +4534,13 @@ _CONTEXTS = {
     "config": "preload",
     "load_stats": "stats-report",
     "from_env": "docker-tls",
-    "launch": "open-locate open-wait",
+    "Path": "windows-path",
+    "File": "windows-uri",
+    "split_cmd": "windows-split",
+    "get_exes_in_path": "wildcard-bin removed-cwd",
+    "launch": "open-locate open-wait mac-open windows-start windows-select windows-missing",
     "get_text_stream": "binary-tty",
-    "get_app_dir": "posix-home",
+    "get_app_dir": "posix-home windows-app mac-app",
     "build_http": "socket-zero",
     "detectPackageManager": "pnpm-path",
     "_default_force_polling": "linux linux-force wsl wsl-disable",
@@ -4431,6 +4562,67 @@ _CONTEXTS = {
 }
 
 
+_PLATFORM_PROFILES = {
+    "windows-path": ("anyio", "win32"),
+    "windows-uri": ("mkdocs.structure.files", "win32"),
+    "windows-split": ("watchfiles.run", "win32"),
+    "windows-start": ("typer", "windows"),
+    "windows-select": ("typer", "windows"),
+    "windows-missing": ("typer", "windows"),
+    "windows-app": ("typer", "windows"),
+    "mac-open": ("typer", "macos"),
+    "mac-app": ("typer", "macos"),
+}
+_PATH_PROFILES = {"wildcard-bin", "removed-cwd"}
+
+
+def context_shape(case, profile):
+    """核對前置條件、平台標記和允許的單一呼叫形式。
+    Bind a profile to its guard and permitted call shape."""
+    if profile not in _CONTEXTS.get(case["name"], "").split():
+        return False
+    if profile in _PATH_PROFILES:
+        return (case.get("module") == "cmd2.utils" and case.get("unresolved_path") is True
+                and case["args"] in ([""], ["my"], ["de"]) and not case["predicate"] and not case["awaited"]
+                and not any(k in case for k in ("fixture", "steps", "kwargs", "platform_scope")))
+    if profile not in _PLATFORM_PROFILES:
+        return "fixture" not in case and not case.get("unresolved_path")
+    module, platform = _PLATFORM_PROFILES[profile]
+    if (case.get("module") != module or case["predicate"] or case["awaited"] or case.get("unresolved_path")
+            or case.get("platform_scope") != ("win32" if platform == "win32" else None)
+            or case.get("fixture") != (None if platform == "win32" else {"platform": platform})):
+        return False
+    args, steps, kwargs = case["args"], case.get("steps", []), case.get("kwargs", {})
+    if profile == "windows-path":
+        return (len(args) == 1 and isinstance(args[0], str) and not kwargs
+                and steps in ([["attribute", "drive"]], [["method", "as_posix", []]]))
+    if profile == "windows-uri":
+        return (len(args) == 3 and all(isinstance(x, str) for x in args) and steps == [["attribute", "src_uri"]]
+                and kwargs.keys() == {"use_directory_urls"} and kwargs["use_directory_urls"] is False)
+    if steps:
+        return False
+    if profile == "windows-split":
+        return len(args) == 1 and isinstance(args[0], str) and not kwargs
+    if case["name"] == "get_app_dir":
+        return args == ["My App"] and fingerprint(kwargs) == fingerprint({"roaming": True} if platform == "windows" else {})
+    url, wait, locate = {
+        "mac-open": ("/path/to/file", True, True),
+        "windows-start": ("C:/Tools/readme.txt", True, False),
+        "windows-select": ("file:///C:/tmp/a.txt", False, True),
+        "windows-missing": ("D:/no/such/file.txt", False, False),
+    }[profile]
+    return args == [url] and fingerprint(kwargs) == fingerprint(dict(wait=wait, locate=locate))
+
+
+def simulation_platform(case):
+    profile = case.get("context", [None, None])[1]
+    if profile == "timeout-win32" and case.get("platform_scope") == "win32":
+        return "win32"
+    if profile in _PLATFORM_PROFILES and context_shape(case, profile):
+        return "darwin" if _PLATFORM_PROFILES[profile][1] == "macos" else "win32"
+    return None
+
+
 def context_plan(option):
     plan = load(*option) if option else {}
     require(isinstance(plan, dict) and (not option or plan) and all(
@@ -4442,6 +4634,9 @@ def context_plan(option):
 def context_allowed(previous, entry):
     if "context" in previous and previous.get("exclusion") != "conflicting_reference":
         return previous["context"] == entry
+    if previous["status"] in ("platform_specific", "unsupported_fixture") and "exclusion" not in previous:
+        profiles = _PLATFORM_PROFILES if previous["status"] == "platform_specific" else _PATH_PROFILES
+        return entry[1] in profiles and context_shape(previous, entry[1])
     return previous.get("exclusion") == "conflicting_reference" or (
         previous["status"] == "disagreement" and "exclusion" not in previous)
 
@@ -4468,7 +4663,10 @@ def attach_contexts(row, archive, files, cases, previous, plan, used):
             digest, profile = plan[key]
             require(context_allowed(prior[key], plan[key])
                     and hashlib.sha256(archive.read(files[case["test"]])).hexdigest() == digest
-                    and profile in _CONTEXTS.get(case["name"], "").split() and "fixture" not in case, "contexts")
+                    and context_shape(case, profile), "contexts")
+            if profile in _PATH_PROFILES:
+                source = archive.read(files[case["test"]]).decode("utf-8")
+                require(command_fixture(archive, files, case["test"], source, dict(case)) == profile, "path")
             case["context"] = plan[key]
             used.add(key)
 
@@ -4520,8 +4718,7 @@ def index_cases(row, result, references):
             outcomes = {}
             for c in members:
                 require(isinstance(c.get("context"), list) and len(c["context"]) == 2
-                        and c["context"][1] in _CONTEXTS.get(c["name"], "").split()
-                        and "fixture" not in c, "context")
+                        and context_shape(c, c["context"][1]), "context")
                 outcomes.setdefault(c["context"][1], set()).add(fingerprint(c["expected"]))
             if all(len(values) == 1 for values in outcomes.values()) and all(
                     c["status"] == c.get("isolated_status") == "matched"

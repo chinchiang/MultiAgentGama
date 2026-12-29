@@ -12,7 +12,10 @@ import re
 
 from calibration_trial import COLUMNS
 from check_calibration import load, require
-from qualify_projects import context_allowed, context_plan, fingerprint, image_pair, index_cases, uses_alternate, validate_alternates, version_skipped
+from qualify_projects import (
+    context_allowed, context_plan, fingerprint, image_pair, index_cases, simulation_platform,
+    uses_alternate, validate_alternates, version_skipped,
+)
 
 
 def snapshot(raw, folder, log, digest):
@@ -49,9 +52,10 @@ def snapshot(raw, folder, log, digest):
             require(case["status"] in {"matched", "unavailable", "unstable", "disagreement", "isolation_gap",
                                        "unsupported_fixture", "platform_specific", "execution_gap", "staging_gap"},
                     "status")
-            if "platform_simulation" in case or (case["status"] == "matched" and case.get("platform_scope") == "win32"):
-                require(case.get("platform_simulation") == case.get("platform_scope") == "win32"
-                        and case.get("context", [None, None])[1] == "timeout-win32", "platform")
+            if "platform_simulation" in case or (case["status"] == "matched" and (
+                    case.get("platform_scope") == "win32" or case.get("fixture", {}).get("platform"))):
+                platform = simulation_platform(case)
+                require(platform is not None and case.get("platform_simulation") == platform, "platform")
             route = routes.get(project)
             if uses_alternate(case, route):
                 require(case["python_image"] == route["image"] and case["python_version"] == route["version"],
@@ -63,6 +67,7 @@ def snapshot(raw, folder, log, digest):
                 if route and "skip_python" in case and case["status"] == "matched":
                     require(case["python_version"] == route["primary"], "primary")
             if case["status"] == "matched":
+                require(not case.get("unresolved_path") or "context" in case, "path")
                 require("reason" not in case and "isolated_reason" not in case, "reason")
                 require(not case.get("requires_authorization") and not case.get("multiple_versions")
                         and ("skip_python" not in case or not version_skipped(case)), "guard")

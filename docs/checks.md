@@ -79,6 +79,10 @@ Node 重播將一般標準輸出寫入導向診斷通道。可辨識特定的單
 對於原本為 `disagreement` 的呼叫，也可用同一份清單補上前置條件。同一呼叫識別碼的成員須全部列入，既有通過的設定不得改寫。同組預期值相同但部分重播失敗時，整組標為 `incomplete_context`。外部命令僅在容器內模擬。Azure 套件查詢按順序核對命令及引數。Netplan 的網路狀態、原生代理程式的啟動結果、Docker 憑證路徑與瀏覽器環境皆屬測試替身。模組匯入測試僅額外掛載指定的小型資料模組，並記錄檔案摘要。
 `timeout-win32` 限定已標為 Windows 的單一空值引數呼叫，原始碼必須只依空值及平台選擇整數常值或直接回傳引數，且執行時核對函式程式碼。結果保留 `platform_scope` 並加註 `platform_simulation: win32`。此紀錄只能用來複核分支邏輯，不能當成 Windows 原生執行證據。
 
+針對標為 `platform_specific` 的案例，`--contexts` 可釘選 AnyIO 的 `windows-path`、MkDocs 的 `windows-uri`、Watchfiles 的 `windows-split` 及 Typer 的 `windows-app`、`mac-app`、`windows-start`、`windows-select`、`windows-missing`、`mac-open`。重播會核對模組、平台條件及呼叫形式。啟動命令以替身核對引數與等待行為，不會執行命令。成功案例必須保留 `platform_simulation` 的 `win32` 或 `darwin` 標記，原生平台仍須另行驗證。
+
+cmd2 的 `unsupported_fixture` 可釘選 `wildcard-bin` 或 `removed-cwd`。工具核對測試及輔助函式結構，在容器內以實際目錄測試字面名稱 `bin*` 與 `bin?`，或在工作目錄刪除後測試空白項目與相對路徑。每次重播的兩個變體都須符合預期，仍以原斷言計數。
+
 遇到 Python 版本條件時，搭配 `--execute` 指定 `--python-alternates JSON SHA256`。每個受影響的專案群組只對應一筆設定，例如 `{"primary":[3,12],"version":[3,13],"image":"sha256:<64 lowercase hex digits>"}`。掛載專案前先離線量測兩個映像的版本。只有上游唯一明確的版本條件要求略過主要映像且允許替代映像，才能切換。授權限制仍有效，一般執行失敗不觸發切換。依釘選摘要核對選用映像及批次、隔離重播的版本。同一映像摘要跨輪不得宣稱不同的 Python 版本。
 
 Linux 重播亦辨識直接使用 `pytest.mark.skipif(platform.system() != "Windows", ...)` 與 `unittest.skipUnless(sys.platform.startswith("win"), ...)` 的 Windows 條件。直接回傳的例外規則相同，仍需另行取得平台證據。
