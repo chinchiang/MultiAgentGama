@@ -1758,6 +1758,8 @@ def mine(archive, files, previous, kinds=None):
     retained, cases = [], []
     entries = package_entries(archive, files)
     wanted = Counter(location(c) for c in previous)
+    unresolved_conflicts = {location(c) for c in previous
+                            if c.get("exclusion") == "conflicting_reference" and "fixture" not in c}
     tests = {c["test"] for c in previous}
     seen = set()
     for path in sorted(files):
@@ -1795,7 +1797,7 @@ def mine(archive, files, previous, kinds=None):
                         command_fixture(archive, files, path, text, fresh)
                         if "command" in fresh:
                             fresh.pop("unresolved_path", None)
-                    elif not fresh.get("fixture"):
+                    elif not fresh.get("fixture") and location(fresh) not in unresolved_conflicts:
                         fixture = (spawn_fixture(path, text, files, case) or vite_mount(text, case)
                                    or override_layers(text, files, case)
                                    or library_fixture(archive, files, case["source"]))

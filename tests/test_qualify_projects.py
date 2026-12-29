@@ -3286,3 +3286,40 @@ assert.strictEqual(await cli.execute(1), 5);
     })
     case, = report["assertions"]
     assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_environment_enrichment_preserves_baseline_conflicts(tmp_path):
+    table, pins = sample(tmp_path, {
+        "src/envars.ts": b"export function getEnvString(key){return key}",
+        "src/envOverrides.ts": b"export const read = () => null",
+        "test/env.test.ts": b"""import {getEnvString} from '../src/envars';
+expect(getEnvString('OWNER')).toBe('first');
+setEnvOverridesProvider(
+  (layer) => {
+    if (layer === 'provider') {
+      return { MODE: 'local' };
+    }
+    return layer === 'suite'
+      ? { OWNER: 'second' }
+      : undefined;
+  },
+  { providerLayer: true },
+);
+try {
+  expect(getEnvString('MODE')).toBe('local');
+  expect(getEnvString('OWNER')).toBe('second');
+} finally {setEnvOverridesProvider(undefined)}
+""",
+    })
+    baseline = tmp_path / "baseline.json"
+    prior = [dict(test="test/env.test.ts", source="src/envars.ts", name="getEnvString", args=["OWNER"],
+                  line=n, predicate=False, exclusion="conflicting_reference") for n in (2, 16)]
+    baseline.write_text(json.dumps({"example": {"assertions": prior}}))
+    subprocess.run([sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+                    str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(tmp_path / "out"),
+                    "--baseline", str(baseline), sha(baseline)], check=True)
+    report = json.loads((tmp_path / "out/review.json").read_text())["example"]
+    assert len(report["conflicts"]) == 1
+    owner, other, mode = report["assertions"]
+    assert owner["call_id"] == other["call_id"]
+    assert mode["fixture"]["layers"] == {"provider": {"MODE": "local"}}
