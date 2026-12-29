@@ -1831,6 +1831,31 @@ def spawn_fixture(path, text, files, case):
     return None
 
 
+def connectivity_fixture(archive, files, text, case):
+    """只重播上游自動套用的連線檢查替身。 Replay only the upstream automatic connectivity stub."""
+    path = "tests/generators/conftest.py"
+    if (case["test"] != "tests/generators/test_guardrails.py" or case["module"] != "garak.generators.guardrails"
+            or case["name"] != "NeMoGuardrailsServer" or case.get("steps") != [["attribute", "extra_params"]]
+            or "fixture" in case or path not in files or files[path].file_size > 65536
+            or "uri_connectivity" in text or "pytestmark" in text):
+        return
+    tests = [n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.lineno <= case["line"] <= n.end_lineno]
+    if len(tests) != 1 or tests[0].decorator_list:
+        return
+    raw = archive.read(files[path])
+    module = ast.parse(raw)
+    if not any(isinstance(n, ast.ImportFrom) and ast.unparse(n) == "from garak.generators.openai import OpenAICompatible"
+               for n in module.body):
+        return
+    fixtures = [n for n in module.body if isinstance(n, ast.FunctionDef)
+                and n.name == "disable_uri_connectivity_for_generator_tests"]
+    if (len(fixtures) == 1 and [ast.unparse(d) for d in fixtures[0].decorator_list] == ["pytest.fixture(autouse=True)"]
+            and [ast.unparse(s) for s in fixtures[0].body] == [
+                "if request.node.get_closest_marker('uri_connectivity') is None:\n"
+                "    monkeypatch.setattr(OpenAICompatible, '_validate_uri_connectivity', lambda self: None)"]):
+        case["fixture"] = {"local_connectivity": hashlib.sha256(raw).hexdigest()}
+
+
 def recorded_response(archive, files, text, case):
     """只讀取測試明列且與查詢一對一對應的離線資料。
     Accept only a unique offline recording explicitly registered for this query."""
@@ -1866,6 +1891,93 @@ def recorded_response(archive, files, text, case):
         return
     json.loads(archive.read(files[path]), object_pairs_hook=unique)
     case["fixture"] = {"recording": path, "request_url": url}
+
+
+def lexer_fixture(text, files, case):
+    """在 Vite 套件入口載入後執行上游詞法分析器初始化。
+    Load the Vite entry point before running the declared lexer initialization."""
+    folder = "packages/vite/src/node/"
+    if (case["source"] == folder + "plugins/importAnalysisBuild.ts"
+            and case["test"] == folder + "__tests__/plugins/importAnalysisBuild.spec.ts"
+            and case["name"] == "matchImportsToPreloadMarkers"
+            and folder + "index.ts" in files and folder + "es-module-lexer.ts" in files
+            and "from '../../es-module-lexer'" in text
+            and "beforeAll(async () => {\n  await initEsModuleLexer()\n})" in text):
+        return {"vite_lexer": True}
+    return None
+
+
+def provider_fixture(text, files, case):
+    """從提供者設定取得重試上限，在實際包裝函式的回呼中讀取。
+    Read the provider setting inside the actual wrapped callback."""
+    if (case["source"] != "src/util/fetch/retryContext.ts" or case["name"] != "getFetchRetryContextMaxRetries"
+            or case["test"] != "test/scheduler/rateLimitRegistry.diagnostics.test.ts"
+            or not all(f"src/scheduler/{name}.ts" in files for name in ("rateLimitRegistry", "providerWrapper"))):
+        return None
+    lines = [line.strip() for line in text.splitlines()]
+    index = case["line"] - 1
+    if (index < 3 or lines[index-3:index] != [
+            "const controller = new AbortController();", "const failure = new Error('unrelated network timeout');",
+            "const callApi = vi.fn(async () => {"] or lines[index+1:index+4] != [
+                "controller.abort('cancelled');", "throw failure;", "});"]
+            or lines[index+5:index+7] != [
+                "await expect(boundaries.wrapper(provider, controller.signal)).rejects.toBe(failure);",
+                "expect(callApi).toHaveBeenCalledOnce();"]):
+        return None
+    prefix = " ".join(lines[:index])
+    provider = re.fullmatch(r"const provider = \{ id: \(\) => 'throwing', config: \{ maxRetries: ([0-9]{1,2}) \}, callApi \};",
+                            lines[index+4])
+    if (provider and "vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');" in prefix
+            and "registry = new RateLimitRegistry({ maxConcurrency: 1 });" in prefix
+            and "return wrapProviderWithRateLimiting(provider, registry).callApi('fixture', undefined, "
+                "{ abortSignal: signal, });" in prefix):
+        return {"provider_retries": int(provider[1]), "env": {"PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER": "false"}}
+    return None
+
+
+def sdk_fixture(archive, files, text, case):
+    """只讀連結的封存內容，永不建立或跟隨符號連結。
+    Read the link blob only. Never create or follow a symbolic link."""
+    if (case["source"] != "packages/aws-sdk/src/index.ts" or case["name"] != "AnthropicAws"
+            or case["test"] != "packages/aws-sdk/tests/client.test.ts" or not case.get("construct")
+            or case.get("steps") != [["attribute", "apiKey"]] or "src/internal/headers.ts" not in files):
+        return None
+    prior = [line.strip() for line in text.splitlines()[:case["line"] - 1] if line.strip()]
+    if (len(prior) < 2 or prior[-2] != "process.env['ANTHROPIC_AWS_API_KEY'] = 'env-api-key';"
+            or not prior[-1].startswith("const client = new AnthropicAws(")):
+        return None
+    for info in archive.filelist:
+        if (info.filename.partition("/")[2] == "packages/aws-sdk/src/internal"
+                and stat.S_ISLNK(info.external_attr >> 16) and info.file_size == len(b"../../../src/internal")
+                and archive.read(info) == b"../../../src/internal"):
+            fixture = {"sdk_internal": True, "env": {"ANTHROPIC_AWS_API_KEY": "env-api-key"}}
+            if "tsconfig.json" in files and files["tsconfig.json"].file_size <= 65536:
+                raw = archive.read(files["tsconfig.json"])
+                config = json.loads(raw, object_pairs_hook=unique)
+                options = config.get("compilerOptions") if isinstance(config, dict) else None
+                if isinstance(options, dict) and options.get("moduleResolution") == "bundler":
+                    fixture["sdk_bundler"] = hashlib.sha256(raw).hexdigest()
+            return fixture
+    return None
+
+
+def coverage_fixture(archive, files, case):
+    """只提供已驗證的路徑清單與獨立設定，不掛載測試內容。
+    Supply verified paths and standalone configuration without mounting test contents."""
+    if (case["source"] != "scripts/checkTypeScriptCoverage.ts" or case["name"] != "findMissingRootTypeScriptFiles"
+            or case["args"] or "tsconfig.json" not in files or files["tsconfig.json"].file_size > 65536):
+        return None
+    names = sorted(files)
+    if (len(names) > 15000 or sum(map(len, names)) > 1 << 20
+            or not all(re.fullmatch(r"[ -~]{1,512}", name) for name in names)
+            or any(stat.S_ISLNK(info.external_attr >> 16) and info.filename.endswith((".ts", ".tsx", ".cts", ".mts"))
+                   for info in archive.filelist)):
+        return None
+    raw = archive.read(files["tsconfig.json"])
+    config = json.loads(raw, object_pairs_hook=unique)
+    if isinstance(config, dict) and config.keys() <= {"compilerOptions", "include", "exclude", "files"} and config.get("include"):
+        return {"tracked": fingerprint(names), "config_digest": hashlib.sha256(raw).hexdigest()}
+    return None
 
 
 def backend_fixture(text, files, case):
@@ -1987,6 +2099,7 @@ def mine(archive, files, previous, kinds=None):
                     if path.endswith(".py"):
                         if fresh.get("platform_scope") == "win32":
                             fresh["platform_scope"] = platform_scope(archive, files, fresh)
+                        connectivity_fixture(archive, files, text, fresh)
                         recorded_response(archive, files, text, fresh)
                         watch_fixture(archive, files, path, text, fresh)
                         command_fixture(archive, files, path, text, fresh)
@@ -1997,6 +2110,10 @@ def mine(archive, files, previous, kinds=None):
                                    or override_layers(text, files, case)
                                    or pdf_fixture(archive, files, fresh)
                                    or fetch_fixture(text, fresh)
+                                   or lexer_fixture(text, files, fresh)
+                                   or provider_fixture(text, files, fresh)
+                                   or sdk_fixture(archive, files, text, fresh)
+                                   or coverage_fixture(archive, files, fresh)
                                    or backend_fixture(text, files, fresh)
                                    or plugin_fixture(text, fresh)
                                    or library_fixture(archive, files, case["source"]))
@@ -2057,6 +2174,11 @@ def environment(c):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "local_connectivity" in fixture:
+                from garak.generators.openai import OpenAICompatible
+                check = stack.enter_context(patch.object(OpenAICompatible, "_validate_uri_connectivity",
+                                                         autospec=True, return_value=None))
+                stack.callback(check.assert_called_once)
             if "recording" in fixture:
                 import requests
                 def recorded(request, **kwargs):
@@ -2393,6 +2515,71 @@ const plan = '/opt/replay-bundle/'+revision+'.json';
 const entries = /^[0-9a-f]{40}$/.test(revision) && fs.existsSync(plan) ? JSON.parse(fs.readFileSync(plan,'utf8')) : [];
 if (!Array.isArray(entries) || entries.length > 32 || entries.some(e => typeof e !== 'string' ||
     !e.endsWith('.ts') || e.includes('..') || !/^[a-zA-Z0-9_./@+-]+$/.test(e))) throw Error();
+async function providerContext(c, read) {
+    const {RateLimitRegistry} = await import('/trial/src/scheduler/rateLimitRegistry.ts');
+    const {wrapProviderWithRateLimiting} = await import('/trial/src/scheduler/providerWrapper.ts');
+    const registry = new RateLimitRegistry({maxConcurrency:1});
+    const controller = new AbortController();
+    const failure = new Error('unrelated network timeout');
+    let value, calls = 0;
+    const provider = {
+        id: () => 'throwing', config:{maxRetries:c.fixture.provider_retries},
+        async callApi() {
+            calls++;
+            value = read();
+            controller.abort('cancelled');
+            throw failure;
+        }
+    };
+    try {
+        await wrapProviderWithRateLimiting(provider, registry).callApi('fixture', undefined, {abortSignal:controller.signal});
+    } catch (err) {
+        if (err === failure && calls === 1) return value;
+        throw err;
+    } finally {
+        registry.dispose();
+    }
+    throw Error();
+}
+function coverageCommands(c, cleanup) {
+    const ts = require(compiler);
+    const directories = new Map();
+    for (const file of c.inventory) {
+        let dir = '/trial';
+        const parts = file.split('/');
+        for (const [i, name] of parts.entries()) {
+            if (!directories.has(dir)) directories.set(dir, {files:[], directories:new Set()});
+            const node = directories.get(dir);
+            if (i === parts.length-1) node.files.push(name);
+            else node.directories.add(name);
+            dir += '/' + name;
+        }
+    }
+    const config = ts.parseJsonConfigFileContent(c.config, {
+        useCaseSensitiveFileNames:true, fileExists:() => false, readFile:() => undefined,
+        readDirectory:(path, ext, exclude, include, depth) =>
+            ts.matchFiles(path,ext,exclude,include,true,'/trial',depth,dir => {
+                const data = directories.get(dir);
+                return data ? {files:data.files,directories:[...data.directories]} : {files:[],directories:[]};
+            }, p => p),
+    }, '/trial');
+    if (config.errors.length || !config.fileNames.length || config.fileNames.some(p => !p.startsWith('/trial/'))) throw Error();
+    const child = require('node:child_process');
+    const original = child.execFileSync;
+    const sync = require('node:module').syncBuiltinESMExports;
+    let listed = 0, compiled = 0;
+    cleanup.push(() => { child.execFileSync = original; sync(); });
+    child.execFileSync = (cmd, args, opts) => {
+        if (opts?.cwd !== '/trial' || opts.encoding !== 'utf8') throw Error();
+        if (cmd === 'git' && JSON.stringify(args) === '["ls-files"]' && ++listed === 1)
+            return c.inventory.join('\\n') + '\\n';
+        if (cmd === process.execPath && JSON.stringify(args) === '["/node_modules/typescript/bin/tsc","--showConfig"]'
+            && ++compiled === 1) return JSON.stringify({files:config.fileNames.map(p => '.'+p.slice(6))});
+        throw Error();
+    };
+    sync();
+    return () => listed === 1 && compiled === 1;
+}
 function bundleTypescript(source) {
     const entry = '/trial/'+source;
     if (bundles.has(entry)) return bundles.get(entry);
@@ -2450,6 +2637,11 @@ function versionPrefix(url) {
 }
 if (registerHooks) registerHooks({
     load(url, context, next) {
+        if (url.startsWith('file:///trial/packages/api-reference/src/features/operation-actions/icons/') && url.endsWith('.vue')) {
+            const raw = fs.readFileSync(new URL(url),'utf8');
+            const template = raw.split('<template>')[1].split('</template>')[0].trim();
+            return {format:'module', shortCircuit:true, source:'export default {template:'+JSON.stringify(template)+'};'};
+        }
         if (url.startsWith('file:///trial/') && url.endsWith('/package.json?metadata')) {
             const raw = fs.readFileSync(new URL(url), 'utf8');
             const data = JSON.parse(raw);
@@ -2475,15 +2667,19 @@ if (registerHooks) registerHooks({
             `};
         }
         const style = url.split('?')[0] === 'file:///trial/packages/@react-spectrum/s2/style/style-macro.ts';
+        const code = raw => url.split('?')[0] === 'file:///trial/packages/@react-spectrum/s2/style/tokens.ts'
+            ? raw.replace(/^import [*] as originalTokens from '(?:[.]|@adobe[/]spectrum-tokens[/]dist[/]json)[/]variables[.]json';$/m,
+                          line => line.replace('* as originalTokens', 'originalTokens')) : raw;
         const prefix = style && !useCommonJS(url) ? 'const __dirname = import.meta.dirname;' : versionPrefix(url);
         const cjs = useCommonJS(url);
         if (!cjs && (!url.startsWith('file:///trial/') || !url.endsWith('.ts?compile'))) {
             const result = next(url, context);
+            if (result.source && url.endsWith('/style/tokens.ts')) return {...result, source:code(result.source.toString())};
             if (!prefix || !result.source || (!style && !result.source.toString().includes('import.meta.env'))) return result;
             return {...result, source:prefix+result.source.toString()};
         }
         const ts = require(compiler);
-        const {outputText, diagnostics} = ts.transpileModule(fs.readFileSync(new URL(url), 'utf8'), {
+        const {outputText, diagnostics} = ts.transpileModule(code(fs.readFileSync(new URL(url), 'utf8')), {
             reportDiagnostics: true,
             compilerOptions: {target: ts.ScriptTarget.ES2022, module: cjs ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
                               ...(cjs ? {esModuleInterop:true} : {})}
@@ -2523,6 +2719,9 @@ if (registerHooks) registerHooks({
                 if (name) {
                     const [prefix, main] = aliases[from][name];
                     const suffix = spec.slice(name.length+1).replace(/^lib[/]/,'');
+                    if (name === '@' && prefix === 'packages/api-reference/' &&
+                        /^features[/]operation-actions[/]icons[/][A-Za-z]+Icon[.]vue$/.test(suffix))
+                        return next('/trial/'+prefix+'src/'+suffix, context);
                     const options = suffix ? ['src/'+suffix+'.ts','src/index-'+suffix+'.ts','src/'+suffix+'/index.ts','src/submodules/'+suffix+'/index.ts']
                         : [main];
                     const paths = prefix === 'src/' && suffix ? options.map(p => p.slice(4)) : options;
@@ -2537,11 +2736,15 @@ if (registerHooks) registerHooks({
             const ts = parent.endsWith('.ts');
             if (!ts && (!parent.endsWith('.js') || spec.split('/').at(-1).includes('.'))) throw err;
             const base = new URL(spec, context.parentURL);
+            if (cases[0].fixture.sdk_internal && base.href.startsWith('file:///trial/packages/aws-sdk/src/internal/'))
+                base.pathname = base.pathname.replace('/trial/packages/aws-sdk/src/internal/', '/trial/src/internal/');
             if (!base.href.startsWith('file:///trial/') || base.search || base.hash) throw err;
             const ext = ts ? '.ts' : '.js';
             const options = ts && spec.endsWith('.js') ? [base.href.slice(0,-3)+'.ts'] :
                 [base.href+ext, base.href.replace(/[/]$/, '')+'/index'+ext];
             const found = options.filter(u => fs.statSync(new URL(u), {throwIfNoEntry:false})?.isFile());
+            if (found.length === 2 && ts && cases[0].fixture.sdk_bundler && base.href.startsWith('file:///trial/src/'))
+                return next(found[0], context);
             if (found.length !== 1) throw err;
             return next(useCommonJS(parent) ? new URL(found[0]).pathname : found[0], context);
         }
@@ -2594,6 +2797,12 @@ function valid(x, depth=0, structuralMap=false) {
                 if (!registerHooks) throw Error();
                 spawn = await import('/trial/' + c.fixture.spawn_module);
                 spawn.reset(c.fixture);
+            }
+            const coverage = c.fixture.tracked && coverageCommands(c, cleanup);
+            if (c.fixture.vite_lexer) {
+                await import('/trial/packages/vite/src/node/index.ts');
+                const lexer = await import('/trial/packages/vite/src/node/es-module-lexer.ts');
+                await lexer.initEsModuleLexer();
             }
             let mod;
             if (entries.includes(c.source)) mod = bundleTypescript(c.source);
@@ -2720,10 +2929,12 @@ function valid(x, depth=0, structuralMap=false) {
                 && (c.object_method || (typeof mod.default === 'function' && !Object.hasOwn(mod,c.name)))
                 && Object.hasOwn(mod.default, c.name) ? mod.default : null;
             if (exported) mod = exported;
-            const raw = c.construct ? new mod[c.name](...c.args) : exported ? exported[c.name](...c.args) :
+            const raw = c.fixture.provider_retries !== undefined ? await providerContext(c, mod[c.name]) :
+                c.construct ? new mod[c.name](...c.args) : exported ? exported[c.name](...c.args) :
                 c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
             let value = c.awaited ? await raw : raw;
             if (c.fixture.offline_body && fetches !== 1) throw Error();
+            if (coverage && !coverage()) throw Error();
             if (spawn && spawn.calls !== 1) throw Error();
             for (const [kind, key, args] of c.steps) {
                 if (kind === 'method') value = value[key](...args);
@@ -3071,7 +3282,7 @@ def vite_mount(text, case):
     return None
 
 
-def workspaces(archive, files, packages):
+def workspaces(archive, files, packages, sdk=False):
     """依套件宣告選取同一版本的直接相依，遇到重名就拒絕推斷。
     Include declared direct dependencies from the same tree. Refuse ambiguous names."""
     manifests = {}
@@ -3102,6 +3313,7 @@ def workspaces(archive, files, packages):
             try:
                 text = archive.read(config).decode()
                 text = re.sub(r"(?m)^\s*//[^\n]*", "", text)
+                text = re.sub(r"(?m)^[ \t]*/\*+[^*\r\n]*\*/[ \t]*\r?$", "", text)
                 settings = json.loads(re.sub(r",\s*([}\]])", r"\1", text), object_pairs_hook=unique)
                 if app := app_paths(archive, files, source, settings):
                     aliases.setdefault(source, {}).update(app)
@@ -3132,7 +3344,9 @@ def workspaces(archive, files, packages):
             if not re.fullmatch(r"[\w./-]+", entry) or ".." in entry or not entry.endswith(_JS):
                 continue
             if not target:
-                if not source or name not in local or entry != "src/index.ts" or entry not in files:
+                sdk_root = (sdk and source == "packages/aws-sdk/" and name == "@anthropic-ai/sdk"
+                            and deps.get(name) == "workspace:*")
+                if not source or (name not in local and not sdk_root) or entry != "src/index.ts" or entry not in files:
                     continue
                 aliases.setdefault(source, {})[name] = ["src/", "index.ts"]
                 continue
@@ -3228,8 +3442,26 @@ def node_resources(archive, files, source):
     return resources
 
 
+def icon_resources(archive, files, text, source):
+    """只提供靜態 SVG 範本，不載入元件腳本。 Stage only static SVG templates without component scripts."""
+    folder = "packages/api-reference/src/features/operation-actions/"
+    if source != folder + "open-in.ts":
+        return {}
+    result = {}
+    for name in re.findall(r"(?m)^import \w+ from '@/features/operation-actions/icons/([A-Za-z]+Icon[.]vue)'$", text):
+        path = folder + "icons/" + name
+        if len(result) >= 6 or path not in files or files[path].file_size > 32768:
+            return {}
+        raw = archive.read(files[path])
+        if (not re.fullmatch(rb"\s*(?:<!--[^<>]*-->\s*)?<template>\s*<svg\s[^<>]*>.*?</svg>\s*</template>\s*", raw, re.S)
+                or re.search(rb"(?i)<(?!/?(?:svg|path|g|title|template)\b|!--)|\{\{|\son\w+\s*=|\sv-|[@:][\w-]+=", raw)):
+            return {}
+        result[path] = hashlib.sha256(raw).hexdigest()
+    return result
+
+
 def direct_resources(archive, files, text, source):
-    paths = {}
+    paths = icon_resources(archive, files, text, source)
     manifest = "packages/@react-spectrum/s2/package.json"
     if (source == "packages/@react-spectrum/s2/style/style-macro.ts" and manifest in files
             and files[manifest].file_size <= 65536
@@ -3237,7 +3469,7 @@ def direct_resources(archive, files, text, source):
         paths[manifest] = hashlib.sha256(archive.read(files[manifest])).hexdigest()
     for _, line in js_lines(text):
         match = re.fullmatch(r"""(?:const \w+\s*=\s*require\(('[^']+'|"[^"]+")\)|"""
-                             r"""import \w+ from ('[^']+'|"[^"]+")(?: with \{ type: ['"]json['"] \})?);?""", line)
+                             r"""import (?:[*] as )?\w+ from ('[^']+'|"[^"]+")(?: with \{ type: ['"]json['"] \})?);?""", line)
         if not match:
             continue
         relative = (match[1] or match[2])[1:-1]
@@ -3273,6 +3505,9 @@ def replay_batch(archive, files, cases, images, built=None):
                 item["construct"] = case.get("construct", False)
                 item["awaited"] = case.get("awaited", False)
                 if runtime == "node":
+                    if item["fixture"].get("tracked"):
+                        item["inventory"] = sorted(files)
+                        item["config"] = json.loads(archive.read(files["tsconfig.json"]), object_pairs_hook=unique)
                     item["userAgent"] = case.get("user_agent")
                     item["setup"] = case.get("setup")
                     item["required"] = case.get("required", False)
@@ -3295,7 +3530,7 @@ def replay_batch(archive, files, cases, images, built=None):
                         packages.add("scripts/")
                     else:
                         packages.add(parent + "/" if parent else "")
-                aliases = workspaces(archive, files, packages)
+                aliases = workspaces(archive, files, packages, inputs[0]["fixture"].get("sdk_internal"))
                 inputs[0]["versions"] = build_versions(archive, files, packages)
                 inputs[0]["commonjs"] = commonjs_packages(archive, files, packages)
                 (root / "workspace.json").write_text(json.dumps(aliases), encoding="utf-8")

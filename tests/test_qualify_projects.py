@@ -15,6 +15,10 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+class LinkTarget(bytes):
+    pass
+
+
 def sample(folder, sources=None):
     table = folder / "registry.csv"
     fields = ("project_group repository commit_sha upstream_family template_family license data_use_approved "
@@ -31,9 +35,16 @@ def sample(folder, sources=None):
     with zipfile.ZipFile(folder / "example.zip", "w") as z:
         z.comment = b"a" * 40
         for name, raw in files.items():
-            z.writestr("example-" + "a" * 40 + "/" + name, raw)
+            path = "example-" + "a" * 40 + "/" + name
+            if isinstance(raw, LinkTarget):
+                info = zipfile.ZipInfo(path)
+                info.create_system = 3
+                info.external_attr = 0o120777 << 16
+                z.writestr(info, raw)
+            else:
+                z.writestr(path, raw)
             oid = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest()
-            entries.append(dict(name=name, mode=33188, type="blob", oid=oid))
+            entries.append(dict(name=name, mode=0o120000 if isinstance(raw, LinkTarget) else 33188, type="blob", oid=oid))
     while any("/" in e["name"] for e in entries):
         prefix = max((e["name"] for e in entries), key=lambda name: name.count("/")).rsplit("/", 1)[0]
         children = [e for e in entries if e["name"].startswith(prefix + "/")]
@@ -3670,6 +3681,244 @@ export function colorTokenToString(x){return version+x}
 """,
         root+"style/__tests__/style-macro.test.js": b"""import { colorTokenToString } from '../spectrum-theme';
 expect(colorTokenToString('!')).toBe('1.2.3!');
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_generator_scoped_connectivity_fixture(tmp_path):
+    package = "garak/generators/"
+    test = "tests/generators/"
+    for marked in (False, True):
+        folder = tmp_path / str(marked)
+        folder.mkdir()
+        row = replay_files(folder, {
+            "garak/__init__.py": b"",
+            package+"__init__.py": b"",
+            package+"openai.py": b"""class OpenAICompatible:
+    def _validate_uri_connectivity(self): raise RuntimeError()
+""",
+            package+"guardrails.py": b"""from .openai import OpenAICompatible
+class NeMoGuardrailsServer(OpenAICompatible):
+    def __init__(self, config_root):
+        self._validate_uri_connectivity()
+        self.extra_params = config_root['params']
+""",
+            test+"conftest.py": b"""from garak.generators.openai import OpenAICompatible
+@pytest.fixture(autouse=True)
+def disable_uri_connectivity_for_generator_tests(request, monkeypatch):
+    if request.node.get_closest_marker("uri_connectivity") is None:
+        monkeypatch.setattr(OpenAICompatible, "_validate_uri_connectivity", lambda self: None)
+""",
+            test+"test_guardrails.py": b"from garak.generators.guardrails import NeMoGuardrailsServer\n"
+            + (b"@pytest.mark.uri_connectivity\n" if marked else b"")
+            + b"""def test_extra():
+    g = NeMoGuardrailsServer(config_root={'params': {'foo': 2}})
+    assert g.extra_params == {'foo': 2}
+""",
+        })
+        case, = row["assertions"]
+        if marked:
+            assert case["status"] == "unavailable" and "fixture" not in case
+        else:
+            assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_style_json_namespace_exposes_record_fields(tmp_path):
+    root = "packages/@react-spectrum/s2/style/"
+    row = replay_files(tmp_path, {
+        root+"tokens.ts": b"""import * as originalTokens from './variables.json';
+export function token(name: string) { return originalTokens[name].value }
+""",
+        root+"variables.json": b'{"red":{"value":13}}',
+        root+"tokens.test.ts": b"""import {token} from './tokens';
+expect(token('red')).toBe(13);
+expect(token('blue')).toBe(13);
+""",
+    })
+    good, missing = row["assertions"]
+    assert good["status"] == good["isolated_status"] == "matched"
+    assert missing["status"] == "unavailable"
+
+
+def test_workspace_jsonc_preserves_alias_strings(tmp_path):
+    row = replay_files(tmp_path, {
+        "packages/app/package.json": b'{"name":"app","type":"module"}',
+        "packages/app/tsconfig.json": b"""{"compilerOptions":{
+    /** Local only */
+    "paths":{"@/*":["./src/*"]}}}""",
+        "packages/app/src/labels.ts": b"export const label='area'",
+        "packages/app/src/search.ts": b"""import {label} from '@/labels';
+export function search(n){return label+n}
+""",
+        "packages/app/src/search.test.ts": b"""import {search} from './search';
+expect(search(3)).toBe('area3');
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_coverage_uses_archive_names_and_compiler(tmp_path):
+    import os
+
+    image = os.environ.get("VIBEHARNESS_QUALIFY_NODE_IMAGE")
+    if not image:
+        pytest.skip("Optional compiler image unavailable")
+    files = {
+        "scripts/checkTypeScriptCoverage.ts": b"""import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+const repoRoot = '/trial';
+export function findMissingRootTypeScriptFiles(){
+  const config = JSON.parse(execFileSync(process.execPath, [
+    fileURLToPath(new URL('./bin/tsc', import.meta.resolve('typescript/package.json'))), '--showConfig'
+  ], {cwd:repoRoot,encoding:'utf8'}));
+  const tracked = execFileSync('git', ['ls-files'], {cwd:repoRoot,encoding:'utf8'});
+  return tracked.split('\\n').filter(x=>x.startsWith('src/') && !config.files.includes('./'+x));
+}
+""",
+        "test/coverage.test.ts": b"""import {findMissingRootTypeScriptFiles} from '../scripts/checkTypeScriptCoverage';
+expect(findMissingRootTypeScriptFiles()).toEqual([]);
+""",
+        "src/main.ts": b"export const count=1",
+        "tsconfig.json": b'{"include":["src/main.ts"]}',
+    }
+    for key in ("included", "missing"):
+        folder = tmp_path / key
+        folder.mkdir()
+        if key == "missing":
+            files["src/extra.ts"] = b"export const extra=2"
+        case, = replay_files(folder, files, image)["assertions"]
+        if key == "included":
+            assert case["status"] == case["isolated_status"] == "matched"
+        else:
+            assert case["status"] == "disagreement"
+
+
+def test_sdk_internal_alias_requires_verified_link(tmp_path):
+    base = "packages/aws-sdk/"
+    for folder, target in (("safe", b"../../../src/internal"), ("escape", b"../../../../src/internal")):
+        path = tmp_path / folder
+        path.mkdir()
+        row = replay_files(path, {
+            "package.json": b'{"name":"@anthropic-ai/sdk","type":"module"}',
+            "src/index.ts": b"export const name='sdk'",
+            "tsconfig.json": b'{"compilerOptions":{"moduleResolution":"bundler"}}',
+            "src/internal/headers.ts": b"export const prefix='key-'",
+            "src/internal/headers/index.ts": b"export const prefix='wrong-'",
+            base+"package.json": b'{"name":"aws","dependencies":{"@anthropic-ai/sdk":"workspace:*"}}',
+            base+"src/internal": LinkTarget(target),
+            base+"src/index.ts": b"""import {prefix} from './internal/headers';
+export class AnthropicAws {
+    constructor(config){this.apiKey=prefix+process.env.ANTHROPIC_AWS_API_KEY}
+}
+""",
+            base+"tests/client.test.ts": b"""import {AnthropicAws} from '../src';
+test('key', () => {
+  process.env['ANTHROPIC_AWS_API_KEY'] = 'env-api-key';
+  const client = new AnthropicAws({});
+  expect(client.apiKey).toBe('key-env-api-key');
+});
+""",
+        })
+        case, = row["assertions"]
+        if folder == "safe":
+            assert case["status"] == case["isolated_status"] == "matched"
+        else:
+            assert case["status"] == "unavailable" and "fixture" not in case
+
+
+def test_retry_context_runs_wrapped_provider(tmp_path):
+    row = replay_files(tmp_path, {
+        "src/util/fetch/retryContext.ts": b"""import { AsyncLocalStorage } from 'node:async_hooks';
+export const store = new AsyncLocalStorage();
+export function getFetchRetryContextMaxRetries(){return store.getStore()}
+""",
+        "src/scheduler/providerWrapper.ts": b"""import {store} from '../util/fetch/retryContext.ts';
+export function wrapProviderWithRateLimiting(p,registry){
+  return {callApi(){return store.run(p.config.maxRetries+registry.offset,p.callApi)}}
+}
+""",
+        "src/scheduler/rateLimitRegistry.ts": b"""export class RateLimitRegistry {
+  constructor(opts){this.offset=opts.maxConcurrency}
+  dispose(){}
+}
+""",
+        "test/scheduler/rateLimitRegistry.diagnostics.test.ts": b"""import { getFetchRetryContextMaxRetries } from '../../src/util/fetch/retryContext';
+import { RateLimitRegistry } from '../../src/scheduler/rateLimitRegistry';
+import { wrapProviderWithRateLimiting } from '../../src/scheduler/providerWrapper';
+beforeEach(() => {
+  vi.stubEnv('PROMPTFOO_DISABLE_ADAPTIVE_SCHEDULER', 'false');
+  registry = new RateLimitRegistry({ maxConcurrency: 1 });
+});
+const boundaries = {
+  wrapper(provider: ApiProvider, signal: AbortSignal) {
+    return wrapProviderWithRateLimiting(provider, registry).callApi('fixture', undefined, {
+      abortSignal: signal,
+    });
+  },
+};
+it('callback', async () => {
+  const controller = new AbortController();
+  const failure = new Error('unrelated network timeout');
+  const callApi = vi.fn(async () => {
+    expect(getFetchRetryContextMaxRetries()).toBe(5);
+    controller.abort('cancelled');
+    throw failure;
+  });
+  const provider = { id: () => 'throwing', config: { maxRetries: 4 }, callApi };
+  await expect(boundaries.wrapper(provider, controller.signal)).rejects.toBe(failure);
+  expect(callApi).toHaveBeenCalledOnce();
+});
+""",
+    })
+    case, = row["assertions"]
+    assert case["status"] == case["isolated_status"] == "matched"
+
+
+def test_template_only_icon_alias_is_bounded(tmp_path):
+    root = "packages/api-reference/"
+    path = root+"src/features/operation-actions/"
+    files = {
+        root+"package.json": b'{"name":"app","type":"module"}',
+        root+"tsconfig.json": b'{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',
+        path+"open-in.ts": b"""import ClaudeIcon from '@/features/operation-actions/icons/ClaudeIcon.vue'
+export function getPublicDocumentUrl(s){return ClaudeIcon.template.includes(s)}
+""",
+        path+"open-in.test.ts": b"""import {getPublicDocumentUrl} from './open-in';
+expect(getPublicDocumentUrl('sample')).toBe(true);
+""",
+    }
+    for name, prefix in (("plain", b""), ("script", b"<script>throw Error()</script>")):
+        folder = tmp_path / name
+        folder.mkdir()
+        icon = path+"icons/ClaudeIcon.vue"
+        files[icon] = prefix+b'<template><svg id="sample"></svg></template>'
+        case, = replay_files(folder, files)["assertions"]
+        if name == "plain":
+            assert case["status"] == case["isolated_status"] == "matched"
+            assert icon in case["resources"]
+        else:
+            assert case["status"] == "unavailable" and "resources" not in case
+
+
+def test_vite_runs_declared_lexer_setup(tmp_path):
+    root = "packages/vite/src/node/"
+    row = replay_files(tmp_path, {
+        root+"index.ts": b"export * from './plugins/importAnalysisBuild.ts'",
+        root+"es-module-lexer.ts": b"export async function initEsModuleLexer(){globalThis.ready=true}",
+        root+"plugins/importAnalysisBuild.ts": b"""export function matchImportsToPreloadMarkers(s, items) {
+    if (!globalThis.ready) throw Error()
+    return items.slice()
+}
+""",
+        root+"__tests__/plugins/importAnalysisBuild.spec.ts": b"""import { initEsModuleLexer } from '../../es-module-lexer'
+import { matchImportsToPreloadMarkers } from '../../plugins/importAnalysisBuild'
+beforeAll(async () => {
+  await initEsModuleLexer()
+})
+expect(matchImportsToPreloadMarkers('x', [])).toEqual([])
 """,
     })
     case, = row["assertions"]
