@@ -43,7 +43,9 @@ Vibe coding（以自然語言提示驅動的程式產生）常見的缺陷型態
 ```mermaid
 flowchart TD
     ACT["action.yml → vibeharness/action_runner.py<br/>（GitHub Action，選用）"] -. "在同一個行程內執行 CLI" .-> CLI
-    CLI["vibeharness CLI（vibeharness/cli.py）<br/>--target / --mode / --config / --format / --sarif<br/>--baseline / --mutation / --cache-dir / --estimate / --check-models / …<br/>exit code、--summary-json"] --> CMD["VibeHarnessCommander<br/>vibeharness/core/harness.py"]
+    CLI["vibeharness CLI（vibeharness/cli.py）<br/>--target / --mode / --config / --format / --sarif<br/>--baseline / --mutation / --cache-dir / …<br/>exit code、--summary-json"] --> CMD["VibeHarnessCommander<br/>vibeharness/core/harness.py"]
+    CLI -. "--estimate" .-> EST["符號擷取與呼叫估算"]
+    CLI -. "--check-models" .-> CHECK["連線檢查"]
     CMD --> P1["Phase 1<br/>ASTExtractor 符號擷取<br/>＋不支援語言的檔案、設定類檔案"]
     P1 --> SAST["AISecurityStaticScanner<br/>VH-AI-001～009（不經模型）<br/>VH-AI-007 也掃設定類檔案"]
     P1 --> SAN["sanitize.py<br/>去隱形字元、遮蔽密鑰<br/>&lt;untrusted_target_code&gt;／&lt;untrusted_model_output&gt;"]
@@ -65,7 +67,7 @@ flowchart TD
         TM["AutomatedThreatModeler<br/>STRIDE / OWASP API / OWASP LLM"]
         ATK["ThreatScenarioBuilder<br/>Live HTTP 或 In-Process"]
         EXE2["TestSuiteExecutor + Sandbox<br/>攻擊測試執行"]
-        HARD["HardeningClassifier<br/>驗證者投 defect／functional／hardening／unsure"]
+        HARD["HardeningClassifier<br/>排除威脅與測試的作者模型<br/>defect / functional / hardening / unsure"]
         TM --> ATK --> EXE2 --> HARD
     end
 
@@ -79,22 +81,45 @@ flowchart TD
     EXE1 -. "選用" .-> MUT
     EXE1 --> TM
     MUT -.-> TM
-    GATE["Phase 6 Quality Gate<br/>39 個 evidence gap 代碼<br/>BLOCKED / NEEDS_FIXES / INCONCLUSIVE / READY"]
-    BASE["baseline.py load_baseline 載入<br/>tally.py tally_evidence 比對<br/>（--baseline）"]
+    GATE["Phase 6 · Quality Gate<br/>BLOCKED_CRITICAL_RISK / NEEDS_FIXES<br/>INCONCLUSIVE / READY_TO_SHIP"]
+    BASE["--baseline"] --> EVID["tally.py · tally_evidence<br/>比對四類可抵銷問題"]
     CMD -- "審查者設定：沒有 whitebox_reviewer_*／<br/>少於兩個不同的模型" --> GATE
     P1 -- "解析失敗、略過／過大的檔案、<br/>不支援語言的檔案、超過上限的設定類檔案" --> GATE
-    SAST -- "HIGH 以上命中；VH-AI-008／009 完整性命中；<br/>未完整掃描（30 秒上限）" --> GATE
+    SAST -- "HIGH / CRITICAL" --> EVID
+    SAST -- "完整性命中、未完成掃描、命中數超限" --> GATE
     GEN -- "沒有模型測試的發現" --> GATE
-    EXE1 -- "FAILED；未執行、<br/>JS/TS 未執行" --> GATE
+    EXE1 -- "FAILED；未執行、<br/>JS/TS 未執行" --> EVID
     MUT -- "只產生證據缺口" --> GATE
     TM -- "未測試的威脅／沒有威脅" --> GATE
-    HARD -- "突破；強化建議（NEEDS_FIXES）；<br/>未分類的 FAILED；未執行" --> GATE
+    HARD -- "突破、功能失敗、強化建議、未分類失敗、未執行" --> EVID
     GW -- "call_log：模擬、invalid、預算用盡、快取未命中" --> GATE
-    BASE -- "已知問題不計入" --> GATE
+    EVID -- "功能契約失敗一律計入" --> GATE
     GATE --> OUT["ReportGenerator<br/>Markdown / JSON（+ annotate_report_payload 指紋）/ SARIF 2.1.0<br/>harness：崩潰時寫 &lt;output&gt;.partial.json"]
     WB -. "模型呼叫" .-> GW
     BB -. "模型呼叫" .-> GW
 ```
+
+### 2.1.1 離線重播與正式盲測
+
+以下是儲存庫中的校準工具，獨立於一般 CLI 稽核。箭頭表示資料交接。原始紀錄、授權和身分由保管人另行查證。[檢查指南](checks.md)列出輸入格式與指令。
+
+```mermaid
+flowchart TD
+    SRC["登錄表、釘選來源與封存檔"] --> Q["qualify_projects.py + replay_setup.py"]
+    Q --> R["check_replay.py"]
+    R --> INV["prepare_calibration.py inventory"]
+    Q --> E["replay_evidence.py<br/>核對補充批次與逐條隔離紀錄"]
+    E --> P["review_replays.py --prepare"]
+    P --> V["review_replays.py --confirm<br/>雙人複核，仍為非正式結果"]
+    INV -. "另行審查獨立性、曝光與授權" .-> H["獨立保留組與已核准的五類契約標註"]
+    H --> S["calibration_trial.py seal --reviews"]
+    S --> L["run --live"]
+    L --> A["audit<br/>核對盲測輸入、執行歷程、帳本與證據"]
+    A --> M["check_calibration.py · score"]
+```
+
+補充複核不會改變原分組。正式封存只納入 `holdout`，使用三個不同的模型名稱，其中必須有 `GLM-5.4`。這與一般稽核隨附的 `glm` 別名（`zai/glm-5.3`）分開。正式稽核還須核對複核摘要。
+逐案及逐專案的單側 95% 信賴界限都須達標。誤報率上界須低於 2%，自然截斷復原率下界須至少 95%。`gaps`、`unsafe`、`incorrect`、`unsupported` 均須為零。
 
 ### 2.2 元件與目錄
 
@@ -137,7 +162,7 @@ flowchart TD
 | `vibeharness/agents/whitebox/test_generator.py` | `WhiteboxTestGenerator` | 白箱測試生成與離線探針；`plan` 回報呼叫計畫 |
 | `vibeharness/agents/blackbox/threat_modeler.py` | `AutomatedThreatModeler` | 威脅建模；`plan` 回報呼叫計畫 |
 | `vibeharness/agents/blackbox/scenario_builder.py` | `ThreatScenarioBuilder` | 威脅轉攻擊測試；`plan` 回報呼叫計畫 |
-| `vibeharness/agents/blackbox/hardening.py` | `HardeningClassifier` | 本來會算資安突破的黑箱失敗的強化建議分類：`whitebox_verifier_*` 中排除攻擊合成與威脅建模模型的驗證者投 `defect`／`hardening`／`unsure`，每次依驗證者輸出上限送 5 或 15 支失敗的測試；威脅、測試程式碼（`TEST_CODE_TOKENS`）與失敗訊息（`FAILURE_TOKENS`）走不可信模型輸出，點名符號的原始碼（`CODE_CONTEXT_TOKENS`；威脅沒有點名任何符號時送全部符號）走不可信目標程式碼，`global.trust_boundary_docs` 的文件（`core/declarations.py`，每份最多 `DECLARATION_TOKENS`：整份，或與那次呼叫的威脅相符的段落，#437）也走不可信目標程式碼；每張 `hardening` 票都經過 `checked_vote`（依據在 `BASES` 裡、引文由 `core/quotes.py` 的 `check_quote` 找得到），否則算 `unsure`；底線以外，被問到的驗證者過半數投 `hardening` 才是強化建議（`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`），底線上（`on_the_floor`、`FLOOR_STRIDE`、`FLOOR_OWASP_KEYWORDS`）要被問到的至少 `FLOOR_MIN_VERIFIERS`（2）位驗證者全數以 `ATTACKER_MODEL` 投 `hardening`（`docs/adr/0003-attacker-model-check-before-a-breach.md`）；`plan`（#234）是每位驗證者每批一次呼叫，供 `--estimate` 使用 |
+| `vibeharness/agents/blackbox/hardening.py` | `HardeningClassifier` | 本來會算資安突破的黑箱失敗的強化建議分類：`whitebox_verifier_*` 中排除攻擊合成與威脅建模模型的驗證者投 `defect`／`functional`／`hardening`／`unsure`，預設每次依驗證者輸出上限最多送 5 或 15 支失敗的測試；威脅、測試程式碼（`TEST_CODE_TOKENS`）與失敗訊息（`FAILURE_TOKENS`）走不可信模型輸出，點名符號的原始碼（`CODE_CONTEXT_TOKENS`；威脅沒有點名任何符號時送全部符號）走不可信目標程式碼，`global.trust_boundary_docs` 的文件（`core/declarations.py`，每份最多 `DECLARATION_TOKENS`：整份，或與那次呼叫的威脅相符的段落，#437）也走不可信目標程式碼；每張 `hardening` 票都經過 `checked_vote`（依據在 `BASES` 裡、引文由 `core/quotes.py` 的 `check_quote` 找得到），否則算 `unsure`；底線以外，被問到的驗證者過半數投 `hardening` 才是強化建議（`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`），底線上（`on_the_floor`、`FLOOR_STRIDE`、`FLOOR_OWASP_KEYWORDS`）要被問到的至少 `FLOOR_MIN_VERIFIERS`（2）位驗證者全數以 `ATTACKER_MODEL` 投 `hardening`（`docs/adr/0003-attacker-model-check-before-a-breach.md`）；`plan`（#234）是每位驗證者每批一次呼叫，供 `--estimate` 使用 |
 | `vibeharness/runners/test_executor.py` | `TestSuiteExecutor`、`SuiteResult` | 一測試一模組、在沙盒中執行、逾時後逐測重跑；每組測試回傳一個 `SuiteResult`（結果、Python 與 JS/TS 的行涵蓋率、JS 執行器的問題與 Node 執行環境） |
 | `vibeharness/runners/attribution.py` | `parse_junit`、`attribute`、`attribute_module`、`not_run_for_sandbox`、`not_run`、`mutant_outcome` | 結果歸因（不碰沙盒，除了 log 之外沒有 I/O）：JUnit 解析、單一測試模組與無報告沙盒執行的歸因、每個測試的狀態與失敗原因、資安突破的判定、FAILED 結果的重現 PoC、變異體批次的判定 |
 | `vibeharness/reports/report_generator.py` | `ReportGenerator` | Markdown、JSON、SARIF |
@@ -198,7 +223,7 @@ flowchart TD
 ### Phase 5：攻擊測試合成與執行（`vibeharness/core/harness.py:665-712`）
 
 - 每個威脅合成一個測試；合成失敗、程式碼為空、或指向非目標主機的威脅不會有測試，進 `untested_threats`（`vibeharness/core/harness.py:703`），由這一階段的證據計數從沒有 PASSED 或 FAILED 結果的威脅算出（`vibeharness/core/tally.py:196-197`、`:214`）。
-- 計數之前，`HardeningClassifier.classify`（`vibeharness/agents/blackbox/hardening.py`）把每個本來會算資安突破的失敗，交給 `whitebox_verifier_*` 中排除 `blackbox_test_synthesizer` 與 `blackbox_threat_modeler` 模型的驗證者，輸出上限不超過 8192 tokens 時每批最多 5 支，否則最多 15 支失敗的測試（`CallKind.HARDENING`）；每位驗證者對每支測試投 `defect`、`functional`、`hardening` 或 `unsure`，`hardening` 票寫出 `basis`（`never_promised` 或 `attacker_model`）、`source` 與 `quote`。依據不在 `BASES` 裡，或 `check_quote`（`vibeharness/core/quotes.py`：空白正規化後逐字比對、至少 `MIN_QUOTE_CHARS`（20）個非空白字元、出處是這次的目標程式碼檔或 `load_declarations` 讀到的文件）找不到引文的 `hardening` 票，`checked_vote` 把它改為 `unsure`，原因寫在 `check_failure`。底線以外，被問到的驗證者過半數投 `hardening`，結果才改為強化建議（`is_hardening_recommendation`，票在 `hardening_votes`）。落在底線上的威脅（`on_the_floor`：STRIDE 是權限提升、資訊外洩或仿冒，或 `owasp_mapping`／`atlas_mapping`／`title` 含 `FLOOR_OWASP_KEYWORDS` 其中一個，不分大小寫）只在 `classifies_the_floor`（可問的驗證者至少 `FLOOR_MIN_VERIFIERS`，即 2 位）時送出，且只有被問到的驗證者全數以 `ATTACKER_MODEL` 投 `hardening` 才改為強化建議（`docs/adr/0003-attacker-model-check-before-a-breach.md`）。每個本來會算資安突破的失敗都帶著 `attacker_check`：結果的文字說明，或沒有檢查的原因（`_not_checked`）。平手、`unsure`、缺票、無效或當掉的分類呼叫（由 `fan_out` 記成 `invalid`，或在 hybrid 模式重試用完後改用模擬）、`max_model_calls` 用盡（hybrid 改用模擬；live 模式中止整次執行）、模擬輸出（含 mock 模式）、沒有驗證者、驗證者只剩攻擊合成或威脅建模的模型，或找不到對應威脅的失敗，都維持資安突破（`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。
+- 計數之前，`HardeningClassifier.classify`（`vibeharness/agents/blackbox/hardening.py`）把每個本來會算資安突破的失敗，交給 `whitebox_verifier_*` 中排除 `blackbox_test_synthesizer` 與 `blackbox_threat_modeler` 模型的驗證者，預設輸出上限不超過 8192 tokens 時每批最多 5 支，否則最多 15 支失敗的測試（`CallKind.HARDENING`）；每位驗證者對每支測試投 `defect`、`functional`、`hardening` 或 `unsure`，`hardening` 票寫出 `basis`（`never_promised` 或 `attacker_model`）、`source` 與 `quote`。依據不在 `BASES` 裡，或 `check_quote`（`vibeharness/core/quotes.py`：空白正規化後逐字比對、至少 `MIN_QUOTE_CHARS`（20）個非空白字元、出處是這次的目標程式碼檔或 `load_declarations` 讀到的文件）找不到引文的 `hardening` 票，`checked_vote` 把它改為 `unsure`，原因寫在 `check_failure`。底線以外，被問到的驗證者過半數投 `hardening`，結果才改為強化建議（`is_hardening_recommendation`，票在 `hardening_votes`）。落在底線上的威脅（`on_the_floor`：STRIDE 是權限提升、資訊外洩或仿冒，或 `owasp_mapping`／`atlas_mapping`／`title` 含 `FLOOR_OWASP_KEYWORDS` 其中一個，不分大小寫）只在 `classifies_the_floor`（可問的驗證者至少 `FLOOR_MIN_VERIFIERS`，即 2 位）時送出，且只有被問到的驗證者全數以 `ATTACKER_MODEL` 投 `hardening` 才改為強化建議（`docs/adr/0003-attacker-model-check-before-a-breach.md`）。每個本來會算資安突破的失敗都帶著 `attacker_check`：結果的文字說明，或沒有檢查的原因（`_not_checked`）。平手、`unsure`、缺票、無效或當掉的分類呼叫（由 `fan_out` 記成 `invalid`，或在 hybrid 模式重試用完後改用模擬）、`max_model_calls` 用盡（hybrid 改用模擬；live 模式中止整次執行）、模擬輸出（含 mock 模式）、沒有驗證者、驗證者只剩攻擊合成或威脅建模的模型，或找不到對應威脅的失敗，都維持資安突破（`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。
 - 功能契約失敗必須由至少兩位獨立驗證者全數以 `attacker_model` 投 `functional`，並逐一核對引文，底線威脅也適用。即使有基準線，結果仍至少為 `NEEDS_FIXES`。
 - 結果分六類：`bb_passed`（防禦成立）、`bb_breaches`（`is_security_exploit_confirmed`）、強化建議（`is_hardening_recommendation`）、功能失敗（`is_blackbox_functional_failure`）、`bb_failed_unclassified`（其他失敗）、`bb_not_run`（未執行）；console 的資安突破、強化建議、未分類失敗與未執行四個數字讀自這一階段的部分證據計數（`vibeharness/core/harness.py:693`）；summary 讀第 6 階段的完整計數。
 
@@ -234,7 +259,7 @@ flowchart TD
 | `ThreatItem` | 128-155 | `threat_id`、`stride_category`、`owasp_mapping`、`atlas_mapping`、`attack_vector`、`severity`、`attack_scenario`、`test_verification_goal` |
 | `ThreatModelReport` | 158-166 | `entrypoints`、`trust_boundaries`、`assets`、`threats`、`is_simulated` |
 | `GeneratedTest` | 197-210 | `test_id`、`test_type`（whitebox_unit／whitebox_probe／blackbox_security）、`code`、`source_ref`（來源 finding 或 threat）、`language`（python／javascript／typescript：決定靜態閘門、沙盒與報告圍欄） |
-| `TestExecutionResult` | 213-281 | `status`、`failure_reason`、`traceback`、`is_security_exploit_confirmed`、`is_hardening_recommendation`、`hardening_votes`、`reproduction_poc`、`source_ref`、`language` |
+| `TestExecutionResult` | 213-281 | `status`、`failure_reason`、`traceback`、`is_security_exploit_confirmed`、`is_functional_failure`, `is_hardening_recommendation`、`hardening_votes`、`reproduction_poc`、`source_ref`、`language` |
 | `CallKind` | 284-297 | 模型呼叫的種類：`reviewer`、`verifier`、`test_generator`、`heal`（修復呼叫）、`threat_modeler`、`synthesizer`、`hardening`（強化建議分類）；值寫進 `AgentCallRecord.kind`，是報告的對外契約 |
 | `AgentCallRecord` | 300-338 | 每次模型呼叫：`agent_id`、`model_alias`、`model_name`、`mode`（live／simulated／invalid／retried）、`reason`、`prompt_sha256`、`cached`（回應來自回應快取，沒有呼叫供應商）、`attempt`（同一次邏輯呼叫的第幾次詢問：第一次為 0，重問為 1、2……；`sorted_call_log` 依代理、原始提示 SHA 與 `attempt` 排序，所以同一次呼叫的 `retried` 一定排在最後那筆之前）、`kind`（呼叫的種類 `CallKind`：`reviewer`、`verifier`、`test_generator`、`heal`、`threat_modeler`、`synthesizer`，這六個值是報告的對外契約；`record_failure` 記的崩潰紀錄是當掉的那個呼叫的種類，所以修復在 gateway 之外當掉時記成外層呼叫的種類——白箱為 `test_generator`、黑箱為 `synthesizer`；沒有帶種類的呼叫是 `null`）、`dropped_items`（live 回答的清單裡因為不可用而丟掉的項目數，其他情況與舊報告都是 0；第 5.3 節，#406） |
 | `StaticFinding` | 350-369 | 確定性規則命中：`rule_id`、`severity`、位置、`evidence`、`remediation`、OWASP／ATLAS／CWE、`affects_review_integrity` |
@@ -396,7 +421,12 @@ flowchart TD
 flowchart TD
     F["去重後的 findings"] --> ASSIGN["派工：每個 whitebox_verifier_*<br/>只拿模型 ≠ 作者且自家模型未佐證過的 findings<br/>每 15 筆一批"]
     ASSIGN --> JOBS{"有驗證批次需要派發？"}
-    JOBS -- 是 --> VOTE["平行呼叫驗證者"]
+    JOBS -- 是 --> TIER{"tiered_verification?"}
+    TIER -- 否 --> VOTE["詢問全部合格驗證者"]
+    TIER -- 是 --> FIRST["每筆先詢問最多兩位驗證者"]
+    FIRST --> STOP{"至少兩票 confirm，且含佐證的支持票占全體過半？"}
+    STOP -- 是 --> REAL
+    STOP -- 否 --> MORE["詢問其餘合格驗證者"] --> REAL
     VOTE --> REAL{"至少有一張有效的 confirm 或 reject？"}
     JOBS -- 否 --> CORR{"至少有一筆非模擬發現，<br/>且每筆非模擬發現都有獨立佐證？"}
     REAL -- 否 --> NA["arbitration_applied=False<br/>保留未驗證假設供測試<br/>ratio=None"]
@@ -602,7 +632,7 @@ docker run --rm --name vibeharness-<uuid12>
 
 ## 10. 品質閘門（Quality Gate）
 
-判定只在一個地方決定：`evaluate(GateEvidence) -> GateResult`（`vibeharness/core/gate.py:188-220`）。`GateEvidence`（`:162-171`）放本次執行的事實，以及由這些事實推導出的證據計數：威脅報告、證據計數（`tally`）、訊息引用的上限（`GateLimits`）、呼叫紀錄、審查結果、未完整分析的檔案（`ScopeDisclosure`）、規則命中與已執行的測試。`GateResult`（`:175-185`）帶回 `Verdict`、evidence gap（`EvidenceGap`：穩定的 `GapCode` 與雙語訊息）與建議。這個函式是純函式（不做 I/O、不印出、不拋例外），所以 `tests/test_quality_gate.py` 不必跑 pipeline 就能測試閘門。計數在閘門之前完成：`tally_evidence`（`vibeharness/core/tally.py:182-216`）把決定判定的證據依種類各算一次（資安突破、強化建議、白箱失敗、未分類失敗、未執行的測試、阻擋性規則命中、未測試的威脅），每一種都依輸入順序分成 `all`、`new` 與 `known`（`Split`，`:25-31`）；沒有 baseline 時 `new` 等於 `all`，而 baseline 只記錄資安突破、強化建議、白箱失敗與阻擋性規則命中，所以其他種類永遠沒有已知項目。閘門與 summary 讀第 6 階段的完整計數；console 在第 3、5 階段讀只含當時結果的部分計數。
+判定只在一個地方決定：`evaluate(GateEvidence) -> GateResult`（`vibeharness/core/gate.py:188-220`）。`GateEvidence`（`:162-171`）放本次執行的事實，以及由這些事實推導出的證據計數：威脅報告、證據計數（`tally`）、訊息引用的上限（`GateLimits`）、呼叫紀錄、審查結果、未完整分析的檔案（`ScopeDisclosure`）、規則命中與已執行的測試。`GateResult`（`:175-185`）帶回 `Verdict`、evidence gap（`EvidenceGap`：穩定的 `GapCode` 與雙語訊息）與建議。這個函式是純函式（不做 I/O、不印出、不拋例外），所以 `tests/test_quality_gate.py` 不必跑 pipeline 就能測試閘門。計數在閘門之前完成：`tally_evidence`（`vibeharness/core/tally.py:182-216`）把決定判定的證據依種類各算一次（資安突破、黑箱功能失敗、強化建議、白箱失敗、未分類失敗、未執行的測試、阻擋性規則命中、未測試的威脅），每一種都依輸入順序分成 `all`、`new` 與 `known`（`Split`，`:25-31`）；沒有 baseline 時 `new` 等於 `all`，而 baseline 只記錄資安突破、強化建議、白箱失敗與阻擋性規則命中，所以其他種類永遠沒有已知項目。閘門與 summary 讀第 6 階段的完整計數；console 在第 3、5 階段讀只含當時結果的部分計數。
 
 ### 10.1 判定順序（`vibeharness/core/gate.py:196-203`）
 
@@ -610,18 +640,18 @@ docker run --rm --name vibeharness-<uuid12>
 flowchart TD
     S["evaluate"] --> B{"tally.breaches.new 非空？"}
     B -- 是 --> BLK["BLOCKED_CRITICAL_RISK（exit 2）"]
-    B -- 否 --> N{"tally.whitebox_failures.new<br/>或 tally.blocking_rule_hits.new（VH-AI CRITICAL/HIGH）<br/>或 tally.hardening_recommendations.new 非空？"}
+    B -- 否 --> N{"tally.functional_failures.new<br/>或 tally.whitebox_failures.new<br/>或 tally.blocking_rule_hits.new（VH-AI CRITICAL/HIGH）<br/>或 tally.hardening_recommendations.new 非空？"}
     N -- 是 --> NF["NEEDS_FIXES（exit 1）"]
     N -- 否 --> I{"gaps 非空？"}
     I -- 是 --> INC["INCONCLUSIVE（exit 3）"]
     I -- 否 --> R["READY_TO_SHIP（exit 0）"]
 ```
 
-只有四種東西能讓判定變成 BLOCKED 或 NEEDS_FIXES：黑箱測試確認的突破、強化建議（只到 NEEDS_FIXES：驗證者的票能把一個失敗從 BLOCKED 降到 NEEDS_FIXES，絕不會到 READY_TO_SHIP）、白箱測試的 FAILED、確定性規則的 HIGH 以上命中。模型的發現數、威脅數、`critical_threats_count`、覆蓋率都只是資訊。
+新增資安突破優先觸發封鎖。其餘四類修正條件為黑箱功能契約失敗、新增白箱失敗、HIGH 以上的新增阻擋規則命中及新增強化建議。模型發現數、威脅數、`critical_threats_count` 與行覆蓋率僅供參考。
 
 因為順序如此，mock 模式下探針 FAILED 會得到 NEEDS_FIXES（exit 1），不是 INCONCLUSIVE：探針是真的執行過的證據。沒有任何發現來自模擬輸出時，探針只演練它所代替的那筆發現的符號（#350），所以不相干的函式被 `None` 打壞，不再決定判定結果。
 
-判定只讀證據計數的 `new` 清單。有 `--baseline` 時，證據計數已先用 `_split_blocking` 把資安突破、強化建議、白箱失敗與阻擋性規則命中分成新的與已知問題（`vibeharness/core/tally.py:203-204`，第 10.5 節）；已知問題仍在報告裡，但不決定判定與 exit code。
+判定只讀證據計數的 `new` 清單。有 `--baseline` 時，證據計數已先用 `_split_blocking` 把資安突破、強化建議、白箱失敗與阻擋性規則命中分成新的與已知問題（`vibeharness/core/tally.py:203-204`，第 10.5 節）；已知問題仍在報告裡，但不決定判定與 exit code。 功能契約失敗由 `_unsplit` 保留，每次均列為新增。
 
 ### 10.2 Evidence gap 完整清單（`vibeharness/core/gate.py:229-564`）
 
@@ -680,7 +710,7 @@ flowchart TD
 
 ### 10.4 建議的排序（`_recommendations`，`vibeharness/core/gate.py:588-628`）
 
-已確認的突破 → 確定性規則 HIGH 以上命中 → 白箱 FAILED → 強化建議（每一條都說明它不是資安突破）→ 未分類的黑箱 FAILED → 未測試的威脅 → 有 evidence gap 時的提示 → 都沒有時的預設文字。它收到證據計數，只列其中新的資安突破、規則命中、白箱失敗與強化建議（未分類失敗與未測試的威脅全部列出）；有 `--baseline` 時另加一條列出未計入的已知問題（`tally.known_problems`）；有存活的變異體時也多一條（`:206-219`）。
+已確認的突破 → 確定性規則 HIGH 以上命中 → 功能契約失敗 → 白箱 FAILED → 強化建議（每一條都說明它不是資安突破）→ 未分類的黑箱 FAILED → 未測試的威脅 → 有 evidence gap 時的提示 → 都沒有時的預設文字。它收到證據計數，只列其中新的資安突破、規則命中、白箱失敗與強化建議（未分類失敗與未測試的威脅全部列出）；有 `--baseline` 時另加一條列出未計入的已知問題（`tally.known_problems`）；有存活的變異體時也多一條（`:206-219`）。
 
 ### 10.5 `--baseline`：只對新問題失敗（鍵在 `vibeharness/core/identity.py`，比對在 `vibeharness/core/tally.py`，載入與報告指紋加註在 `vibeharness/core/baseline.py`）
 
@@ -815,11 +845,11 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:10`�
 - `max_model_calls`：live 呼叫的硬上限，在真正呼叫前扣額度，所以失敗的呼叫也算；litellm 的重試與 `fallback_model` 不另計。用完時 hybrid 走模擬（evidence gap #1、#2），live 失敗。CLI `--max-model-calls 0` 等於不限。
 - `max_concurrent_calls`：每階段的平行度，預設 6；設 1 就完全循序。
 - `max_files`：預設 50，超出的檔案進 evidence gap #11；設定檔的值經 `positive_int` 驗證（第 13.1 節）。
-- 每次執行的呼叫數上限（沒有總上限時）：令 R = 1 + `retry_invalid_output`（每個 JSON 呼叫最多的重問倍數，預設 2），則為 reviewer 數 × 批次數 × R + 每位 verifier `ceil(分到的 finding 數 / 15)` × R + confirmed finding 數 ×（R + 最多 2 次修復；修復呼叫 `json_output=False` 不重問）+ 威脅建模批次數 × R + 威脅數 ×（R + 最多 1 次修復）+ 每位強化建議分類的驗證者 `ceil(送去分類的失敗數 / 15)` × R（可問的驗證者至少 2 位時含底線上的失敗，#431）。回應快取命中的呼叫不算；`--estimate`（第 14.3 節）用同一套算式。
+- 黑箱分類依驗證者分別計畫。令 B 為 `classification_batch_size`，未指定時依輸出上限決定，不超過 8,192 tokens 時為 5，否則為 15。若有 `classification_p95_tokens_per_test`，B 再取與 `max(1, limit // p95)` 的較小值。首輪呼叫數為 `ceil(可分類失敗數 / B)`。最壞情境按 JSON 重試倍數估算，`--cache-only` 不重問。分批重試與缺票補查仍受整次執行的模型呼叫預算限制。
 
 ### 14.3 `--estimate`：不呼叫模型的成本預估（`vibeharness/core/estimate.py`）
 
-- `estimate_run`（`:135-306`）只跑 Phase 1 的符號擷取（`select_symbols`、`work_dir_for`，與正式執行共用；確定性規則不會執行），再把各代理的呼叫計畫加總。每個會呼叫模型的代理都有 `plan`，回傳一組 `PlannedCalls`（`vibeharness/core/agent_call.py:391-419`：呼叫的種類 `CallKind`、呼叫數、是否 `json_output`、每次呼叫的程式碼 token（`exact` 的計畫是實際清單大小，其餘是估算假設的大小）、是否 `exact`、`conditional`、`max_per_call`，以及分派項目的代理另外填的 `assigned`／`per_call`）。審查者與威脅建模的計畫和自己的執行路徑共用同一個分批 helper（審查者是 `_review_batches`／`_listing`，威脅建模是 `_batches`／`_listing`），所以估算不另抄一份分批規則；驗證者只在規劃階段用 `_rules_on` 比較別名設定的模型。執行時，`arbitrate` 依每筆發現的作者與佐證模型分派驗證，並檢查實際回應模型能否投票。兩階段共用每次呼叫的筆數（`_call_count` 和 `_chunks` 用同一個 `FINDINGS_PER_CALL`），測試生成與攻擊合成的計畫和各自的修復迴圈共用 `HEAL_SPEC.plan`（白箱 `HEAL_ATTEMPTS = 2`，黑箱每個威脅一次合成加 `HEAL_ATTEMPTS = 1`）。`estimate_run` 依種類（`_of_kind`）取用計畫，並要求一個代理的計畫同屬一個代理（`_one_agent`）。`tests/test_call_plans.py` 釘住每個代理的計畫等於它實際發出的呼叫。**精確值**只有兩個：reviewer 數 × 白箱批次數（`HeterogeneousReviewerEnsemble.plan`，用 reviewer 的 10000 tokens／15 符號分批；批次數由 `batch_count` 回答，沒有符號或沒有 reviewer 時是 0）與威脅建模批次數（`AutomatedThreatModeler.plan`，8000／15，route 優先；沒有符號時仍是一批）。其餘依**假設**算成情境值，再交給代理的 `plan`：每批 3 個發現（`findings_per_batch`）、每個威脅建模批次 4 個威脅（`threats_per_batch = 4.0`）、去重後剩 80% 並平均分給 reviewer 的模型別名（`MultiModelDebater.plan`：每位 verifier 只裁決其他模型的發現，分到幾筆填在計畫的 `assigned`，每次呼叫的上限填在 `per_call`（說明文字讀這兩個欄位），`ceil(/15)`）、70% 確認、每個 finding 1 個測試（`WhiteboxTestGenerator.plan`）、30% 需修復；強化建議分類取威脅數 × `failed_share`（0.3，攻擊測試以自己的斷言失敗）支失敗，只有 `classifies_the_floor` 為否時（驗證者少於 2 位，底線上的失敗不送去分類；#431）才再乘 `off_floor_share`（0.5，失敗中不在底線上）（`HardeningClassifier.plan`，經 `commander.hardening_classifier()` 取得，`core/estimate.py` 因此不必匯入 `agents/`；每位驗證者一列，`ceil(failures / per_call)`，每次呼叫的程式碼取按滿批的預算上限：上下文 8000 加上一整批（5 或 15 支，失敗數較少時取失敗數）每支測試 1500＋失敗訊息 300，每次呼叫都這樣算，所以最後一批不滿時會多估；#234）。`_row`（`vibeharness/core/estimate.py:99-117`）把一個代理的計畫加總成一列：修復是有條件的呼叫，典型值取機會數的 30%（`_typical_calls`，測試生成與攻擊合成兩列的說明文字都用它）；最大值把 `json_output` 的呼叫乘上 (1 + `retry_invalid_output`) 的重問（`--cache-only` 絕不重問，所以不乘，`:149`），修復則每個測試最多 `max_per_call` 次（白箱 2、黑箱 1），不重問。
+- `estimate_run`（`:135-306`）只跑 Phase 1 的符號擷取（`select_symbols`、`work_dir_for`，與正式執行共用；確定性規則不會執行），再把各代理的呼叫計畫加總。每個會呼叫模型的代理都有 `plan`，回傳一組 `PlannedCalls`（`vibeharness/core/agent_call.py:391-419`：呼叫的種類 `CallKind`、呼叫數、是否 `json_output`、每次呼叫的程式碼 token（`exact` 的計畫是實際清單大小，其餘是估算假設的大小）、是否 `exact`、`conditional`、`max_per_call`，以及分派項目的代理另外填的 `assigned`／`per_call`）。審查者與威脅建模的計畫和自己的執行路徑共用同一個分批 helper（審查者是 `_review_batches`／`_listing`，威脅建模是 `_batches`／`_listing`），所以估算不另抄一份分批規則；驗證者只在規劃階段用 `_rules_on` 比較別名設定的模型。執行時，`arbitrate` 依每筆發現的作者與佐證模型分派驗證，並檢查實際回應模型能否投票。兩階段共用每次呼叫的筆數（`_call_count` 和 `_chunks` 用同一個 `FINDINGS_PER_CALL`），測試生成與攻擊合成的計畫和各自的修復迴圈共用 `HEAL_SPEC.plan`（白箱 `HEAL_ATTEMPTS = 2`，黑箱每個威脅一次合成加 `HEAL_ATTEMPTS = 1`）。`estimate_run` 依種類（`_of_kind`）取用計畫，並要求一個代理的計畫同屬一個代理（`_one_agent`）。`tests/test_call_plans.py` 釘住每個代理的計畫等於它實際發出的呼叫。**精確值**只有兩個：reviewer 數 × 白箱批次數（`HeterogeneousReviewerEnsemble.plan`，用 reviewer 的 10000 tokens／15 符號分批；批次數由 `batch_count` 回答，沒有符號或沒有 reviewer 時是 0）與威脅建模批次數（`AutomatedThreatModeler.plan`，8000／15，route 優先；沒有符號時仍是一批）。其餘依**假設**算成情境值，再交給代理的 `plan`：每批 3 個發現（`findings_per_batch`）、每個威脅建模批次 4 個威脅（`threats_per_batch = 4.0`）、去重後剩 80% 並平均分給 reviewer 的模型別名（`MultiModelDebater.plan`：每位 verifier 只裁決其他模型的發現，分到幾筆填在計畫的 `assigned`，每次呼叫的上限填在 `per_call`（說明文字讀這兩個欄位），`ceil(/15)`）、70% 確認、每個 finding 1 個測試（`WhiteboxTestGenerator.plan`）、30% 需修復；強化建議分類取威脅數 × `failed_share`（0.3，攻擊測試以自己的斷言失敗）支失敗，只有 `classifies_the_floor` 為否時（驗證者少於 2 位，底線上的失敗不送去分類；#431）才再乘 `off_floor_share`（0.5，失敗中不在底線上）（`HardeningClassifier.plan`，經 `commander.hardening_classifier()` 取得，`core/estimate.py` 因此不必匯入 `agents/`；每位驗證者一列，`ceil(failures / per_call)`，每次呼叫的程式碼取按滿批的預算上限：上下文 8000 加上宣告的 tokens，再加上一整批（依驗證者的有效批次大小，失敗數較少時取失敗數）每支測試 1500＋失敗訊息 300，每次呼叫都這樣算，所以最後一批不滿時會多估；#234）。`_row`（`vibeharness/core/estimate.py:99-117`）把一個代理的計畫加總成一列：修復是有條件的呼叫，典型值取機會數的 30%（`_typical_calls`，測試生成與攻擊合成兩列的說明文字都用它）；最大值把 `json_output` 的呼叫乘上 (1 + `retry_invalid_output`) 的重問（`--cache-only` 絕不重問，所以不乘，`:149`），修復則每個測試最多 `max_per_call` 次（白箱 2、黑箱 1），不重問。
 - token：每種呼叫（`CallKind`）的提示開銷與典型輸出大小在 `_OVERHEAD`／`_TYPICAL_OUTPUT`（`:38-41`，live 實測平均；`max_output_tokens` 只是封頂不是花費），加上計畫裡每次呼叫的程式碼 token（審查者與威脅建模是實際渲染清單的 `estimate_tokens`；修復計畫帶被修測試的估計大小，代理呼叫模組的 `HEAL_CODE_TOKENS`，1200，見常數表；修復提示不截斷，所以這不是上限）。`_row` 對每種呼叫一視同仁，沒有特判。
 - `CallEstimate`（`:44-60`）是每種 agent 的份額（`calls_exact`／`calls_typical`／`calls_max`、prompt／output token、`basis`），另有 `kinds`：這一列每個計畫的 `CallKind`，測試靠它分開同一位驗證者的驗證列與強化建議分類列（#246；不寫進 `--format json`，也不印出），`RunEstimate`（`:63-89`）彙總並按模型別名分組（`by_model`）；別名有 `price_per_million_input`／`_output` 時算 `cost_usd` 與 `estimated_cost_usd`，沒有的別名給警告；`calls_typical` 超過 `max_model_calls` 時警告後段會改走模擬或失敗；`--cache-only` 時（`RunEstimate.cache_only`，`:74`）改為說明不會呼叫供應商、沒有花費，呼叫數照樣列出（命中與否要執行時才知道），費用與 token 只代表當初建立快取的花費，也不發預算警告（`:285-305`）。
 - `estimate_lines`（`:318-370`）印純文字表；CLI `--estimate`（`vibeharness/cli.py:760-775`）在 `--format json` 時把 `RunEstimate` 寫到 `--output`，否則印到 stdout，並以 exit 0 結束；無法解析的 `--changed-since` ref 或寫不進的 `--output` 是 exit 5，估算過程中任何意外錯誤也是。不預測回應快取命中。
@@ -835,7 +865,7 @@ console 輸出另外用 `rich.markup.escape`（`vibeharness/core/harness.py:10`�
 
 ## 15. 測試策略與 CI
 
-### 15.1 測試套件（`tests/`，約 2900 個測試）
+### 15.1 測試套件（以 `python -m pytest --collect-only -q` 查核目前數量）
 
 開發流程與提交前檢查見 `CONTRIBUTING.md`；弱點通報見 `SECURITY.md`。
 

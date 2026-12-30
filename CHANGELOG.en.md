@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Update the audit diagrams and exit codes for functional failures, tiered verification and baseline handling. Document the separate calibration review workflow.
 - Check supplemental replay evidence across rounds, create separate review forms and verify both decisions against the same execution evidence.
 
 - Require both reviewers to bind approval to the same four evidence digests by role before sealing a live trial.
