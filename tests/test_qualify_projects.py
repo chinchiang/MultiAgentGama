@@ -4596,3 +4596,355 @@ def snapshot():
     case, = row["assertions"]
     assert case["status"] == "matched"
     assert case["resources"] == {"tldextract/.tld_set_snapshot": hashlib.sha256(raw).hexdigest()}
+
+
+def test_setup_context_is_bound_to_test_inputs_not_answers(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects as app
+
+    test = "test/pages.test.ts"
+    source = "src/config.ts"
+    text = b"process.env.REAUTH_WARN_DAYS = '7';\nassert.equal(reauthWarnDays(), 14);"
+    sample(tmp_path, {test: text, source: b"export function reauthWarnDays() {return 7}"})
+    row = dict(repository="demo", commit_sha="a" * 40)
+    case = dict(source=source, name="reauthWarnDays", test=test, line=2, runtime="node",
+                args=[], predicate=False, awaited=False, expected=14, status="unexecuted")
+    previous = dict(case, status="unavailable", reason="runtime_error")
+    app.index_cases(row, dict(assertions=[previous], blockers=[]), {})
+    key = previous["assertion_id"]
+    fixture = dict(env={"REAUTH_WARN_DAYS": "7"})
+    entry = [hashlib.sha256(text).hexdigest(), "setup-" + app.fingerprint(fixture)]
+    with zipfile.ZipFile(tmp_path / "example.zip") as z:
+        files = {f.filename.split("/", 1)[1]: f for f in z.infolist()}
+        used = set()
+        app.attach_contexts(row, z, files, [case], [previous], {key: entry}, used)
+        assert used == {key} and app.context_fixture(z, files, case) == fixture
+        wrong = "setup-" + app.fingerprint(dict(env={"REAUTH_WARN_DAYS": "14"}))
+        with pytest.raises(ValueError, match="context"):
+            app.attach_contexts(row, z, files, [case], [previous], {key: [entry[0], wrong]}, set())
+        assert not app.context_allowed(dict(previous, reason="authorization_required"), entry)
+        assert not app.context_allowed(dict(previous, status="matched"), entry)
+
+
+def test_setup_profiles_reject_unrelated_state(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects as app
+
+    case = dict(name="get_commit_mode", runtime="python", source="django_rq/queues.py",
+                test="tests/test_commit_modes.py", line=3, args=[], predicate=False, awaited=False)
+    text = "@override_settings(RQ={'COMMIT_MODE': 'auto'})\ndef test_mode(self):\n    self.assertEqual(get_commit_mode(), 'auto')"
+    assert app.replay_setup.derive(case, text) == {"rq_config": {"COMMIT_MODE": "auto"}}
+    for changed in (text.replace("COMMIT_MODE", "OTHER"), text.replace("'auto'", "configure()")):
+        with pytest.raises(ValueError):
+            app.replay_setup.derive(case, changed)
+    assert not app.context_shape(dict(case, fixture={"platform": "win32"}), "setup-" + "a" * 64)
+
+
+def test_cookie_context_replays_only_literal_setup(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(runtime="node", source="src/es-cookie.ts", name="get", line=4)
+    text = """it('read', function () {
+    document.cookie = 'a=x';
+    Cookies.set('b', 'y');
+    assert.strictEqual(Cookies.get('a'), 'wrong');
+});"""
+    assert replay_setup.derive(case, text) == {"cookie_setup": [["raw", "a=x"], ["set", "b", "y"]]}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("'y'", "read()"))
+    stub = """it("read", () => {
+    vi.stubGlobal("document", { cookie: "a=1; b=2" });
+    expect(get()).toEqual({});
+    expect(get("a")).toBe("wrong");
+});"""
+    assert replay_setup.derive(dict(case, source="src/core/get.ts"), stub) == {"cookie_stub": "a=1; b=2"}
+
+
+def test_static_mount_stages_only_package_stylesheet(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects as app
+
+    files = {p: zipfile.ZipInfo(p) for p in (
+        "src/parlor/web/static/style.css", "src/parlor/web/static/app.js", "src/parlor/web/static/expected.json")}
+    assert app.package_resources({"source": "src/parlor/server.py"}, files) == {"src/parlor/web/static/style.css"}
+    assert not app.package_resources({"source": "src/other/server.py"}, files)
+
+
+def test_cookie_store_preserves_duplicate_inputs(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/async/cookieStoreAdapter.ts", name="getAllCookies", awaited=True,
+                runtime="node", args=[], line=8)
+    text = """it("map", async () => {
+  const mockStore = {
+    getAll: vi.fn().mockResolvedValue([
+      { name: "a", value: "1" },
+      { name: "a", value: "2" },
+    ]),
+  }; vi.stubGlobal("cookieStore", mockStore);
+  expect(await getAllCookies()).toEqual({});
+});"""
+    assert replay_setup.derive(case, text) == {"cookie_store": [["a", "1"], ["a", "2"]]}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace('"2"', 'read()'))
+
+
+def test_stdin_setup_requires_local_literal_assignment(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/config.js", name="shouldReadStdin", runtime="node", args=[["cat"]], line=3)
+    text = """process.stdin.isTTY = true;
+shouldReadStdin(['head']).should.equal(false);
+shouldReadStdin(['cat']).should.equal(false);"""
+    assert replay_setup.derive(case, text) == {"stdin_tty": True}
+    assert replay_setup.derive(case, text.replace("true", "undefined")) == {"stdin_tty": None}
+    for altered in (text.replace("true", "fn()"), text.replace("'head'", "mutate()"),
+                    text.replace("'cat'", "'head'")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, altered)
+
+
+def test_scoped_module_setup_rejects_unrelated_calls(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/agy-runner.ts", name="redactError", runtime="node", args=["plain"], line=2)
+    text = "it('redacts', () => {\nexpect(redactError('plain')).toBe('plain');"
+    assert replay_setup.derive(case, text) == {"block_bun_spawn": True}
+    for altered in (dict(case, name="spawn"), dict(case, awaited=True), dict(case, steps=[["attribute", "x"]])):
+        with pytest.raises(ValueError):
+            replay_setup.derive(altered, text)
+
+
+def test_haps_setup_requires_verified_fixture(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="haps/config.py", name="Configuration", runtime="python", args=[], line=5,
+                steps=[["method", "get_var", ["a"]]])
+    text = """
+def test_configuration_chaining():
+    Configuration().set("a", 1).set("b", 2).env_resolver("d").set("c", 3)
+    assert Configuration().get_var("b") == 2
+    assert Configuration().get_var("a") == 1"""
+    assert replay_setup.derive(case, text) == {"haps": "chain"}
+    for altered in (text.replace("1)", "fn())"), text.replace("assert Configuration", "reset(); assert Configuration")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, altered)
+
+
+def test_markdown_module_is_bounded_and_pinned(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects as app
+
+    path = "commands/agy.md"
+    case = dict(source="src/agy-command.ts", name="isCommandDef", runtime="node", args=[{}],
+                test="tests/agy.test.ts", line=2)
+    for raw in (b"hello", b"x" * 65537):
+        sample(tmp_path, {path: raw, case["source"]: b'import agyCommandMarkdown from "../commands/agy.md";',
+                          case["test"]: b"// check\nexpect(isCommandDef({})).toBe(false);"})
+        with zipfile.ZipFile(tmp_path / "example.zip") as z:
+            files = {f.filename.split("/", 1)[1]: f for f in z.infolist()}
+            if raw == b"hello":
+                assert app.setup_entry(z, files, case)[1] == {"agy_markdown": hashlib.sha256(raw).hexdigest()}
+            else:
+                with pytest.raises(ValueError):
+                    app.setup_entry(z, files, case)
+
+
+@pytest.mark.parametrize("calls_spawn", [False, True])
+def test_bun_parser_cannot_swallow_blocked_spawn(tmp_path, monkeypatch, calls_spawn):
+    """即使被測函式吞掉例外也拒絕程序呼叫。 Reject swallowed attempts to spawn a process."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects as app
+
+    test = b"""import {redactError} from '../src/agy-runner';
+expect(redactError('plain')).toBe('plain');
+"""
+    source = b'import { spawn } from "bun";\nexport function redactError(value: string) {'
+    if calls_spawn:
+        source += b"try { spawn([]); } catch {}"
+    source += b"return value; }"
+    row = replay_files(tmp_path, {"src/agy-runner.ts": source, "tests/demo.test.ts": test})
+    case, = row["assertions"]
+    profile = "setup-" + app.fingerprint({"block_bun_spawn": True})
+    replay_profiles(tmp_path, [(case, test, profile)]).check_returncode()
+    refs = json.loads((tmp_path / "after/references.json").read_text())
+    assert len(refs) == int(not calls_spawn)
+
+
+def test_collection_factory_predicates_do_not_relax_equality(tmp_path):
+    """允許集合工廠的真值判定，維持等值與迭代器限制。
+    Allow collection truth checks without treating iterators or equality as predicates."""
+    report = replay_files(tmp_path, {
+        "m.py": b"""from collections import UserList
+def seq(items): return UserList(items)
+def once(): return iter([])
+""",
+        "test_m.py": b"""from m import seq, once
+def test_seq():
+    assert seq([1])
+    assert not seq([])
+    assert seq([]) == []
+    assert once()
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "matched", "unavailable", "unavailable"]
+
+
+def test_django_replay_only_reads_bounded_literal_queue_settings(monkeypatch):
+    """限用測試佇列常值，不執行設定檔。 Never execute a settings module."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    text = "RQ_QUEUES = {'url': {'URL': 'redis://host:1234/', 'DB': 4}, 'other': get_config()}"
+    assert replay_setup.queue_options(text, "url") == {"URL": "redis://host:1234/", "DB": 4}
+    for altered in (text.replace("4}", "get_db()}"), text.replace("host:", "external.test:"),
+                    text.replace("other", "url"), text + "\nRQ_QUEUES['url'] = {}"):
+        with pytest.raises(ValueError):
+            replay_setup.queue_options(altered, "url")
+
+
+def test_django_replay_ignores_settings_in_docstrings(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    for profile, text in [
+        ("django_admin", 'INSTALLED_APPS = ("request_token",)'),
+        ("django_redirect", "urlpatterns = [re_path(r'^elevate/', views.elevate, name='elevate')]"),
+    ]:
+        replay_setup.verify_settings(text, profile)
+        for altered in (repr(text), text + "\n" + text, text.replace("=", "= load() or")):
+            with pytest.raises(ValueError):
+                replay_setup.verify_settings(altered, profile)
+
+
+def test_postgres_namespace_setup_uses_actions_not_assertions(monkeypatch):
+    """僅從前置操作推導結構描述。 Derive namespaces only from setup actions."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(runtime="python", source="django_tenants/utils.py", name="schema_exists",
+                args=["old"], line=6, predicate=True)
+    source = """def test_rename(self):
+    Client = get_tenant_model()
+    tenant = Client(schema_name='old')
+    tenant.save()
+    schema_rename(tenant, 'new')
+    self.assertFalse(schema_exists('old'))"""
+    fixture = replay_setup.derive(case, source)
+    assert fixture == {"pg_actions": [["create", "old"], ["rename", "old", "new"]]}
+    assert replay_setup.derive(dict(case, expected=True), source.replace("False", "True")) == fixture
+    for invalid in (source.replace("'new'", "read()"), source.replace("tenant.save()", "pass"),
+                    source.replace("'new'", "'a.b'"), source.replace("tenant.save()", "other.save()")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_local_queue_setup_rejects_unverified_names(monkeypatch):
+    """佇列設定只接受已知的本機形狀。 Accept only known local queue shapes."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(runtime="python", source="django_rq/queues.py", name="get_queue", line=2,
+                args=["default"], steps=[["attribute", "name"]])
+    text = "queue = get_queue('default')\nself.assertEqual(queue.name, 'default')"
+    assert replay_setup.derive(case, text) == {"redis_queue": "default"}
+    for altered in (dict(case, args=["custom"]), dict(case, kwargs={"connection": "external"})):
+        with pytest.raises(ValueError):
+            replay_setup.derive(altered, text)
+
+
+def test_schema_rollback_requires_explicit_failure_injection(monkeypatch):
+    """失敗注入必須可追溯。 Require explicit failure injection for rollback setup."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(runtime="python", source="django_tenants/utils.py", name="schema_exists",
+                args=["first"], line=7, predicate=True)
+    text = """def test_rollback(self):
+    tenant = get_tenant_model()(schema_name='first')
+    tenant.save()
+    with mock.patch.object(tenant, 'save', side_effect=ValidationError('boom')):
+        with self.assertRaises(ValidationError):
+            schema_rename(tenant, 'next')
+    self.assertTrue(schema_exists('first'))"""
+    assert replay_setup.derive(case, text)["pg_actions"][-1] == ["rollback", "first", "next"]
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("side_effect", "return_value"))
+
+
+def test_iam_replay_requires_local_rds_mock(monkeypatch):
+    """只接受可核實的離線模擬。 Require a verifiable offline mock."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    text = """@pytest.fixture
+def rds_client():
+    with mock_aws():
+        session = boto3.session.Session()
+        client = session.client(service_name="rds", region_name="us-west-2")
+        yield client"""
+    replay_setup.verify_rds(text)
+    for other in [text.replace("mock_aws", "nullcontext"), repr(text), text.replace("rds'", "other'").replace('"rds"', '"s3"')]:
+        with pytest.raises(ValueError):
+            replay_setup.verify_rds(other)
+
+
+def test_queue_group_replay_uses_override_username(monkeypatch):
+    """從佇列設定取用使用者名稱。 Read the username from the override."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    text = """@override_settings(RQ_QUEUES={
+    'z-default': QUEUES['default'],
+    'a-custom': {**QUEUES['test1'], 'ASYNC': False, 'USERNAME': 'one'},
+    'b-second': {**QUEUES['test1'], 'USERNAME': 'two'},
+})
+def test_get_queue_by_connection():
+    queue = get_queue_by_connection(0, 'b-second')
+    assert queue.name == 'b-second'"""
+    assert replay_setup.queue_users(text, 8) == ["one", "two"]
+    with pytest.raises(ValueError):
+        replay_setup.queue_users(text.replace("'two'", "lookup()"), 8)
+
+
+def test_only_explicit_reserved_schema_setup_is_supported(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(runtime="python", source="django_tenants/utils.py", name="schema_exists",
+                args=["target"], line=10, predicate=True)
+    text = """def test_reserved(self):
+    tenant = get_tenant_model()(schema_name='temp')
+    tenant.auto_create_schema = False
+    tenant.save()
+    self.addCleanup(self._drop, tenant)
+    get_tenant_model().objects.filter(pk=tenant.pk).update(schema_name=get_public_schema_name())
+    tenant.refresh_from_db()
+    with self.assertRaisesRegex(ValidationError, 'reserved'):
+        schema_rename(tenant, 'target', save=False)
+    self.assertFalse(schema_exists('target'))"""
+    assert replay_setup.derive(case, text)["pg_actions"] == [["reserved_source", "public", "target"]]
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("False", "True"))
+
+
+def test_backlog_tracks_changed_execution_without_losing_group(monkeypatch):
+    """保留舊原因和新結果。 Keep the prior reason alongside the latest execution."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    from check_replay import backlog
+
+    case = dict(call_id="group", test="test.py", line=5, name="f", runtime="python", status="unavailable")
+    before = {"a": (None, dict(case, reason="missing_module")), "b": (None, dict(case, reason="missing_file"))}
+    after = {"c": (None, dict(case, reason="runtime_error", exclusion="conflicting_reference"))}
+    rows = [dict(project="p", assertion_id="a", current_id="c", state="withheld"),
+            dict(project="p", assertion_id="b", current_id=None, state="lost")]
+    report = backlog(rows, before, after, set())
+    assert report["counts"] == {"conflicting_reference": 1, "lost": 1}
+    assert report["execution_changes"] == {"missing_module": {"runtime_error": 1}}
+    assert [item["previous_execution"] for item in report["items"]] == ["missing_module", "missing_file"]
+    assert report["items"][1]["execution"] is None

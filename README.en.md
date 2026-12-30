@@ -299,6 +299,7 @@ MultiAgentGama/
 │   ├── prepare_calibration.py  # Cross-batch provenance checks and five-class reference drafts
 │   ├── check_calibration.py  # Blind trial acceptance
 │   ├── qualify_projects.py  # Candidate replay with pinned metadata, path aliases and test environments
+│   ├── replay_setup.py  # Derive bounded replay setup from pinned tests
 │   ├── check_replay.py  # Verify replay results, outstanding gaps and review-bound exclusions
 │   ├── check_image_scan.py  # Container finding and review expiry checks
 │   ├── release_evidence.py      # Release checksums and smoke environment inventory

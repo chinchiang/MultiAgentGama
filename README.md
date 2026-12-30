@@ -299,6 +299,7 @@ MultiAgentGama/
 │   ├── prepare_calibration.py  # 跨批來源複查與五類答案草稿
 │   ├── check_calibration.py  # 盲測驗收
 │   ├── qualify_projects.py  # 候選重播、釘選中繼資料、路徑別名與測試環境
+│   ├── replay_setup.py  # 從已釘選的測試重建受限的重播前置條件
 │   ├── check_replay.py  # 逐筆驗證重播、未結缺口與雙人複核排除紀錄
 │   ├── check_image_scan.py  # 容器公告與例外期限檢查
 │   ├── release_evidence.py      # 發布產物校驗碼及測試環境清單
