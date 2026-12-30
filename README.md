@@ -96,11 +96,11 @@ flowchart TD
     BB -. "模型呼叫經 ask / ask_batch / ask_text" .-> CALL
 ```
 
-另有一條獨立的[離線重播與盲測流程](docs/checks.md)。補充重播的雙人複核不會直接核准正式保留組，也不會改變上述稽核結果。
+另有一條獨立的[離線重播與盲測流程](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/checks.md)。補充重播的雙人複核不會直接核准正式保留組，也不會改變上述稽核結果。
 
 ### 🤖 各 Agent 分工
 
-下表列出[隨附設定](vibeharness/config/agents_config.yaml)的模型與溫度。調整 `whitebox_reviewer_*` 項目可變更審查陣容，`focus` 會寫入提示詞。各代理的程式碼負責組合提示詞。
+下表列出[隨附設定](https://github.com/chinchiang/MultiAgentGama/blob/master/vibeharness/config/agents_config.yaml)的模型與溫度。調整 `whitebox_reviewer_*` 項目可變更審查陣容，`focus` 會寫入提示詞。各代理的程式碼負責組合提示詞。
 
 | 子 Agent（agent_id） | 預設模型別名（底層預設模型） | 職責 | temperature |
 | :--- | :--- | :--- | :--- |
@@ -125,12 +125,12 @@ flowchart TD
    - **Gemini**：專精 AI／LLM 整合安全——依 OWASP Top 10 for LLM Applications 2026 檢查呼叫模型的程式：不受信任輸入拼進提示詞（LLM01）、提示／日誌中的密鑰（LLM02／LLM08）、工具或 Agent 無允許清單（LLM03）、未固定或不安全載入的模型與套件（LLM04／LLM05）、無上限的 token 與花費（LLM06）、模型輸出未驗證即採信（LLM07）或流入 eval／exec／shell／SQL／HTML（LLM10）；LLM09 向量弱點未列入審查焦點。審查者可在發現上標註 `owasp_mapping`（例如 `LLM01:2026`）。
    - 審查者少於兩個不同的模型（依線上審查呼叫記錄的模型計算，別名沒有線上審查紀錄時採用設定的模型，兩個別名指向同一個模型只算一個；缺口訊息會把它們併在一起，例如 `claude/claude_alt`）時列為證據缺口（判定不會是 `READY_TO_SHIP`；同一模型的「共識」只是一致性，不是佐證；OWASP LLM07:2026）。驗證者從不評審自己模型回報的發現，所以單一模型家族時沒有任何驗證票，發現不經過濾，報告的共識率與已確認數都標示為 N/A（發現列為未經驗證的假設）。
    - 供應商診斷訊息會遮蔽標為 `api_key` 的無引號金鑰與額度識別碼。線上傳輸失敗時隱藏原始例外追蹤。
-   - 黑箱分類依驗證者的輸出額度分批。預設額度不超過 8,192 tokens 時每批最多 5 題，超過時最多 15 題。各批共用呼叫預算，截斷或缺票時可在預算內重試。詳見[分類設定](docs/configuration.md)。
+   - 黑箱分類依驗證者的輸出額度分批。預設額度不超過 8,192 tokens 時每批最多 5 題，超過時最多 15 題。各批共用呼叫預算，截斷或缺票時可在預算內重試。詳見[分類設定](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/configuration.md)。
    - 白箱驗證只在有反證時投 `reject`，判斷所需的契約、相依程式或量測資料缺漏時投 `unsure`。支援原生結構化輸出的模型可在明確指定的設定檔設 `models.<alias>.verifier_json_schema: true`（預設關閉）。只對白箱驗證要求 JSON Schema，主模型與備援都須支援，不能同時設定 `extra_params.response_format`。本機仍逐項驗票。
    - 原始碼與回報根因均指向同一整除後無條件加一算式時，不同 OWASP 標籤分開保留，並以 `related_finding_ids` 關聯。關聯不增加票數。
    - **交叉驗證**以模型為單位。獨立佐證算確認票，拒絕票須占符合資格的全體過半才會排除發現。無法裁決的發現仍交付測試。選用分層驗證時，先詢問最多兩個合格模型，至少兩票明確確認且總支持票過半才能提前停止。
 3. **黑箱強制威脅建模先行（Threat-Modeling First）**：拒絕盲目暴力測試，先依據 STRIDE（S 仿冒、T 竄改、R 否認、I 資訊洩漏、D 拒絕服務、E 越權）與 OWASP API Security Top 10 建立攻擊矩陣，再針對性生成攻擊測試。威脅建模的輸入是 `--desc`（或預設描述）、階段 1 擷取的路由與符號，以及確定性規則偵測到的 `ai_components`，不依賴白箱結果。與白箱審查相同，目標符號會分批送審（以 token 預算切分），確保每個符號都進入威脅模型的視野；各批產出的威脅合併並去重編號。 任一批次命中分類底線，合併後的威脅即保留該保護。
-4. **品質閘門**優先處理新增資安突破（`BLOCKED_CRITICAL_RISK`）。黑箱功能契約失敗、新增白箱失敗、HIGH 以上的新增阻擋規則命中或新增強化建議都會得到 `NEEDS_FIXES`。其餘有證據缺口的執行為 `INCONCLUSIVE`，通過則為 `READY_TO_SHIP`。功能契約失敗不受 `--baseline` 抵銷。詳見[設計文件](docs/design.md)第 10.1 節。
+4. **品質閘門**優先處理新增資安突破（`BLOCKED_CRITICAL_RISK`）。黑箱功能契約失敗、新增白箱失敗、HIGH 以上的新增阻擋規則命中或新增強化建議都會得到 `NEEDS_FIXES`。其餘有證據缺口的執行為 `INCONCLUSIVE`，通過則為 `READY_TO_SHIP`。功能契約失敗不受 `--baseline` 抵銷。詳見[設計文件](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/design.md)第 10.1 節。
 5. **確定性 AI 安全規則（不經模型）**：在任何模型看到程式碼之前，先以 AST／文字規則掃描目標，結果無法被提示注入說服：
 
    | 規則 | 偵測內容 | 嚴重度 | 對應 |
@@ -644,7 +644,7 @@ Exit code（依序判定）：
 | Code | 意義 | 條件 |
 | :--- | :--- | :--- |
 | `2` | BLOCKED_CRITICAL_RISK | 至少一項新增且確認的黑箱防禦突破 |
-| `1` | NEEDS_FIXES | 任一黑箱功能失敗（即使有基準線也計入），或新增的白箱失敗、HIGH 或 CRITICAL 等級阻擋規則命中或[強化建議](docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md)。此結束碼專屬於此判定。 |
+| `1` | NEEDS_FIXES | 任一黑箱功能失敗（即使有基準線也計入），或新增的白箱失敗、HIGH 或 CRITICAL 等級阻擋規則命中或[強化建議](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md)。此結束碼專屬於此判定。 |
 | `3` | INCONCLUSIVE | 無失敗，但有證據缺口：使用模擬引擎、模型輸出無效或批次崩潰、`max_model_calls` 用盡、`--cache-only` 執行時快取答不出的呼叫、沒有審查者或審查者少於兩個不同的模型、驗證者少於兩個不同的模型或非模擬發現缺乏有效跨模型裁決、找不到可分析的符號、`max_files` 略過了檔案、檔案超過 `max_file_bytes`、自動發現的設定檔以 `include`／`exclude` 排除了檔案、檔案解析失敗、確定性規則未能完整掃描某些檔案（超過單檔時間上限或出錯）、不支援語言的原始碼檔案、設定類檔案沒有完整做密鑰掃描（超過 200 個的上限、`max_file_bytes` 或時間上限）、確定性規則單檔命中超限而略過其餘命中（`static_hits_capped`）、目標中植入了對 AI 審查者的指令或隱形字元（`VH-AI-008`／`009`）、測試錯誤／未執行、沒有執行任何白箱測試、確認的發現沒有模型生成的測試、JS/TS 程式碼沒有生成任何 JS/TS 測試或測試無法執行（沒有可用的 Node）、TypeScript 測試未執行（Node 低於 22.6）、突變測試的缺口（只在 `--mutation` 時：分數低於 `mutation_min_score`、變異體被 `mutation_max_mutants` 截斷，或沒有結論）、威脅建模沒有產生任何威脅、威脅未測試、黑箱測試失敗但未分類為 exploit 等；未知的判定字串也以此碼 fail closed |
 | `0` | READY_TO_SHIP | 以上皆無；成功的 `--estimate`、`--check-models`（每次檢查都正常）、`--init-config`、`--help` 或 `--version` 也以 0 結束（沒有稽核，也沒有判定） |
 | `4` | — | live 模式模型呼叫失敗，或在 live 模式以 `--cache-only` 執行時回應快取沒有答案 |
