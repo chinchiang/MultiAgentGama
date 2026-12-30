@@ -272,6 +272,10 @@ def test_review_binding_rejects_swaps_and_missing_evidence(tmp_path):
     assert attempt(2)["invalid"] == "review"
     entry["reviews"] = [alice, vote("bob", labels[::-1])]
     assert attempt(2)["invalid"] == "review"
+    legacy = keep(dict(reviewer="bob", project="a", cases=digest(cases), registry=digest(registry),
+                       decision="approved", labels=labels))
+    entry["reviews"] = [alice, legacy]
+    assert attempt(2)["invalid"] == "review"
     entry["reviews"] = [alice, vote("bob", labels)]
     saved = folder / entry["permission"]
     original = saved.read_bytes()
