@@ -5,6 +5,7 @@ English (US) ｜ [正體中文（臺灣）](configuration.md)
 This document covers every field in `vibeharness/config/agents_config.yaml`: semantics, defaults, and what actually takes effect (as implemented).
 Offline candidate replay accepts `--contexts` for conflicts, disagreements, platform simulation and parameterized paths. See the [checks guide](checks.en.md) for the format and simulation limits.
 `prepare_calibration.py` reads private inputs specified on the command line without loading model settings. See the [checks guide](checks.en.md).
+Use `review_replays.py` for offline dual review. Its inputs and evidence are separate from model settings. See the [checks guide](checks.en.md).
 Live trial approvals must include an `evidence` map. See [trial checks](checks.en.md) before sealing.
 Offline replay reads pinned SCM versions via `--versions` and limited per-test environment profiles via `--contexts`.
 The offline replayer reads selected path aliases from a root tsconfig.json. See [checks](checks.en.md).

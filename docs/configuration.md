@@ -5,6 +5,7 @@
 本文完整說明 `vibeharness/config/agents_config.yaml` 的每一個欄位：語義、預設值與實際生效範圍（以程式碼行為為準）。
 離線候選重播的 `--contexts` 可為衝突、分歧、特定平台及參數化路徑指定前置條件。設定格式與模擬限制見[檢查指南](checks.md)。
 `prepare_calibration.py` 只讀取命令列指定的私有資料，不讀取模型設定。格式見[檢查指南](checks.md)。
+離線雙人複核請使用 `review_replays.py`，輸入及證據與模型設定分開保存。詳見[檢查指南](checks.md)。
 正式盲測核准紀錄須包含 `evidence` 對照表，封存前請參閱[盲測檢查](checks.md)。
 離線重播以 `--versions` 讀取釘選的 SCM 版本，並以 `--contexts` 指定受限的測試環境設定。
 離線重播會讀取根目錄 tsconfig.json 內特定的來源別名。詳見[檢查指南](checks.md)。

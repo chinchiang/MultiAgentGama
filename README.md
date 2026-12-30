@@ -299,7 +299,9 @@ MultiAgentGama/
 │   ├── prepare_calibration.py  # 跨批來源複查與五類答案草稿
 │   ├── check_calibration.py  # 盲測驗收
 │   ├── qualify_projects.py  # 候選重播、釘選中繼資料、路徑別名與測試環境
+│   ├── replay_evidence.py  # 核對補充重播的候選證據
 │   ├── replay_setup.py  # 從已釘選的測試重建受限的重播前置條件
+│   ├── review_replays.py  # 彙整重播證據並核對雙人複核
 │   ├── check_replay.py  # 逐筆驗證重播、未結缺口與雙人複核排除紀錄
 │   ├── check_image_scan.py  # 容器公告與例外期限檢查
 │   ├── release_evidence.py      # 發布產物校驗碼及測試環境清單
@@ -328,6 +330,8 @@ MultiAgentGama/
 │   ├── test_check_all.py               # check_all.py：摘要留下 TOTAL 覆蓋率、計數與 red-on-base 每一行，失敗、逾時與 --skip 都寫明，逾時的命令會被停掉
 │   ├── test_calibration_trial.py  # 分類對照、盲測複核與稽核
 │   ├── test_qualify_projects.py  # 候選專案與斷言驗證
+│   ├── test_replay_evidence.py  # 補充重播與隔離測試
+│   ├── test_review_replays.py  # 雙人複核證據綁定測試
 │   ├── test_calibration.py  # 驗收門檻與證據
 │   ├── test_check_models.py            # --check-models：每個模型一行、失敗時 exit 5、錯誤的第一行與金鑰遮罩
 │   ├── test_check_new_tests_red_on_base.py # 新測試在基準上要紅：挑哪些測試（含類別、子目錄）、紅綠、skip（含整個檔案）與 xfail、參數化、收集不到與語法、編碼錯誤、rootdir 與 -x、結束碼與清除、收集錯誤不擋其他檔案並點名、逾時列成 hang 並停掉行程樹

@@ -299,7 +299,9 @@ MultiAgentGama/
 │   ├── prepare_calibration.py  # Cross-batch provenance checks and five-class reference drafts
 │   ├── check_calibration.py  # Blind trial acceptance
 │   ├── qualify_projects.py  # Candidate replay with pinned metadata, path aliases and test environments
+│   ├── replay_evidence.py  # Verify supplemental replay candidates
 │   ├── replay_setup.py  # Derive bounded replay setup from pinned tests
+│   ├── review_replays.py  # Prepare replay evidence for two independent reviewers
 │   ├── check_replay.py  # Verify replay results, outstanding gaps and review-bound exclusions
 │   ├── check_image_scan.py  # Container finding and review expiry checks
 │   ├── release_evidence.py      # Release checksums and smoke environment inventory
@@ -328,6 +330,8 @@ MultiAgentGama/
 │   ├── test_check_all.py               # check_all.py: the summary keeps the TOTAL coverage, the counts and every red-on-base line, names failures, timeouts and --skip; a timed-out command is stopped
 │   ├── test_calibration_trial.py  # Controls, reviewed trials and audit
 │   ├── test_qualify_projects.py  # Candidate and assertion tests
+│   ├── test_replay_evidence.py  # Supplemental replay and isolation tests
+│   ├── test_review_replays.py  # Review packet and vote binding tests
 │   ├── test_calibration.py  # Quality gates and evidence
 │   ├── test_check_models.py            # --check-models: one line per model, exit 5 on a failure, the error's first line with the key redacted
 │   ├── test_check_new_tests_red_on_base.py # New tests red on the base: which tests (classes, subdirectories), red / green / skipped (whole files too) / xfail, parametrized, uncollected tests, syntax and encoding errors, rootdir and -x, exit codes, cleanup, a collection error blocking no other file and named, a timeout listed as hang with the process tree stopped

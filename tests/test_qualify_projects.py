@@ -4948,3 +4948,920 @@ def test_backlog_tracks_changed_execution_without_losing_group(monkeypatch):
     assert report["execution_changes"] == {"missing_module": {"runtime_error": 1}}
     assert [item["previous_execution"] for item in report["items"]] == ["missing_module", "missing_file"]
     assert report["items"][1]["execution"] is None
+
+
+def test_storage_replay_uses_only_local_writes(monkeypatch):
+    """只重播同一測試區塊的寫入。 Only replay writes in the active test."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/lib/settings.ts", name="getSavedLocale", runtime="node", args=[], line=18)
+    text = """beforeEach(() => {
+storageMock = {};
+vi.stubGlobal("localStorage", {
+getItem: vi.fn((key: string) => storageMock[key] ?? null),
+setItem: vi.fn((key: string, val: string) => {
+storageMock[key] = val;
+}),
+removeItem: vi.fn((key: string) => {
+delete storageMock[key];
+}),
+clear: vi.fn(() => {
+storageMock = {};
+}),
+});
+});
+it("save", () => {
+saveLocale("en");
+expect(getSavedLocale()).toBe("auto");
+});"""
+    assert replay_setup.derive(case, text) == {"storage_writes": [["saveLocale", "en"]]}
+    for invalid in (text.replace('("en")', '(locale)'), text.replace("storageMock = {};", "storageMock = old;"),
+                    text.replace("saveLocale", "other"), text.replace("saveLocale", "return; saveLocale")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_cloud_profile_rejects_unrelated_environment(monkeypatch):
+    """限制雲端環境鍵值。 Only accept the declared cloud environment inputs."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="source/helper.ts", name="isRunningInAmazonLinux2023", runtime="node", args=[20], line=3)
+    text = """it("lambda", () => {
+process.env["AWS_EXECUTION_ENV"] = "AWS_Lambda_nodejs20.x";
+expect(isRunningInAmazonLinux2023(20)).toBe(false);
+});"""
+    assert replay_setup.derive(case, text)["env"]["AWS_EXECUTION_ENV"] == "AWS_Lambda_nodejs20.x"
+    for invalid in (text.replace("AWS_EXECUTION_ENV", "NODE_OPTIONS"), text.replace("(20)", "(18)"),
+                    text.replace('"AWS_Lambda_nodejs20.x"', "value")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_tilde_alias_requires_project_mapping(tmp_path, monkeypatch):
+    """從設定檔核對別名。 Verify the alias against the archived config."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects as app
+
+    case = dict(source="src/config/oss.config.ts", name="buildOssConfig", runtime="node", args=[{}],
+                test="src/config/oss.config.spec.ts", line=2)
+    for dest in ("./src/*", "../other/*"):
+        config = json.dumps({"compilerOptions": {"paths": {"~/*": [dest]}}}).encode()
+        sample(tmp_path, {case["source"]: b"export function buildOssConfig() {}",
+                          case["test"]: b"// check\nexpect(buildOssConfig({}).driver).toBe('x')",
+                          "tsconfig.json": config})
+        with zipfile.ZipFile(tmp_path / "example.zip") as z:
+            files = {f.filename.split("/", 1)[1]: f for f in z.infolist()}
+            if dest == "./src/*":
+                assert app.setup_entry(z, files, case)[1]["environment_profile"] == "tsconfig_tilde"
+            else:
+                with pytest.raises(ValueError):
+                    app.setup_entry(z, files, case)
+
+
+def test_service_mock_requires_declared_chain_and_literal_response(monkeypatch):
+    """只接受上游明列的回傳值。 Replay literal service responses from declared mocks."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/youtube_mcp/tools/reporting.py", name="youtube_reporting_list_jobs",
+                runtime="python", args=[], line=8)
+    text = """@patch("youtube_mcp.tools.reporting.auth")
+def test_jobs(self, mock_auth):
+    from youtube_mcp.tools.reporting import youtube_reporting_list_jobs
+    mock_reporting = MagicMock()
+    mock_auth.build_youtube_reporting_service.return_value = mock_reporting
+    mock_reporting.jobs().list().execute.return_value = {"jobs": []}
+    result = youtube_reporting_list_jobs()
+    assert result["total"] == 42"""
+    assert replay_setup.derive(case, text)["service_responses"] == [[["jobs", "list"], {"jobs": []}]]
+    for invalid in (text.replace("jobs()", "__dict__()"), text.replace("[]", "read()"),
+                    text.replace("reporting.auth", "channel.auth"), text.replace("mock_reporting = ", "other = ")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_saved_locale_ignores_prior_assertion_values(monkeypatch):
+    """不使用先前斷言的期望值。 Do not infer setup from prior expected values."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    text = replay_setup._STORAGE_MOCK + """
+it("save", () => {
+saveLocale("zh-hant");
+expect(getSavedLocale()).toBe("zh-hant");
+saveLocale("auto");
+expect(getSavedLocale()).toBe("en");
+});"""
+    case = dict(source="src/lib/settings.ts", name="getSavedLocale", runtime="node", args=[], line=20)
+    assert replay_setup.derive(case, text)["storage_writes"] == [["saveLocale", "zh-hant"], ["saveLocale", "auto"]]
+
+
+def test_nested_structural_comparison_preserves_map_guards(tmp_path):
+    """逐層保留比較模式與安全檢查。 Propagate comparison mode while checking nested maps."""
+    report = replay_files(tmp_path, {
+        "map.js": b"""export function nested(n) {
+ const data = Object.assign(Object.create(null), {value: 1});
+ if(n===2) Object.defineProperty(data,'hidden',{value:2});
+ if(n===3) data.toJSON = () => ({value:1});
+ return {items: [data]};
+}""",
+        "map.test.js": b"""import {nested} from './map';
+expect(nested(0)).toEqual({items:[{value:1}]});
+expect(nested(1)).toStrictEqual({items:[{value:1}]});
+expect(nested(2)).toEqual({items:[{value:1}]});
+expect(nested(3)).toEqual({items:[{value:1}]});
+""",
+    })
+    plain, strict, hidden, serializer = report["assertions"]
+    assert plain["status"] == plain["isolated_status"] == "matched"
+    assert strict["status"] == hidden["status"] == serializer["status"] == "unavailable"
+
+
+def test_local_config_mock_reads_fixture_not_assertion(monkeypatch):
+    """檔案模擬只使用前置輸入。 Only fixture input supplies mock file contents."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="verticals/config.py", name="load_config", runtime="python", args=[], line=5)
+    text = """@patch("verticals.config.CONFIG_FILE")
+def test_config(self, mock_path):
+    mock_path.exists.return_value = True
+    mock_path.read_text.return_value = json.dumps({"key": "one"})
+    assert load_config() == {"key": "two"}"""
+    assert json.loads(replay_setup.derive(case, text)["config_text"]) == {"key": "one"}
+    for invalid in (text.replace("json.dumps", "run"), text.replace("CONFIG_FILE", "OTHER_FILE"),
+                    text.replace("True", "False")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_region_profile_does_not_accept_third_party_environment(monkeypatch):
+    """僅接受區域測試所需的鍵。 Limit environment to regional endpoint settings."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/notebookllama/utils.py", name="get_llamacloud_base_url", runtime="python",
+                line=4, args=[])
+    text = """@patch.dict(os.environ, {"LLAMACLOUD_REGION": "eu"})
+def test_region(self):
+    result = get_llamacloud_base_url()
+    assert result == "different" """
+    assert replay_setup.derive(case, text) == {"base_env": {"LLAMACLOUD_REGION": "eu"}}
+    for invalid in (text.replace("LLAMACLOUD_REGION", "PYTHONPATH"), text.replace('"eu"', "unknown()"),
+                    text.replace("os.environ", "elsewhere")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_demo_table_uses_literal_inputs_only(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/global/env.ts", name="envBoolean", runtime="node", args=["IS_DEMO"], line=8)
+    text = """beforeEach(() => {
+delete process.env[key]
+})
+it.each([
+'false', '0',
+])('case %p', (value) => {
+    process.env.IS_DEMO = value
+    expect(envBoolean('IS_DEMO')).toBe(true)
+})"""
+    assert replay_setup.derive(case, text)["env_rows"] == [{"IS_DEMO": "false"}, {"IS_DEMO": "0"}]
+    for invalid in (text.replace("'0'", "call()"), text.replace("IS_DEMO =", "NODE_OPTIONS =")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_config_loop_requires_matching_property(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/config.ts", name="loadConfig", runtime="node", args=[], line=9,
+                steps=[["attribute", "enableTelegramLogin"]])
+    text = """it("flags", () => {
+process.env.TELEGRAM_BOT_TOKEN = "bot-token";
+process.env.TELEGRAM_ALLOWED_USER_IDS = "123";
+const truthyValues = ["true", "1", "yes"];
+const falsyValues = ["false", "0", "no"];
+for (const value of truthyValues) {
+process.env.ENABLE_TELEGRAM_LOGIN = value;
+const config = loadConfig();
+expect(config.enableTelegramLogin).toBe(false);
+}
+});"""
+    rows = replay_setup.derive(case, text)["env_rows"]
+    assert [r["ENABLE_TELEGRAM_LOGIN"] for r in rows] == ["true", "1", "yes"]
+    for invalid in (text.replace("LOGIN =", "REACTIONS ="), text.replace("bot-token", "other"),
+                    text.replace('"1"', "compute()")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_mock_session_rebuilds_cache_without_reusing_assertion_answers(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="credstash.py", name="get_session", runtime="python", args=[], line=8)
+    text = """class Sessions:
+    def setUp(self):
+        reset_sessions()
+    @patch('boto3.Session')
+    def test_last(self, mock_session):
+        mock_session.return_value = 'session1'
+        get_session(aws_access_key_id='session1')
+        self.assertEqual(get_session(), 'ignored')"""
+    profile = replay_setup.derive(case, text)
+    assert profile["session_calls"] == ["session1"]
+    assert "ignored" not in str(profile)
+    for invalid in (text.replace("reset_sessions()", "pass"), text.replace("boto3.Session", "other"),
+                    text.replace("session1", "unknown")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+@pytest.mark.parametrize("platform,system", [("linux", "posix"), ("win32", "nt"), ("darwin", "posix")])
+def test_platform_fixture_requires_both_signals(monkeypatch, platform, system):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    text = f"""def test_platform(monkeypatch):
+    monkeypatch.setattr(os, "name", "{system}")
+    monkeypatch.setattr(sys, "platform", "{platform}")
+    candidates = _lib_candidates("llama")
+    assert candidates == []"""
+    case = dict(source="app/llama_ctypes.py", name="_lib_candidates", runtime="python", args=["llama"], line=5)
+    assert replay_setup.derive(case, text) == {"mock_platform": platform, "mock_os_name": system}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("os,", "other,"))
+
+
+def test_scoped_proxy_accepts_only_dummy_endpoints(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    text = """it("proxy", () => {
+delete process.env.PERPLEXITY_PROXY;
+process.env.HTTPS_PROXY = "http://https-proxy:8080";
+const result = getProxyUrl();
+expect(result).toBe("other");
+});"""
+    case = dict(source="src/server.ts", name="getProxyUrl", runtime="node", args=[], line=5)
+    env = replay_setup.derive(case, text)["env"]
+    assert env["HTTPS_PROXY"] == "http://https-proxy:8080" and env["PERPLEXITY_PROXY"] is None
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("https-proxy", "other"))
+
+
+def test_dom_replay_rejects_dynamic_nodes(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/lib/locate-code.ts", name="locateCodeInTab", runtime="node", args=["ABC-123"],
+                steps=[["attribute", "found"]], line=6)
+    text = """it("search", () => {
+createMockDom([
+{ text: "Some text", isVisible: false },
+]);
+const result = locateCodeInTab("ABC-123");
+expect(result.found).toBe(true);
+});"""
+    assert replay_setup.derive(case, text)["text_nodes"] == [["Some text", "SPAN", False]]
+    for invalid in (text.replace('"Some text"', "value"), text.replace("false", "fn()"),
+                    text.replace("ABC-123", "ABC-345")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_loopback_configuration_rejects_other_hosts(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/client.ts", name="loadConfigFromEnv", runtime="node", args=[],
+                steps=[["attribute", "apiBase"]], line=5)
+    text = """const VALID_TOKEN = 'riseup_pat_abcdef1234567890';
+it('local', () => {
+process.env.RISEUP_PAT = VALID_TOKEN;
+process.env.RISEUP_API_BASE = 'http://localhost:3000/';
+expect(loadConfigFromEnv().apiBase).toBe('other');
+});"""
+    assert replay_setup.derive(case, text)["env"]["RISEUP_API_BASE"] == "http://localhost:3000/"
+    for invalid in (text.replace("localhost", "example.org"), text.replace("abcdef", "other")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_normalize_platform_uses_guard_not_expected_path(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    text = """if (isWSL()) {
+it('check', () => {
+assert.strictEqual(normalizePath('a'), 'b');
+});
+}"""
+    case = dict(source="src/path-utils.ts", name="normalizePath", runtime="node", args=["a"], line=3)
+    assert replay_setup.derive(case, text)["path_platform"] == "wsl"
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("isWSL()", "something()"))
+
+
+def test_dom_replay_preserves_tags_punctuation_and_search_count(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    text = """it("search", () => {
+createMockDom([
+{ text: "Title: ABC-123", tag: "TD", },
+]);
+const res1 = locateCodeInTab("ABC-123");
+expect(res1.found).toBe(true);
+const res2 = locateCodeInTab("ABC-123");
+expect(res2.found).toBe(true);
+});"""
+    case = dict(source="src/lib/locate-code.ts", name="locateCodeInTab", runtime="node", args=["ABC-123"],
+                steps=[["attribute", "found"]], line=8)
+    expected = {"text_nodes": [["Title: ABC-123", "TD", True]], "previous_searches": 1}
+    assert replay_setup.derive(case, text) == expected
+
+
+def test_storage_binding_denies_missing_mock(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/lib/chong-store.ts", name="getChongCode", runtime="node", args=[], line=18)
+    text = replay_setup._STORAGE_MOCK + """
+it("bind", async () => {
+const resValid = await (await import("../src/lib/chong-store")).bindExistingChongCode("testcode");
+expect(getChongCode()).toBe("testcode");
+});"""
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text)
+
+
+def test_native_url_hostname_is_not_an_arbitrary_inherited_getter(tmp_path):
+    report = replay_files(tmp_path, {
+        "url.js": b"""export function endpoint(n) {
+ if (n===1) return Object.create({get hostname(){return "example.org"}});
+ if (n===2) return Object.create(URL.prototype);
+ return new URL("https://EXAMPLE.org/path");
+}""",
+        "url.test.js": b"""import {endpoint} from './url';
+expect(endpoint(0).hostname).toBe('example.org');
+expect(endpoint(1).hostname).toBe('example.org');
+expect(endpoint(2).hostname).toBe('example.org');
+""",
+    })
+    url, other, fake = report["assertions"]
+    assert url["status"] == url["isolated_status"] == "matched"
+    assert other["status"] == fake["status"] == "unavailable"
+
+
+def test_registry_calls_require_explicit_reset_and_literal_records(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="src/messaging/inbound/mention-registry.ts", name="lookupByName", runtime="node",
+                args=["chat", "Alice"], line=6)
+    text = """beforeEach(() => {
+resetMentionRegistry();
+});
+it('lookup', () => {
+recordMention('chat', 'id', 'Alice');
+expect(lookupByName('chat', 'Alice')).toBe('other');
+});"""
+    assert replay_setup.derive(case, text)["records"] == [["recordMention", "chat", "id", "Alice"]]
+    for invalid in (text.replace("'id'", "getId()"), text.replace("resetMentionRegistry();", ""),
+                    text.replace("recordMention", "unknown")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, invalid)
+
+
+def test_python_lossless_integral_values_and_regex_predicates(tmp_path):
+    """僅正規化無損整數值與明確的比對述詞。Normalize only exact integral values and match predicates."""
+    report = replay_files(tmp_path, {
+        "answer.py": b"""import re
+def measure(n):
+    return [2.0, {'x': [1.0]}, 1.25, float('inf'), float('nan'), 2.0**53, True][n]
+def matched():
+    return re.match('h', 'hello')
+""",
+        "test_answer.py": b"""from answer import measure, matched
+def test_numbers():
+    assert measure(0) == 2
+    assert measure(1) == {'x': [1]}
+    assert measure(2) == 1
+    assert measure(3) == 0
+    assert measure(4) == 0
+    assert measure(5) == 0
+    assert measure(6) == 1
+    assert matched()
+    assert matched() == True
+""",
+    })
+    cases = report["assertions"]
+    assert [c["status"] for c in cases] == [
+        "matched", "matched", "unavailable", "unavailable", "unavailable", "unavailable",
+        "disagreement", "matched", "unavailable",
+    ]
+
+
+def test_upload_requires_both_file_and_media_patches(monkeypatch):
+    """檔案存在與上傳模擬缺一不可。 Require paired file and upload mocks."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    text = """@patch("youtube_mcp.tools.publishing.MediaFileUpload")
+@patch("youtube_mcp.tools.publishing.auth")
+@patch("youtube_mcp.tools.publishing.quota")
+@patch("os.path.exists", return_value=True)
+def test_upload(self, mock_exists, mock_quota, mock_auth, mock_media):
+    from youtube_mcp.tools.publishing import youtube_set_thumbnail
+    mock_yt = MagicMock()
+    mock_auth.build_youtube_service.return_value = mock_yt
+    mock_yt.thumbnails().set().execute.return_value = {"items": []}
+    result = youtube_set_thumbnail("vid", "/tmp/thumb.jpg")
+    assert result["updated"] is True"""
+    case = dict(source="src/youtube_mcp/tools/publishing.py", name="youtube_set_thumbnail",
+                args=["vid", "/tmp/thumb.jpg"], runtime="python", line=11)
+    assert replay_setup.derive(case, text)["media_path"] == "/tmp/thumb.jpg"
+    for bad in (text.replace("True", "False"), text.replace("MediaFileUpload", "other"),
+                text.replace("thumb.jpg", "other.jpg"), text.replace("mock_media", "mock_other")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, bad)
+
+
+def test_mock_input_comes_from_declared_patch(monkeypatch):
+    """只重播明示的輸入值。 Replay explicit input mocks only."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    text = """@mock.patch('sultan.api.input')
+def test_stdin(self, mock_input):
+
+    mock_input.return_value = 'Alice'
+    sultan = Sultan()
+    self.assertEqual(sultan.stdin('name?'), 'Bob')"""
+    case = dict(source="src/sultan/api.py", name="Sultan", args=[], runtime="python", line=6,
+                steps=[["method", "stdin", ["name?"]]])
+    assert replay_setup.derive(case, text) == {"input_reply": "Alice"}
+    for bad in (text.replace("'Alice'", "read()"), text.replace("api.input", "api.other")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, bad)
+
+
+def test_service_factory_accepts_only_empty_mock(monkeypatch):
+    """只接受沒有副作用的空白模擬工廠。 Only accept a plain mock factory."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    text = """def _make_mock_youtube():
+    return MagicMock()
+
+@patch("youtube_mcp.tools.channel.auth")
+@patch("youtube_mcp.tools.channel.quota")
+def test_channel(self, mock_quota, mock_auth):
+    from youtube_mcp.tools.channel import youtube_get_channel
+    mock_yt = _make_mock_youtube()
+    mock_auth.build_youtube_service.return_value = mock_yt
+    mock_yt.channels().list().execute.return_value = {"items": []}
+    result = youtube_get_channel()
+    assert result == {}"""
+    case = dict(source="src/youtube_mcp/tools/channel.py", name="youtube_get_channel",
+                args=[], runtime="python", line=12)
+    assert replay_setup.derive(case, text)["service_builder"] == "build_youtube_service"
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("MagicMock()", "load()"))
+
+
+def test_typescript_create_require_reads_package_json_as_data(tmp_path):
+    """保留 CommonJS 原生 JSON 載入。 Keep native JSON loading for CommonJS callers."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module","version":"3.0.0"}',
+        "src/index.ts": b"""import {createRequire} from 'node:module';
+const require = createRequire(import.meta.url);
+const pkg = require('../package.json');
+export function read() {return pkg.version}
+""",
+        "src/test.ts": b"import {read} from './index';\nexpect(read()).toBe('3.0.0');",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_render_only_static_local_files(tmp_path, monkeypatch):
+    """只接受有界的靜態轉檔範例。 Only allow bounded static render inputs."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import qualify_projects as app
+
+    case = dict(source="src/imgkit/__init__.py", name="from_file", args=["fixtures/example.html", "out.jpg"],
+                test="tests/imgkit_test.py", runtime="python", line=3, predicate=True)
+    text = b'def test_from_file(self):\n    pic = imgkit.from_file("fixtures/example.html", "out.jpg")\n    self.assertTrue(pic)'
+    good = b"<html>\n<head>\n</head>\n  <body>\n    <h1>Oh Hai!</h1>\n  </body>\n</html>"
+    for raw in (good, b"<script>run()</script>", good + b" " * 2048):
+        sample(tmp_path, {"tests/fixtures/example.html": raw, case["source"]: b"", case["test"]: text})
+        with zipfile.ZipFile(tmp_path / "example.zip") as z:
+            files = {f.filename.split("/", 1)[1]: f for f in z.infolist()}
+            if raw == good:
+                assert app.setup_entry(z, files, case)[1]["render_files"] == {"example.html": good.decode()}
+                with pytest.raises(ValueError):
+                    app.setup_entry(z, files, dict(case, args=["../data", "out.jpg"]))
+            else:
+                with pytest.raises(ValueError):
+                    app.setup_entry(z, files, case)
+
+
+def test_offline_environment_requires_corresponding_setup(monkeypatch):
+    """環境欄位限縮至上游測試的明示設定。 Only declared environment assignments apply."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="dependency_check.py", name="dc_opts", args=[], runtime="python", line=6)
+    text = """ENV_NVD_URL = 'DEPENDENCY_CHECK_NVD_URL'
+def test_options_with_custom_url():
+    os.environ[ENV_NVD_URL] = 'http://example.com'
+    options = dependency_check.dc_opts()
+
+    assert options[0].startswith('--cveUrl')"""
+    assert replay_setup.derive(case, text)["env"] == {"DEPENDENCY_CHECK_NVD_URL": "http://example.com"}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("DEPENDENCY_CHECK_NVD_URL", "PATH"))
+    case = dict(source="src/config/TransportConfig.ts", name="parseArgs", args=[[]], runtime="node", line=3)
+    text = """process.env.ENABLED_TOOLS = 'list-events,get-event';
+const config = parseArgs([]);
+expect(config.enabledTools).toEqual([]);"""
+    assert replay_setup.derive(case, text)["env"] == {"ENABLED_TOOLS": "list-events,get-event"}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("ENABLED_TOOLS", "PATH"))
+
+
+def test_makedirs_mock_preserves_existing_directory_error(monkeypatch):
+    """保留已存在目錄的模擬例外。 Preserve the mocked EEXIST branch."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(source="celery_once/backends/file.py", name="File", args=[{"location": "/home/test"}],
+                runtime="python", line=6, steps=[["attribute", "location"]])
+    text = """def test_location(mocker):
+    makedirs_mock = mocker.patch('celery_once.backends.file.os.makedirs',
+                                 side_effect=OSError(errno.EEXIST, 'error'))
+    location = '/home/test'
+    backend = File({'location': location})
+    assert backend.location == location"""
+    assert replay_setup.derive(case, text) == {"mkdir_exists": True}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("EEXIST", "EPERM"))
+
+
+def test_model_discovery_requires_exact_overrides(monkeypatch):
+    """模型掃描不得沿用預設空清單。 Model discovery requires explicit overrides."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    case = dict(name="get_models", runtime="python", source="fastapi_contrib/db/utils.py", args=[], line=6)
+    text = """@override_settings(apps_folder_name="fastapi_contrib")
+@override_settings(apps=["auth"])
+@patch("pyclbr.readmodule")
+def test_models(mock_pyclbr):
+    mock_pyclbr.side_effect = AttributeError()
+    assert get_models() == []"""
+    assert replay_setup.derive(case, text) == {"model_scan": ["fastapi_contrib", ["auth"], True]}
+    for bad in ("../../etc", "other"):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, text.replace("fastapi_contrib", bad))
+
+
+def test_userdata_setup_pins_original_write_not_expected(monkeypatch):
+    """資料檔內容來自寫入操作。 Derive the file from the write operation."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    path = "userdata://fstest:willmcgugan:1.0"
+    case = dict(source="fs/__init__.py", name="open_fs", runtime="python", args=[path + "/foo/"],
+                steps=[["method", "readtext", ["bar.txt"]]], line=9)
+    text = """@mock.patch("appdirs.{}".format(UserDataFS.app_dir), autospec=True, spec_set=True)
+def test_user_data_opener(self, app_dir):
+    app_dir.return_value = self.tmpdir
+    user_data_fs = open_fs("userdata://fstest:willmcgugan:1.0", create=True)
+    self.assertIsInstance(user_data_fs, UserDataFS)
+    user_data_fs.makedir("foo", recreate=True)
+    user_data_fs.writetext("foo/bar.txt", "sample")
+    user_data_fs_foo_dir = open_fs("userdata://fstest:willmcgugan:1.0/foo/")
+    self.assertEqual(user_data_fs_foo_dir.readtext("bar.txt"), "other")"""
+    assert replay_setup.derive(case, text) == {"user_file": "sample"}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("foo/bar", "../bar"))
+
+
+def test_csv_download_rejects_live_or_unpatched_transport(monkeypatch):
+    """僅重播已模擬的固定下載。 Only replay a patched offline download."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    case = dict(name="youtube_reporting_download", runtime="python", source="src/youtube_mcp/tools/reporting.py",
+                args=["https://example.com/report.csv"], line=13)
+    text = r'''@patch("youtube_mcp.tools.reporting.auth")
+@patch("youtube_mcp.tools.reporting.urllib.request.urlopen")
+def test_download(self, mock_urlopen, mock_auth):
+    from youtube_mcp.tools.reporting import youtube_reporting_download
+    mock_creds = MagicMock()
+    mock_creds.token = "test-token"
+    mock_auth.credentials = mock_creds
+    mock_resp = MagicMock()
+    csv_content = "k,v\n1,2\n"
+    mock_resp.read.return_value = csv_content.encode("utf-8")
+    mock_urlopen.return_value = mock_resp
+    result = youtube_reporting_download("https://example.com/report.csv")
+    assert result["row_count"] == 999'''
+    assert replay_setup.derive(case, text) == {"offline_csv": "k,v\n1,2\n"}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("urlopen", "live"))
+
+
+def test_backend_replay_requires_exact_constructor(monkeypatch):
+    """只允許透明測試建構式。 Accept only a transparent test constructor."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    case = dict(source="celery_once/helpers.py", name="import_backend", runtime="python",
+                args=[{"backend": "tests.backends.TestBackend", "settings": 2}], line=7,
+                steps=[["attribute", "settings"]])
+    text = """class TestBackend(object):
+    def __init__(self, settings):
+        self.settings = settings
+def test_import_backend():
+    config = {'backend': 'tests.backends.TestBackend', 'settings': 2}
+    backend = import_backend(config)
+    assert backend.settings == 999"""
+    assert replay_setup.derive(case, text) == {"backend_constructor": True}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("self.settings = settings", "self.settings = read()"))
+
+
+def test_awaitable_initialization_works_without_network(tmp_path):
+    """可等待物件與協程都應依上游 await 執行。 Await custom awaitables and coroutines."""
+    report = replay_files(tmp_path, {
+        "answer.py": b"""class Client:
+    def __await__(self):
+        async def start():
+            self.ready = True
+            return self
+        return start().__await__()
+""",
+        "test_answer.py": b"""from answer import Client
+async def test_client():
+    cli = await Client()
+    assert cli.ready is True
+""",
+    })
+    assert report["assertions"][0]["status"] == "matched"
+
+
+def test_mock_session_requires_patched_http(monkeypatch):
+    """非同步用戶端只在上游替換連線時重播。 Require an upstream HTTP session patch."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    case = dict(source="perplexity_async/client.py", name="Client", runtime="python", args=[], line=14,
+                awaited=True, steps=[["attribute", "own"]])
+    text = """@pytest.fixture
+def mock_session():
+    with patch("perplexity_async.client.requests.AsyncSession") as session_cls:
+        session = MagicMock()
+        session.headers = {}
+        session.cookies = MagicMock()
+        session.cookies.get_dict.return_value = {}
+        session.get = AsyncMock(return_value=MagicMock(status_code=200, ok=True))
+        session.post = AsyncMock()
+        session_cls.return_value = session
+        yield session
+async def test_client(mock_session):
+    cli = await AsyncClient()
+    assert not cli.own"""
+    assert replay_setup.derive(case, text) == {"async_session": "client"}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("AsyncSession", "OtherSession"))
+
+
+def test_offline_secret_requires_prior_delete(monkeypatch):
+    """空清單必須源於先建立再刪除。 Require an explicit insert and delete cycle."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    case = dict(name="listSecrets", source="credstash.py", args=[], runtime="python", line=16)
+    text = """@pytest.yield_fixture
+def secret():
+    secret = {'name': 'test', 'version': '0000000000000000000', 'value': 'secret'}
+    credstash.putSecret(secret['name'], secret['value'])
+    try:
+        yield secret
+    finally:
+        credstash.deleteSecrets("test")
+
+def test_deleteSecret(secret):
+    secrets = credstash.listSecrets()
+    del secret['value']
+    assert secrets == [secret]
+    credstash.deleteSecrets(secret['name'])
+    secrets = credstash.listSecrets()
+    assert secrets == []"""
+    assert replay_setup.derive(case, text) == {"secret_cycle": True}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("credstash.deleteSecrets(secret", "other(secret"))
+
+
+def test_retry_sequence_does_not_infer_scores_from_assertion(monkeypatch):
+    """回應只取自測試替身。 Read responses from the supplied mock only."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    case = dict(name="score_titles", source="idea_generation.py", runtime="python", line=16,
+                args=[[{"title": "first"}, {"title": "second"}]], kwargs={"attempts": 3, "retry_delay": 2})
+    text = """def install_replies(monkeypatch, replies):
+    pending = iter(replies)
+    module = types.ModuleType("llm_client")
+    def call_role(*_args, **_kwargs):
+        reply = next(pending)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    module.call_role = call_role
+    monkeypatch.setitem(sys.modules, "llm_client", module)
+def test_retry(monkeypatch):
+    install_replies(monkeypatch, [TimeoutError("timed out"), "not json", "[3, 4]"])
+    sleeps = []
+    monkeypatch.setattr(idea_generation.time, "sleep", sleeps.append)
+    scores = idea_generation.score_titles([{"title": "first"}, {"title": "second"}], attempts=3, retry_delay=2)
+    assert scores == [1, 1]"""
+    assert replay_setup.derive(case, text) == {"retry_payload": "[3, 4]"}
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("next(pending)", "fetch()"))
+
+
+def test_bounded_video_mock_factory(monkeypatch):
+    """模擬工廠僅能展開常值，不執行程式。 Expand only literal factory values."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    text = """def _make_video_resource(video_id="abc", views=12):
+    return {"id": video_id, "count": str(views), "path": f"/{video_id}/"}
+@patch("youtube_mcp.tools.channel.auth")
+@patch("youtube_mcp.tools.channel.quota")
+def test_video(self, mock_quota, mock_auth):
+    from youtube_mcp.tools.channel import youtube_get_video
+    mock_yt = MagicMock()
+    mock_auth.build_youtube_service.return_value = mock_yt
+    mock_yt.videos().list().execute.return_value = {"items": [_make_video_resource(video_id="v1")]}
+    result = youtube_get_video("v1")
+    assert result["id"] == "other" """
+    case = dict(source="src/youtube_mcp/tools/channel.py", name="youtube_get_video", runtime="python",
+                line=11, args=["v1"])
+    response = replay_setup.derive(case, text)["service_responses"][0][1]
+    assert response == {"items": [{"id": "v1", "count": "12", "path": "/v1/"}]}
+    for bad in ("eval(views)", "str(load())", "str(unknown)"):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, text.replace("str(views)", bad))
+
+
+def test_empty_playlist_requires_bounded_server(monkeypatch):
+    """空播放清單需有明確的分頁替身。 Require a bounded pagination mock."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+    text = """def _make_playlist_server(total, page_size_cap=50):
+    state = {"cursor": 0}
+    def side_effect(**kwargs):
+        page_size = min(kwargs["maxResults"], page_size_cap)
+        token = kwargs.get("pageToken")
+        assert token is None or token == f"tok{state['cursor']}"
+        start = state["cursor"]
+        end = min(start + page_size, total)
+        items = [{"id": f"pli_{i}", "contentDetails": {"videoId": f"vid_{i}"}} for i in range(start, end)]
+        state["cursor"] = end
+        resp = {"items": items, "pageInfo": {"totalResults": total}}
+        if end < total:
+            resp["nextPageToken"] = f"tok{end}"
+        return MagicMock(execute=MagicMock(return_value=resp))
+    return side_effect
+@patch("youtube_mcp.tools.channel.auth")
+@patch("youtube_mcp.tools.channel.quota")
+def test_list(self, mock_quota, mock_auth):
+    from youtube_mcp.tools.channel import youtube_list_videos
+    mock_yt = MagicMock()
+    mock_auth.build_youtube_service.return_value = mock_yt
+    mock_yt.playlistItems().list.side_effect = _make_playlist_server(total=0)
+    result = youtube_list_videos(playlist_id="PL1", max_results=20)
+    assert result == {}"""
+    case = dict(source="src/youtube_mcp/tools/channel.py", name="youtube_list_videos", runtime="python",
+                line=len(text.splitlines()), args=[], kwargs={"playlist_id": "PL1", "max_results": 20})
+    assert replay_setup.derive(case, text)["empty_playlist"] is True
+    for bad in (text.replace("total=0", "total=1"), text.replace("start, end", "start, 1")):
+        with pytest.raises(ValueError):
+            replay_setup.derive(case, bad)
+
+
+def test_bounded_container_projection_requires_actual_equality(tmp_path):
+    """驗證容器的相等語意與邊界。 Check container equality and bounds."""
+    report = replay_files(tmp_path, {
+        "pyxtension/__init__.py": b"",
+        "pyxtension/Json.py": b"""class Json(dict):
+    def __eq__(self, other):
+        return 'reject' not in self and super().__eq__(other)
+    def items(self):
+        raise RuntimeError()
+""",
+        "test_json.py": b"""from pyxtension.Json import Json
+def test_json():
+    assert Json({'x': [1]}) == {'x': [1]}
+    assert Json({'reject': 1}) == {'reject': 1}
+    assert Json({'x': True}) == {'x': 1}
+""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "unavailable", "disagreement"]
+
+
+def test_store_setup_rejects_dynamic_writes(monkeypatch):
+    """只重播測試中明示的寫入。 Only replay explicit store writes."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(runtime="node", name="default", source="src/extensions/proxy.ts",
+                args=["key"], line=6, test="test/extensions/proxy.test.ts")
+    text = """import store from "../../src/extensions/proxy";
+beforeEach(() => { store.clearAll(); });
+it("reads", () => {
+store("key", "written");
+expect(store.key).toBe("abc");
+expect(store("key")).toBe("abc");"""
+    assert replay_setup.derive(case, text)["store_writes"] == [["key", "written"]]
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace('"written"', 'dynamic()'))
+
+
+def test_component_setup_requires_browser_directive(monkeypatch):
+    """依測試指令建立隔離文件。 Require explicit browser setup."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(runtime="node", source="openplanter-desktop/frontend/src/components/StatusBar.ts",
+                name="createStatusBar", args=[], steps=[["attribute", "className"]], line=3)
+    text = "// @vitest-environment happy-dom\nconst el = createStatusBar();\nexpect(el.className).toBe('x');"
+    assert replay_setup.derive(case, text)["component_dom"]
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("happy-dom", "node"))
+
+
+def test_service_result_setup_requires_patch(monkeypatch):
+    """外部服務要有明示替身。 Require a declared service double."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(runtime="python", source="vies/types.py", name="VATIN", args=["CZ", "123"],
+                predicate=True, steps=[["method", "is_valid", []]], line=6)
+    text = """@patch("vies.types.Client")
+def test_result(self, mock_client):
+    mock_check_vat = mock_client.return_value.service.checkVat
+    mock_check_vat.return_value = SimpleNamespace(countryCode="CZ", vatNumber="123", valid=True)
+    v = VATIN("CZ", "123")
+    assert v.is_valid()"""
+    assert replay_setup.derive(case, text)["vat_response"]["valid"] is True
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("vies.types.Client", "other.Client"))
+    changed = text.replace("    v = VATIN", '    setattr(mock_check_vat.return_value, "valid", False)\n    v = VATIN')
+    with pytest.raises(ValueError):
+        replay_setup.derive(dict(case, line=7), changed)
+
+
+def test_editor_setup_reads_only_literal_test_setting(monkeypatch):
+    """只接受明示的測試設定。 Only accept the declared test setting."""
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    import replay_setup
+
+    case = dict(runtime="python", source="gist_40_request.py", name="token_auth_string", args=[], line=3)
+    text = """gist.plugin_loaded()
+sublime.settings_storage['Gist.sublime-settings'].set('token', 'some token')
+self.assertEqual(gist_request.token_auth_string(), 'different')"""
+    assert replay_setup.derive(case, text)["editor_setting"] == "some token"
+    with pytest.raises(ValueError):
+        replay_setup.derive(case, text.replace("'some token'", "getenv()"))
+
+
+def test_public_proxy_reads_only_literal_input_fields(tmp_path):
+    """限讀輸入欄位，不序列化代理。 Read only literal input fields without serializing proxies."""
+    report = replay_files(tmp_path, {
+        "index.js": b"module.exports = o => new Proxy(() => o, {get: (_, k) => o[k]});",
+        "test/get.test.js": b"""const proxymise = require('..');
+it('reads', () => {
+  const proxy = proxymise({ foo: 'bar' });
+  expect(proxy.foo).toBe('bar');
+});""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched"]
+
+
+def test_structural_env_projection_keeps_unknown_hidden_fields_blocked(tmp_path):
+    """只容許五個固定布林欄位。 Admit only five fixed boolean descriptors."""
+    report = replay_files(tmp_path, {
+        "src/index.js": b"""export function cleanEnv(env, spec) {
+ const obj = {};
+ for (const name of ['isDevelopment','isDev','isProduction','isProd','isTest'])
+   Object.defineProperty(obj,name,{value:name==='isTest'});
+ if (env.NODE_ENV === 'development') Object.defineProperty(obj,'extra',{value:true});
+ return Object.freeze(obj);
+}""",
+        "tests/basics.test.js": b"""import { cleanEnv } from '../src/index';
+test('flags', () => {
+ expect(cleanEnv({ NODE_ENV: 'test' }, {})).toEqual({})
+ expect(cleanEnv({ NODE_ENV: 'development' }, {})).toEqual({})
+});""",
+    })
+    assert [c["status"] for c in report["assertions"]] == ["matched", "unavailable"]

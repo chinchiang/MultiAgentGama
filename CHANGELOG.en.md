@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Check supplemental replay evidence across rounds, create separate review forms and verify both decisions against the same execution evidence.
+
 - Require both reviewers to bind approval to the same four evidence digests by role before sealing a live trial.
 - Replay named JavaScript re-exports using local JSON, pinned setuptools-scm metadata from setup.cfg and four directly assigned MCP limits.
 - Support root TypeScript source aliases and the verified offline suffix list bundled with tldextract.

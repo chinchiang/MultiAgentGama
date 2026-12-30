@@ -54,6 +54,20 @@ Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*`
 
 以受限制的本機目錄保存下列指令的 JSON 輸出，輸入摘要另行保存。兩種模式都不執行輸入程式碼，也不核准樣本。請勿把開發、合成或已曝光的樣本移入正式保留組。
 
+補充重播僅供複核。先從可信管道取得計畫及紀錄的 SHA-256，再執行下列指令，每個批次依計畫順序各列一次 `--batch`。
+
+`python scripts/replay_evidence.py PLAN PLAN_SHA RUNS RUNS_SHA --batch REGISTRY PINS ARCHIVES REPLAY LOG`
+
+計畫包含原始摘要檔的雜湊陣列 `snapshots`、保留的斷言識別碼陣列 `withheld`，以及以斷言識別碼為鍵的 `scope`。各項釘選容器映像 `image`、設定摘要 `context`、原始碼及測試檔摘要 `source`、`test`。紀錄的 `plan` 綁定計畫雜湊，`runs` 依識別碼列出兩輪交替的 `batch`、`isolated`。每筆含 `mode`、`image`、`context`、具型別的結果雜湊 `value` 及 `evidence`。以證據雜湊為檔名，放在紀錄旁的 `evidence/`，內容為 `mode`、`image`、執行摘要 `run` 及依識別碼對應 `context` 與 `value` 的 `observations`。
+
+`collect` 在批次失敗後仍逐條隔離重播。整理原始紀錄時使用 `batch_values`、`tenant_value` 或 `legacy_bytes`，另外保存原始紀錄及其摘要供稽核。指令核對封存樹、完整呼叫群組與標準化證據，無法證明執行來源或授權。成功僅回報 `pending_review`，不改寫參考答案。
+
+`python scripts/review_replays.py --replay PLAN PLAN_SHA RUNS RUNS_SHA --batch REGISTRY PINS ARCHIVES REPLAY LOG --prepare DIR`
+
+每輪各列一次 `--replay`，每個原始快照依序各列一次 `--batch`。工具重驗各輪，拒絕重複或保留的識別碼，建立新的私有目錄。請另存輸出的 packet.json SHA-256。`evidence/` 內的各專案檔即為執行證據。兩人分別使用 `reviewer-1/` 和 `reviewer-2/` 的空白表單，逐條核對釘選的來源、測試、前置設定與原始執行紀錄。原始紀錄另行保存。
+
+驗票時將 `--prepare DIR` 換成 `--confirm PACKET_SHA APPROVED_REGISTRY SHA REVIEWS SHA`。複核後的登錄表須通過樣本資格檢查，並保留原專案識別碼、儲存庫、提交及分組。不可用執行紀錄代替授權、曝光或獨立性證據。四份證據與兩份投票檔均以 SHA-256 為檔名，放在複核檔旁的 `evidence/`。沿用盲測複核格式，`cases` 填入證據包摘要，`registry` 填入複核後的登錄表摘要，標籤依證據包順序排列。將各份已填表單轉為投票紀錄，四項摘要依角色放入 `evidence`。兩人須獨立核准相同的標籤與證據，保管人另行查證身分與授權。驗票成功仍為 `formal=false`，正式盲測另須資格審查與封存。
+
 `python scripts/prepare_calibration.py inventory --batch REGISTRY PINS ARCHIVES REPLAY LOG LOG_SHA [--history JSON SHA256]` 可重複指定已執行的批次。使用 `qualify_projects.py` 的登錄表、釘選檔、封存目錄、輸出目錄與標準輸出摘要檔。逐案核對重播證據，重建先前吻合的 Git 樹，跨批比較儲存庫、擁有者、套件名、提交、目錄樹、已填寫的家族及部分相同原始碼。歷史名稱為字串陣列，名稱比對只保留小寫英數字。每案列出一項優先行動及完整阻擋清單。相同名稱可能誤中，未命中也不能證明獨立、未曝光或取得授權。
 
 `python scripts/prepare_calibration.py draft CONTRACTS SHA256 BATCH SHA256 ISOLATED SHA256` 讀取三份分開釘選的 JSON。契約以專案識別碼對應 `commit`（40 位小寫十六進位）與 `panel`。沿用下方 seal 的面板格式，將每題的 `truth` 和 `failure` 換成 `kind` 和 `quotes`。人工標註必要功能 `required`、額外防禦 `optional`、保護承諾 `protected` 或互相矛盾的宣告 `contradictory`，各附一段宣告原文，矛盾時附兩段不同原文。
@@ -94,6 +108,16 @@ Node 重播將一般標準輸出寫入導向診斷通道。可辨識特定的單
 要重播前置條件不同的衝突呼叫，請先逐條對照上游測試與設定，在獨立保存的 JSON 物件中將每個原始斷言識別碼對應至 `["測試檔 SHA-256","設定名稱"]`。可使用 `_CONTEXTS` 的具名設定或下述經驗證的前置設定。將同一份 `--contexts JSON SHA256` 傳給搭配 `--baseline`、`--execute` 的資格審查及後續比對。保留先前已通過的設定。資格審查從封存檔核對測試摘要，比對工具從新摘要及每筆記錄核對清單。原始呼叫與斷言識別碼維持不變。
 
 對於 `scripts/replay_setup.py` 列出的目標，可用 `qualify_projects.setup_entry(archive, files, case, ordinal)[0]` 產生各筆清單項目。作業系統模擬的 ordinal 是擷取參數表的順序，從零開始，其他呼叫使用零。每筆綁定測試檔及以 `setup-` 開頭的輸入摘要。請提供整組呼叫。資格審查會從封存檔重新推導輸入，拒絕不符的設定。支援環境變數常值、Cookie 狀態、本機無障礙外掛、TypeScript 根目錄與原始碼別名、受限的 Markdown 匯入、Haps 設定、Django 測試設定、規則註冊及平台模擬。Bun 解析器只要呼叫匯入的 spawn 函式就會被拒絕，即使它已捕捉例外。佇列名稱檢查只讀取網址設定常值，不會執行設定檔。請使用具有對應相依套件的映像。模組缺失或執行期錯誤而無法執行的案例也可用前置設定重試。請保留設定及模擬環境紀錄供複核，吻合的結果仍屬暫定。
+
+前置設定重播僅接受已辨識的目錄操作、環境變數、模型掃描、非同步工作階段與離線服務替身。自訂可等待物件由協程等候。重播會檢查已宣告的呼叫與重試序列，不會載入上游測試模組。轉檔僅使用固定的靜態 HTML、CSS 或文字，在各自的暫存目錄中執行。產物須為有界的一般檔案，並符合 JPEG 或 PDF 起訖標記。此檢查不判定視覺內容。
+
+Python 相等比較會將有界 JSON 結構中絕對值小於 2^53 且值為整數的內建浮點數轉成整數。含小數部分或非有限的值仍列為未解。正規表示式比對物件僅可用於真假斷言。輸入及媒體模擬須有上游明示的替換設定與對應呼叫。媒體路徑僅接受暫存目錄中的 JPG 或 MP4 常值檔名，不執行實際上傳。
+
+對指定的序列、持久映射及 JSON 容器，只投影有界的資料，且物件須與投影結果相等。結構比對只允許 cleanEnv 的五個固定、不可列舉的布林旗標。代理僅可讀取輸入已提供的單一公開欄位。儲存區重播核對套件名稱、建置入口、版本與測試寫入順序。IndexedDB 使用隔離的記憶體替身。元件類別名稱限明示 happy-dom 的測試。VAT 查詢與編輯器設定只使用核准的本地替身。
+
+對本機儲存、登錄表、外部服務及設定檔的重播，僅從已釘選的測試擷取支援的常值與操作順序。測試程式不會進入容器。瀏覽器文字節點需在映像內提供 jsdom。模擬可見性、平台、環境變數、快取或 API 回應時，須在複核紀錄列出替代範圍。設定表的各列必須產生相同布林結果才能共用一條斷言。TypeScript 的 ~ 別名只接受設定檔明列的單一來源目錄對應。結構比對允許巢狀的無原型字典，仍拒絕隱藏屬性和自訂序列化。讀取 URL 主機名稱使用原生存取器。
+
+每個專案先固定一組映像及前置設定，再重跑整組。比對原始斷言識別碼、輸入摘要、批次與獨立觀測。缺票、未完成的前置設定或仍有衝突的群組均保留待審。
 
 Django 服務重播須在既有離線限制內使用拋棄式映像。PostgreSQL 只經由 `/tmp/service` 的本機通訊端連線，以非超級使用者 `replay` 存取 `postgres` 資料庫。Redis 必須為空，且只監聽容器內回環介面的 6379 埠。每個容器均啟動全新服務，禁止連接現有資料庫。結構描述設定只重建有限的建立與重新命名步驟，未驗證遷移及完整租戶生命週期。RDS 前置設定須核對已釘選的本機 Moto 模擬。請一併保存服務設定、實際動作與映像摘要供複核。
 
