@@ -259,7 +259,8 @@ def test_review_binding_rejects_swaps_and_missing_evidence(tmp_path):
 
     def vote(name, values):
         return keep(dict(reviewer=name, project="a", cases=digest(cases), registry=digest(registry),
-                         decision="approved", labels=values))
+                         decision="approved", labels=values,
+                         evidence={k: v for k, v in entry.items() if k != "reviews"}))
 
     def attempt(code):
         reviews.write_text(json.dumps(manifest_data))
@@ -371,3 +372,31 @@ def test_prepare_reference_evidence(tmp_path):
     record(batch, "batch")
     record(isolated, "isolated")
     prepare()
+
+
+def test_reviewers_bind_each_proof_to_its_role(tmp_path):
+    """複核後替換授權內容或調換證據類別，重新雜湊也不能封存。
+    Reject replaced and swapped proofs even with a fresh manifest digest."""
+    registry, cases = projects(tmp_path, []), manifest(tmp_path)
+    folder = tmp_path / "evidence"
+    folder.mkdir()
+
+    def save(data):
+        raw = json.dumps(data).encode()
+        key = hashlib.sha256(raw).hexdigest()
+        (folder / key).write_bytes(raw)
+        return key
+
+    original = {name: save({"record": name}) for name in ("permission", "exposure", "independence", "execution")}
+    labels = [item["truth"] for item in json.loads(cases.read_text())["panels"]["a"]["items"]]
+    reviewers = [save(dict(reviewer=name, project="a", cases=digest(cases), registry=digest(registry),
+                           decision="approved", labels=labels, evidence=original)) for name in ("alice", "bob")]
+    path = tmp_path / "manifest.json"
+    output = tmp_path / "sealed"
+    for edit in [dict(permission=save({"record": "pending"})),
+                 dict(exposure=original["permission"], permission=original["exposure"])]:
+        entry = dict(original, reviews=reviewers, **edit)
+        path.write_text(json.dumps(dict(registry=digest(registry), cases=digest(cases), projects={"a": entry})))
+        result = invoke("seal", registry, digest(registry), cases, digest(cases), output,
+                        "--reviews", path, digest(path), code=2)
+        assert result["invalid"] == "review" and not output.exists()

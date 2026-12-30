@@ -67,6 +67,7 @@ Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*`
 使用 `python scripts/calibration_trial.py` 加上下列子命令。每份輸入後緊接由獨立管道保存的 SHA-256。成功回傳 0，稽核未達標回傳 1，輸入或執行無效回傳 2。請在受限制的本機目錄保存紀錄，輸出目錄必須尚未存在。
 使用 `controls OUTPUT` 執行五個內建對照案例各兩次，寫入 controls.json。這些標籤範例排除於正式封存之外。命令不執行外部提供的程式碼。
 正式盲測請在 seal 加上 `--reviews MANIFEST SHA256`。私有清單的 registry 與 cases 分別為登錄表和答案檔摘要，projects 以所有保留組識別碼為鍵。每案提供 permission、exposure、independence、execution 四項證據摘要，以及 reviews 兩份審查紀錄的摘要陣列。檔案置於清單旁的 evidence/，以小寫 SHA-256 命名，不加副檔名。每份審查 JSON 含 reviewer、project、registry、cases、decision（approved）及按原題順序排列的 labels。摘要只能核對一致性，身分、權限、獨立性與證據內容須另行查證。
+每份核准紀錄須另含 `evidence` 物件，將 permission、exposure、independence、execution 各自對應至專案項目的四份摘要。更換檔案或調換類別須重新核准。舊紀錄若缺少對照表，須重新複核後才能封存。
 審查紀錄須保密，僅另送摘要給獲授權的操作人員。完成路由及快取控制查核後，使用 `--live --reviews-sha256 SHA256`。缺少或不符的摘要將阻止線上呼叫。未綁定複核摘要的稽核無法通過。
 
 1. `cohort projects.csv PROJECTS_SHA` 檢查已審核清單。欄位順序為 `project_group,repository,commit_sha,upstream_family,template_family,license,data_use_approved,prior_exposure,domain,reviewer_1,reviewer_2,split,exclusion_reason`。使用 GitHub HTTPS 網址、40 位小寫提交雜湊、兩位不同審查者、yes 授權、no 曝光、空白排除原因，分組限 development、diagnostic、holdout。每一共同來源或共用範本只保留一個代表，無範本者用專案專屬代碼。工具無法代替授權查證與人工審查。
@@ -76,6 +77,10 @@ Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*`
 5. `audit protocol.json PLAN_SHA blind.json BLIND_SHA history.json HISTORY_SHA trial/evidence.json EVIDENCE_SHA trial/attempts.jsonl LEDGER_SHA` 使用執行前的歷史檔，檢查題包、預檢、回應重播、逐批紀錄與最終有效票，套用前述門檻。收據保存提示與回答的摘要，查核原始引文仍需另存受控原文。演練證據一律拒收。範例見 `tests/test_calibration_trial.py`。
 
 ### 重播回歸驗收
+
+使用 setuptools.build_meta、含 setuptools_scm 表但缺少 project 表時，若 setup.cfg 的 metadata 未明列版本，`--versions` 可核對其中的套件名。版本仍須另外對照 Git 提交。Node 資源追蹤在既有限額內支援單行具名相對再匯出。小型 JavaScript 模組有具名函式匯出時，支援的首行本機 JSON require 會轉為 JSON 匯入。仍套用原有資源篩選。
+
+針對 `getTimeoutMs`、`getConcurrencyLimit`、`getMaxRetries`、`getRetryDelayMs`，使用 `--contexts` 指定刪除變數的 `limit-unset` 或指定常值的 `limit-VALUE`。釘選測試的第一個敘述必須是斷言前一行的對應設定。僅可變更對應的 MCP_TIMEOUT、MCP_CONCURRENCY、MCP_MAX_RETRIES 或 MCP_RETRY_DELAY。衝突組必須整組提供。
 
 把每次 `qualify_projects.py` 的標準輸出另存為 JSON 摘要，保留兩輪輸出目錄。獨立保存摘要的 SHA-256、工具提交、建置記錄與相依鎖檔。沿用原登錄表、來源及版本釘選，第二輪加上 `--baseline OLD/review.json SHA256`。
 可搭配 `--execute` 指定 `--project-images JSON SHA256`，以專案群組對應兩個可信任映像識別碼的陣列（依序為 Python、Node）。未指定的專案使用預設映像。原生擴充須在隔離環境從相符的來源及鎖檔建置，放入可信任 Python 映像的 `/opt/replay-native/<commit>/<package>/`。僅在一般匯入找不到子模組時查找擴充。Python 診斷輸出不參與答案比對。

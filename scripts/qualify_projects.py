@@ -3,6 +3,7 @@ Verify candidate archives against a frozen registry and GitHub trees. See docs/c
 import argparse
 import ast
 from collections import Counter
+import configparser
 import csv
 import hashlib
 import io
@@ -3157,6 +3158,14 @@ if (registerHooks) registerHooks({
                 export {unexpected as spawnPnpmRun, unexpected as spawnGitWithOutput};
             `};
         }
+        if (url.startsWith('file:///trial/') && url.endsWith('.js') && fs.statSync(new URL(url)).size <= 256000) {
+            const raw = fs.readFileSync(new URL(url), 'utf8');
+            const json = /^const ([a-zA-Z_$][a-zA-Z0-9_$]*) = require[(](['"][.][/]([a-zA-Z0-9_-]+)[.]json['"])[)];?$/;
+            if (json.test(raw.split(String.fromCharCode(10),1)[0]) && /^export function /m.test(raw)) {
+                const source = raw.replace(new RegExp(json.source,'m'),"import $1 from $2 with { type: 'json' };");
+                return {format:'module',shortCircuit:true,source};
+            }
+        }
         const style = url.split('?')[0] === 'file:///trial/packages/@react-spectrum/s2/style/style-macro.ts';
         const code = raw => url.split('?')[0] === 'file:///trial/packages/@react-spectrum/s2/style/tokens.ts'
             ? raw.replace(/^import [*] as originalTokens from '(?:[.]|@adobe[/]spectrum-tokens[/]dist[/]json)[/]variables[.]json';$/m,
@@ -3736,7 +3745,16 @@ def distribution(archive, files, pin=None):
         return None
     try:
         config = tomllib.loads(archive.read(info).decode())
-        project = config["project"]
+        if (pin is not None and "project" not in config
+                and config.get("build-system", {}).get("build-backend") == "setuptools.build_meta"
+                and isinstance(config.get("tool", {}).get("setuptools_scm"), dict)
+                and "setup.cfg" in files and files["setup.cfg"].file_size <= 65536):
+            metadata = configparser.ConfigParser(interpolation=None)
+            metadata.read_string(archive.read(files["setup.cfg"]).decode())
+            require(not metadata.defaults() and not metadata.has_option("metadata", "version"), "metadata")
+            project = {"name": metadata["metadata"]["name"], "dynamic": ["version"]}
+        else:
+            project = config["project"]
         name = project["name"]
         version = project.get("version")
         generated = None
@@ -3770,7 +3788,7 @@ def distribution(archive, files, pin=None):
         require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", name)
                 and re.fullmatch(r"[0-9][a-zA-Z0-9._+-]{0,95}", version), "metadata")
         return dict(name=name, version=version, generated=generated, **({"theme": True} if theme else {}))
-    except (SyntaxError, ValueError, KeyError, AttributeError, TypeError, RecursionError):
+    except (SyntaxError, ValueError, KeyError, AttributeError, TypeError, RecursionError, configparser.Error):
         require(pin is None, "metadata")
         return None
 
@@ -3836,6 +3854,9 @@ def uses_alternate(case, route):
 
 def context_fixture(archive, files, case):
     profile = case["context"][1]
+    if case["name"] in _LIMITS:
+        value = profile.removeprefix("limit-")
+        return dict(env={_LIMITS[case["name"]][1]: None if value == "unset" else value})
     if profile in _PLATFORM_PROFILES:
         return dict(profile=profile, simulate=True)
     if case["name"] in ("isVersionPublished", "verifyPackages", "resolveTagToCommit"):
@@ -4259,7 +4280,7 @@ def node_resources(archive, files, source):
         if len(resources) > 8:
             return {}
         for _, line in js_lines(text):
-            match = re.match(r"""(?:(?:const (?:\w+|\{[\w ,:]+\})|\})\s*=\s*require\(|(?:import [^;]+|\}) from )"""
+            match = re.match(r"""(?:(?:const (?:\w+|\{[\w ,:]+\})|\})\s*=\s*require\(|(?:import [^;]+|export \{[\w ,]+\}|\}) from )"""
                                  r"""(['"])((?:[.]{1,2}/)+[\w./-]+)\1\)?(?:[;,]|$)""", line)
             if not match or len(queue) >= 64:
                 continue
@@ -4576,9 +4597,37 @@ _PLATFORM_PROFILES = {
 _PATH_PROFILES = {"wildcard-bin", "removed-cwd"}
 
 
+_LIMITS = {
+    "getTimeoutMs": ("src/client.ts", "MCP_TIMEOUT"),
+    "getConcurrencyLimit": ("src/client.ts", "MCP_CONCURRENCY"),
+    "getMaxRetries": ("src/config.ts", "MCP_MAX_RETRIES"),
+    "getRetryDelayMs": ("src/config.ts", "MCP_RETRY_DELAY"),
+}
+
+
+def limit_profile(case, text):
+    """只從同一測試的第一個直接設定還原白名單環境值。
+    Read one allowlisted assignment at the start of the same test."""
+    key = _LIMITS[case["name"]][1]
+    lines = text.splitlines()
+    start = case["line"] - 3
+    require(start >= 0 and re.fullmatch(r"test\('[^']+', \(\) => \{", lines[start].strip()), "limit")
+    line = lines[start + 1].strip()
+    if line == f"delete process.env.{key};":
+        return "limit-unset"
+    match = re.fullmatch(rf"process\.env\.{key} = '(-?[0-9]{{1,9}}|invalid|many)';", line)
+    require(match, "limit")
+    return "limit-" + match[1]
+
+
 def context_shape(case, profile):
     """核對前置條件、平台標記和允許的單一呼叫形式。
     Bind a profile to its guard and permitted call shape."""
+    if case["name"] in _LIMITS:
+        return (case["runtime"] == "node" and case["source"] == _LIMITS[case["name"]][0]
+                and not case["args"] and not case["predicate"] and not case["awaited"]
+                and not any(k in case for k in ("steps", "fixture", "kwargs"))
+                and bool(re.fullmatch(r"limit-(unset|-?[0-9]{1,9}|invalid|many)", profile)))
     if profile not in _CONTEXTS.get(case["name"], "").split():
         return False
     if profile in _PATH_PROFILES:
@@ -4664,6 +4713,8 @@ def attach_contexts(row, archive, files, cases, previous, plan, used):
             require(context_allowed(prior[key], plan[key])
                     and hashlib.sha256(archive.read(files[case["test"]])).hexdigest() == digest
                     and context_shape(case, profile), "contexts")
+            if case["name"] in _LIMITS:
+                require(limit_profile(case, archive.read(files[case["test"]]).decode()) == profile, "limit")
             if profile in _PATH_PROFILES:
                 source = archive.read(files[case["test"]]).decode("utf-8")
                 require(command_fixture(archive, files, case["test"], source, dict(case)) == profile, "path")

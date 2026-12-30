@@ -4501,3 +4501,64 @@ def test_inventory_rechecks_shared_sources_across_registries(tmp_path):
                 "no_assertion"} <= set(row["blockers"])
     log.write_bytes(meta+b" ")
     assert subprocess.run(command).returncode == 2
+
+
+def test_reexported_function_stages_only_allowed_json(tmp_path):
+    """具名再匯出可追蹤同層 JSON，仍排除答案檔。
+    Follow named re-exports to adjacent JSON without staging answers."""
+    report = replay_files(tmp_path, {
+        "lib/index.js": b"export { label } from './labels';",
+        "lib/labels.js": b"""const data = require('./catalog.json');
+export function label() { return data.value; }""",
+        "lib/catalog.json": b'{"value": "ok"}',
+        "test.js": b"const { label } = require('./lib/index.js');\nassert.strictEqual(label(), 'ok');",
+    })
+    case, = report["assertions"]
+    assert case["status"] == "matched"
+    assert set(case["resources"]) == {"lib/catalog.json"}
+
+
+def test_legacy_scm_version_requires_matching_setup_metadata(tmp_path):
+    """必須有靜態套件名稱、SCM 宣告與同一提交的版本。
+    Require a static distribution name, SCM declaration and commit-bound version."""
+    table, pins = sample(tmp_path, {
+        "pyproject.toml": b'[build-system]\nbuild-backend = "setuptools.build_meta"\n[tool.setuptools_scm]\n',
+        "setup.cfg": b"[metadata]\nname = example\n",
+        "example.py": b"def example(): return 4",
+        "test_example.py": b"from example import example\ndef test_answer():\n    assert example() == 4\n",
+    })
+    versions = tmp_path / "versions.json"
+    for name, code in (("example", 0), ("different", 2)):
+        versions.write_text(json.dumps({"example": dict(name=name, version="1.1.dev3", commit="a"*40)}))
+        folder = tmp_path / name
+        cmd = [sys.executable, str(Path(__file__).parents[1] / "scripts/qualify_projects.py"),
+               str(table), sha(table), str(pins), sha(pins), str(tmp_path), str(folder),
+               "--versions", str(versions), sha(versions)]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        assert result.returncode == code
+        if not code:
+            case, = json.loads((folder / "review.json").read_text())["example"]["assertions"]
+            assert case["distribution"]["version"] == "1.1.dev3"
+
+
+def test_pinned_limit_requires_the_local_environment_assignment(tmp_path):
+    """只有呼叫前明列的環境值可重播，不能依預期答案任意指定。
+    Require the preceding environment assignment independently of the expected answer."""
+    raw = b"""import {getMaxRetries} from './src/config'
+test('default', () => {
+  delete process.env.MCP_MAX_RETRIES;
+  expect(getMaxRetries()).toBe(4);
+});
+test('custom', () => {
+  process.env.MCP_MAX_RETRIES = '2';
+  expect(getMaxRetries()).toBe(2);
+});
+"""
+    row = replay_files(tmp_path, {"config.test.ts": raw, "src/config.ts":
+        b"export function getMaxRetries(){return Number(process.env.MCP_MAX_RETRIES ?? '4')}"})
+    first, second = row["assertions"]
+    assert row["conflicts"]
+    replay_profiles(tmp_path, [(first, raw, "limit-unset"), (second, raw, "limit-2")]).check_returncode()
+    assert len(json.loads((tmp_path/"after/references.json").read_text())) == 2
+    assert replay_profiles(tmp_path, [(first, raw, "limit-unset"), (second, raw, "limit-4")],
+                           "changed").returncode == 2

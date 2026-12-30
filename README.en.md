@@ -295,10 +295,10 @@ MultiAgentGama/
 ├── scripts/
 │   ├── check_all.py             # The full check before a PR (single source): runs each step in order, exit codes and key lines to scratch/checks-<HEAD>.log
 │   ├── update_dependencies.py  # Synchronize tool, hook and hash pins
-│   ├── calibration_trial.py  # Controls, reviewed trials and audit
+│   ├── calibration_trial.py  # Controls, evidence-bound approvals and trial audit
 │   ├── prepare_calibration.py  # Cross-batch provenance checks and five-class reference drafts
 │   ├── check_calibration.py  # Blind trial acceptance
-│   ├── qualify_projects.py  # Candidate checks, multi-version replay and limited platform simulation
+│   ├── qualify_projects.py  # Candidate replay with pinned metadata and test environments
 │   ├── check_replay.py  # Verify replay results, outstanding gaps and review-bound exclusions
 │   ├── check_image_scan.py  # Container finding and review expiry checks
 │   ├── release_evidence.py      # Release checksums and smoke environment inventory
