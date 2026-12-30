@@ -174,9 +174,31 @@ def test_isolated_run_cannot_cover_another_assertion(sample):
         gate.verify(cases, scope, runs, folder)
 
 
-@pytest.mark.parametrize("marker", [{"platform_simulation": "win32"}, {"fixture": {"platform": "darwin"}}])
+@pytest.mark.parametrize("marker", [{"platform_simulation": "win32"}, {"fixture": {"platform": "darwin"}},
+                                    {"fixture": {"mock_platform": "win32"}}])
 def test_simulations_cannot_be_submitted_as_native(sample, marker):
     gate, cases, scope, runs, folder = sample
     cases[next(iter(scope))][1].update(marker)
     with pytest.raises(ValueError):
         gate.verify(cases, scope, runs, folder)
+
+
+def test_shared_batch_requires_consistent_overlapping_observations(sample):
+    gate, cases, scope, runs, folder = sample
+    a, b = scope
+    first = json.loads((folder / runs[a][0]["evidence"]).read_bytes())
+    record = runs[b][0]
+    second = json.loads((folder / record["evidence"]).read_bytes())
+    second["run"] = first["run"]
+    second["observations"].update(first["observations"])
+
+    def verify():
+        raw = json.dumps(second).encode()
+        record["evidence"] = hashlib.sha256(raw).hexdigest()
+        (folder / record["evidence"]).write_bytes(raw)
+        return gate.verify(cases, scope, runs, folder)
+
+    assert verify() == sorted(scope)
+    second["observations"][a]["value"] = gate.fingerprint(False)
+    with pytest.raises(ValueError):
+        verify()

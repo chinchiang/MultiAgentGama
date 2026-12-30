@@ -20,7 +20,8 @@ def eligible(case):
     """保留授權、平台與版本限制。 Keep authorization, platform and version constraints."""
     return (case.get("status") not in ("platform_specific", "unsupported_fixture")
             and case.get("reason") != "authorization_required"
-            and not case.get("platform_simulation") and not case.get("fixture", {}).get("platform")
+            and not case.get("platform_simulation")
+            and not any(k in case.get("fixture", {}) for k in ("platform", "mock_platform"))
             and case.get("exclusion") in (None, "conflicting_reference")
             and not any(case.get(k) for k in ("requires_authorization", "multiple_versions",
                                                "skip_python", "platform_scope", "unresolved_path")))
@@ -124,7 +125,10 @@ def verify(cases, scope, runs, folder, executions=None):
             require(isinstance(values, dict) and values.get(key) == binding
                     and (mode == "batch" or len(values) == 1), "binding")
             identity = (project, mode, spec["image"], key if mode == "isolated" else None)
-            require(executions.setdefault(proof["run"], identity) == identity, "execution_reuse")
+            owner, observed = executions.setdefault(proof["run"], (identity, {}))
+            require(owner == identity, "execution_reuse")
+            for assertion, observation in values.items():
+                require(observed.setdefault(assertion, observation) == observation, "inconsistent_batch")
             seen.add(proof["run"])
     return sorted(scope)
 
