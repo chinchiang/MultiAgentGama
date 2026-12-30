@@ -78,6 +78,7 @@ Keep reviews private. Send the review digest separately to the authorized operat
 
 ### Replay regression checks
 
+Root tsconfig.json aliases `@/*` and `$lib/*` must point only to `src/*` or `./src/*` with the default or local base URL. Resolution applies inside src. Python replay can stage the verified package resource `tldextract/.tld_set_snapshot` for offline suffix lookup and records its digest.
 For projects using setuptools.build_meta with a setuptools_scm table but no project table, `--versions` can verify the name in setup.cfg when metadata has no explicit version. Verify the version against the Git revision separately. Bounded Node resource tracing follows single-line named relative re-exports. For small JavaScript modules with a named function export, a first-line local JSON require in the supported form becomes a JSON import. The existing resource filters still apply.
 
 For `getTimeoutMs`, `getConcurrencyLimit`, `getMaxRetries` and `getRetryDelayMs`, use `--contexts` with `limit-unset` for deletion or `limit-VALUE` for a literal. The pinned test must start with the matching statement immediately before the assertion. Only the corresponding MCP_TIMEOUT, MCP_CONCURRENCY, MCP_MAX_RETRIES or MCP_RETRY_DELAY variable can change. Keep the full conflict group together.

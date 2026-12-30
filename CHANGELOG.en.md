@@ -10,6 +10,7 @@ All notable changes to this project are documented in this file. The format foll
 
 - Require both reviewers to bind approval to the same four evidence digests by role before sealing a live trial.
 - Replay named JavaScript re-exports using local JSON, pinned setuptools-scm metadata from setup.cfg and four directly assigned MCP limits.
+- Support root TypeScript source aliases and the verified offline suffix list bundled with tldextract.
 - Compare provenance across offline project inventories and prepare five classes of reference answers for review.
 
 ## [0.21.1] - 2026-12-30

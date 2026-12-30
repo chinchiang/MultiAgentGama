@@ -78,6 +78,7 @@ Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*`
 
 ### 重播回歸驗收
 
+根目錄 tsconfig.json 中的 `@/*`、`$lib/*` 必須只指向 `src/*` 或 `./src/*`，且基底網址須為預設值或目前目錄。解析範圍限於 src。Python 重播可載入已驗證的套件資源 `tldextract/.tld_set_snapshot` 供離線查詢網域後綴，並記錄摘要。
 使用 setuptools.build_meta、含 setuptools_scm 表但缺少 project 表時，若 setup.cfg 的 metadata 未明列版本，`--versions` 可核對其中的套件名。版本仍須另外對照 Git 提交。Node 資源追蹤在既有限額內支援單行具名相對再匯出。小型 JavaScript 模組有具名函式匯出時，支援的首行本機 JSON require 會轉為 JSON 匯入。仍套用原有資源篩選。
 
 針對 `getTimeoutMs`、`getConcurrencyLimit`、`getMaxRetries`、`getRetryDelayMs`，使用 `--contexts` 指定刪除變數的 `limit-unset` 或指定常值的 `limit-VALUE`。釘選測試的第一個敘述必須是斷言前一行的對應設定。僅可變更對應的 MCP_TIMEOUT、MCP_CONCURRENCY、MCP_MAX_RETRIES 或 MCP_RETRY_DELAY。衝突組必須整組提供。

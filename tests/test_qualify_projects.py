@@ -4562,3 +4562,37 @@ test('custom', () => {
     assert len(json.loads((tmp_path/"after/references.json").read_text())) == 2
     assert replay_profiles(tmp_path, [(first, raw, "limit-unset"), (second, raw, "limit-4")],
                            "changed").returncode == 2
+
+
+@pytest.mark.parametrize("alias", ["@", "$lib"])
+def test_source_alias_in_root_config_stays_in_source(tmp_path, alias):
+    """根目錄別名只在宣告的來源樹內使用，不解析其他前綴。
+    Resolve a root alias inside the declared source tree and reject other prefixes."""
+    report = replay_files(tmp_path, {
+        "package.json": b'{"type":"module"}',
+        "tsconfig.json": json.dumps({"compilerOptions": {"paths": {alias+"/*": ["./src/*"]}}}).encode(),
+        "src/add.ts": b"export function add(n:number){return n+1}",
+        "src/calc.ts": f"import {{add}} from '{alias}/add'; export function calc(){{return add(2)}}".encode(),
+        "src/other.ts": b"import {add} from '$other/add'; export function other(){return add(2)}",
+        "calc.test.ts": (b"import {calc} from './src/calc';\nimport {other} from './src/other';\n"
+                         b"expect(calc()).toBe(3);\nexpect(other()).toBe(3);"),
+    })
+    assert {c["name"]: c["status"] for c in report["assertions"]} == {"calc": "matched", "other": "unavailable"}
+
+
+def test_verified_local_suffix_list_for_offline_replay(tmp_path):
+    """只載入套件內已驗證的後綴清單，保留檔案摘要。
+    Read the verified local suffix list and retain its digest."""
+    raw = b"example\n"
+    row = replay_files(tmp_path, {
+        "tldextract/__init__.py": b"",
+        "tldextract/suffix_list.py": b"""import pkgutil
+def snapshot():
+    return pkgutil.get_data('tldextract', '.tld_set_snapshot').decode().strip()
+""",
+        "tldextract/.tld_set_snapshot": raw,
+        "test_read.py": b"from tldextract.suffix_list import snapshot\ndef test_it():\n    assert snapshot() == 'example'\n",
+    })
+    case, = row["assertions"]
+    assert case["status"] == "matched"
+    assert case["resources"] == {"tldextract/.tld_set_snapshot": hashlib.sha256(raw).hexdigest()}

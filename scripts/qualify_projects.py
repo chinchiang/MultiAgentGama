@@ -3213,7 +3213,7 @@ if (registerHooks) registerHooks({
         catch (err) {
             if (['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(err.code)
                 && context.parentURL?.startsWith('file:///trial/') && !spec.startsWith('.')
-                && !spec.includes('..') && /^[@a-zA-Z0-9_./-]+$/.test(spec)) {
+                && !spec.includes('..') && /^(?:[$]lib[/])?[@a-zA-Z0-9_./-]+$/.test(spec)) {
                 const from = Object.keys(aliases).sort((a,b) => b.length-a.length).find(p => context.parentURL.startsWith('file:///trial/'+p));
                 const name = from && Object.keys(aliases[from]).find(n => spec === n || spec.startsWith(n+'/'));
                 if (name) {
@@ -4151,7 +4151,7 @@ def workspaces(archive, files, packages, sdk=False):
             continue
         seen.add(source)
         config = files.get(source + "tsconfig.json")
-        if config and source and config.file_size <= 65536:
+        if config and config.file_size <= 65536:
             try:
                 text = archive.read(config).decode()
                 text = re.sub(r"(?m)^\s*//[^\n]*", "", text)
@@ -4160,7 +4160,11 @@ def workspaces(archive, files, packages, sdk=False):
                 if app := app_paths(archive, files, source, settings):
                     aliases.setdefault(source, {}).update(app)
                 paths = settings["compilerOptions"]["paths"]
-                if paths.get("@/*") in (["./src/*"], ["src/*"]):
+                if not source and settings["compilerOptions"].get("baseUrl", ".") in (".", "./"):
+                    for name in ("@", "$lib"):
+                        if paths.get(name + "/*") in (["./src/*"], ["src/*"]):
+                            aliases.setdefault("src/", {})[name] = ["src/", "index.ts"]
+                elif source and paths.get("@/*") in (["./src/*"], ["src/*"]):
                     aliases.setdefault(source, {})["@"] = [source, "src/index.ts"]
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 pass
@@ -4252,6 +4256,8 @@ def package_resources(case, files):
         require(case["args"][0].replace(".", "/") + ".py" in paths
                 and all(path in files and files[path].file_size <= 4096 for path in paths), "module")
         return paths
+    if case["source"].startswith("tldextract/") and "tldextract/suffix_list.py" in files:
+        assets.add("tldextract/.tld_set_snapshot")
     if case["source"].startswith("garak/probes/") and "garak/__init__.py" in files:
         assets.update({"garak/_spec.py", "garak/data/cas/trait_typology.json",
                        "garak/data/cas/intent_detectors.json", "garak/data/cas/intent_skip.json"})
