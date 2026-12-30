@@ -160,6 +160,7 @@ def backlog(results, before, after, prior):
     items = []
     groups = set()
     execution = Counter()
+    changes = defaultdict(Counter)
     for row in results:
         key = row["assertion_id"]
         if key not in before or key in prior:
@@ -167,6 +168,10 @@ def backlog(results, before, after, prior):
         current = row["current_id"]
         case = after[current][1] if current is not None else before[key][1]
         outcome = case.get("reason", case["status"]) if current is not None else None
+        previous = before[key][1]
+        original = previous.get("reason", previous["status"])
+        if outcome is not None and outcome != original:
+            changes[original][outcome] += 1
         category = row["state"]
         if category == "withheld":
             if case.get("exclusion") == "incomplete_context":
@@ -177,12 +182,13 @@ def backlog(results, before, after, prior):
                 execution[outcome] += 1
             else:
                 category = outcome
-        items.append(dict(**row, category=category, execution=outcome, call_id=case["call_id"],
+        items.append(dict(**row, category=category, execution=outcome, previous_execution=original,
+                          call_id=case["call_id"],
                           test=case["test"], line=case["line"], function=case["name"], runtime=case["runtime"]))
     require(len(items) == len(before) - len(prior), "backlog")
     return dict(total=len(items), remaining=sum(item["state"] != "recovered" for item in items),
                 counts=Counter(item["category"] for item in items), conflict_groups=len(groups),
-                conflict_execution=execution, items=items)
+                conflict_execution=execution, execution_changes=dict(changes), items=items)
 
 
 def check_image_versions(snapshots):

@@ -6,6 +6,16 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Engineering
+
+- Update the audit diagrams and exit codes for functional failures, tiered verification and baseline handling. Document the separate calibration review workflow.
+- Check supplemental replay evidence across rounds, create separate review forms and verify both decisions against the same execution evidence.
+- Record a temporary review of [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452) for the restricted offline Python image only. The SQLite package remains affected. Avoid untrusted SQLite files. Review expires on 2027-01-07 UTC.
+- Require both reviewers to bind approval to the same four evidence digests by role before sealing a live trial.
+- Replay named JavaScript re-exports using local JSON, pinned setuptools-scm metadata from setup.cfg and four directly assigned MCP limits.
+- Support root TypeScript source aliases and the verified offline suffix list bundled with tldextract.
+- Compare provenance across offline project inventories and prepare five classes of reference answers for review.
+
 ## [0.21.1] - 2026-12-30
 
 This patch improves offline candidate replay in the source repository. It checks pinned inputs, compares each assertion across runs and labels simulated platform results. The installed CLI and Python API are unchanged.

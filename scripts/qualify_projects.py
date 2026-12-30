@@ -3,6 +3,7 @@ Verify candidate archives against a frozen registry and GitHub trees. See docs/c
 import argparse
 import ast
 from collections import Counter
+import configparser
 import csv
 import hashlib
 import io
@@ -20,6 +21,7 @@ import zipfile
 
 from calibration_trial import COLUMNS, canonical, dump, self_project
 from check_calibration import load, require, unique
+import replay_setup
 
 
 def object_id(kind, raw):
@@ -2215,7 +2217,8 @@ def reasons(row, pin, duplicates):
 
 
 _PYTHON = """
-import importlib, json, sys, pathlib, numbers, os, tempfile
+import importlib, json, sys, pathlib, numbers, os, tempfile, re
+from collections.abc import Awaitable, Collection, Iterator
 results_fd = os.dup(1)
 os.dup2(2, 1)
 from contextlib import contextmanager
@@ -2431,6 +2434,16 @@ def reachability(state, profile):
         api.forget_line_data_of_tests({"test_b"})
         api.forget_line_data_of_modules({"pkg.mod"})
 
+def check_rendered(path):
+    if path.is_symlink() or not path.is_file() or not 32 < path.stat().st_size <= 8 << 20:
+        raise ValueError()
+    data = path.read_bytes()
+    if path.name == "out.jpg" and data.startswith(bytes.fromhex("ffd8ff")) and data.endswith(bytes.fromhex("ffd9")):
+        return
+    if path.name == "out.pdf" and data.startswith(b"%PDF-") and data.rstrip().endswith(b"%%EOF"):
+        return
+    raise ValueError()
+
 @contextmanager
 def environment(c):
     fixture = c["fixture"]
@@ -2439,6 +2452,224 @@ def environment(c):
         from contextlib import ExitStack
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, fixture.get("env", {})))
+            if "editor_setting" in fixture:
+                from importlib import import_module
+                editor = import_module("gist_80")
+                editor.plugin_loaded()
+                editor.settings.set("token", fixture["editor_setting"])
+                stack.callback(editor.settings.set, "token", None)
+            if "vat_response" in fixture:
+                from types import SimpleNamespace
+                client = stack.enter_context(patch("vies.types.Client"))
+                if fixture["vat_response"] is None:
+                    stack.callback(client.assert_not_called)
+                else:
+                    check = client.return_value.service.checkVat
+                    check.return_value = SimpleNamespace(**fixture["vat_response"])
+                    stack.callback(check.assert_called_once_with, *c["args"])
+            if "system_mock" in fixture:
+                stack.enter_context(patch("platform.system", return_value=fixture["system_mock"]))
+            if "mock_os_name" in fixture:
+                stack.enter_context(patch.object(os, "name", fixture["mock_os_name"]))
+            if "session_calls" in fixture:
+                module = sys.modules[c["module"]]
+                session = stack.enter_context(patch("boto3.Session"))
+                values_mock = fixture["session_values"]
+                if len(values_mock) == 1:
+                    session.return_value = values_mock[0]
+                else:
+                    session.side_effect = values_mock
+                module.reset_sessions()
+                stack.callback(module.reset_sessions)
+                for token in fixture["session_calls"]:
+                    if token is None:
+                        module.get_session()
+                    else:
+                        module.get_session(aws_access_key_id=token)
+            if "config_text" in fixture:
+                path = stack.enter_context(patch.object(sys.modules[c["module"]], "CONFIG_FILE"))
+                path.exists.return_value = fixture["config_text"] is not None
+                path.read_text.return_value = fixture["config_text"]
+                stack.callback(path.exists.assert_called)
+                stack.callback(path.read_text.assert_not_called if fixture["config_text"] is None
+                               else path.read_text.assert_called)
+            if "backend_constructor" in fixture:
+                import types
+                class TestBackend:
+                    def __init__(self, settings):
+                        self.settings = settings
+                package, backend = types.ModuleType("tests"), types.ModuleType("tests.backends")
+                backend.TestBackend = TestBackend
+                package.backends = backend
+                stack.enter_context(patch.dict(sys.modules, {"tests":package,"tests.backends":backend}))
+            if "async_session" in fixture:
+                from unittest.mock import AsyncMock, MagicMock
+                module = sys.modules[c["module"]]
+                session = stack.enter_context(patch.object(module.requests,"AsyncSession")).return_value
+                session.headers = {}
+                session.cookies.get_dict.return_value = {}
+                session.get = AsyncMock(return_value=MagicMock(status_code=200, ok=True))
+                session.post = AsyncMock()
+                stack.callback(session.get.assert_awaited_once)
+                if fixture["async_session"] == "labs":
+                    session.headers = {"User-Agent":"test-agent"}
+                    session.cookies.get_dict.return_value = {"cookie_key":"cookie_val"}
+                    session.get.return_value.text = fixture["handshake"]
+                    session.post.return_value = MagicMock(text="OK")
+                    session.close = AsyncMock()
+                    stack.callback(session.post.assert_awaited_once)
+                    stack.enter_context(patch.object(module.socket, "create_connection"))
+                    stack.enter_context(patch.object(module.ssl, "create_default_context"))
+                    stack.enter_context(patch.object(module, "Thread"))
+                    ws = stack.enter_context(patch.object(module, "WebSocketApp"))
+                    ws.return_value.sock.connected = True
+                    stack.callback(ws.assert_called_once)
+            if "retry_payload" in fixture:
+                import types
+                from unittest.mock import Mock
+                fake = types.ModuleType("llm_client")
+                fake.call_role = Mock(side_effect=[TimeoutError("timed out"), "not json", fixture["retry_payload"]])
+                stack.enter_context(patch.dict(sys.modules, {"llm_client":fake}))
+                delay = stack.enter_context(patch.object(sys.modules[c["module"]].time, "sleep"))
+                def check_attempts():
+                    if fake.call_role.call_count != 3 or [call.args for call in delay.call_args_list] != [(2,), (4,)]:
+                        raise ValueError()
+                stack.callback(check_attempts)
+            if "secret_cycle" in fixture:
+                from moto import mock_aws
+                import boto3
+                module = sys.modules[c["module"]]
+                stack.enter_context(patch.dict(os.environ, {"AWS_DEFAULT_REGION":"us-east-1",
+                                                          "AWS_EC2_METADATA_DISABLED":"true"}))
+                stack.enter_context(mock_aws())
+                module.reset_sessions()
+                stack.callback(module.reset_sessions)
+                kms = boto3.client("kms")
+                kms.create_alias(AliasName="alias/credstash", TargetKeyId=kms.create_key()["KeyMetadata"]["KeyId"])
+                boto3.client("dynamodb").create_table(TableName="credential-store", BillingMode="PAY_PER_REQUEST",
+                    KeySchema=[{"AttributeName":"name","KeyType":"HASH"},{"AttributeName":"version","KeyType":"RANGE"}],
+                    AttributeDefinitions=[{"AttributeName":key,"AttributeType":"S"} for key in ("name","version")])
+                module.putSecret("test", "secret")
+                before = module.listSecrets()
+                if len(before) != 1 or before[0]["name"] != "test" or before[0]["version"] != "0"*19:
+                    raise ValueError()
+                module.deleteSecrets("test")
+            if "model_scan" in fixture:
+                module = sys.modules[c["module"]]
+                folder, apps, fail = fixture["model_scan"]
+                stack.enter_context(patch.object(module.settings, "apps_folder_name", folder))
+                stack.enter_context(patch.object(module.settings, "apps", apps))
+                if fail:
+                    reader = stack.enter_context(patch("pyclbr.readmodule", side_effect=AttributeError()))
+                    stack.callback(reader.assert_called)
+            if "user_file" in fixture:
+                from fs.appfs import UserDataFS
+                module = sys.modules[c["module"]]
+                base = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
+                directory = stack.enter_context(patch("appdirs." + UserDataFS.app_dir, return_value=base,
+                                                     autospec=True, spec_set=True))
+                fs = module.open_fs(c["args"][0][:-5], create=True)
+                stack.callback(fs.close)
+                if not isinstance(fs, UserDataFS):
+                    raise ValueError()
+                fs.makedir("foo", recreate=True)
+                fs.writetext("foo/bar.txt", fixture["user_file"])
+                stack.callback(directory.assert_called)
+            if "offline_csv" in fixture:
+                module = sys.modules[c["module"]]
+                auth = stack.enter_context(patch.object(module, "auth"))
+                auth.credentials.token = "test-token"
+                urlopen = stack.enter_context(patch.object(module.urllib.request, "urlopen"))
+                urlopen.return_value.read.return_value = fixture["offline_csv"].encode()
+                stack.callback(urlopen.assert_called_once)
+                stack.callback(urlopen.return_value.read.assert_called_once)
+            if "mkdir_exists" in fixture:
+                import errno
+                effect = OSError(errno.EEXIST, "error") if fixture["mkdir_exists"] else None
+                mkdir = stack.enter_context(patch.object(os, "makedirs", side_effect=effect))
+                stack.callback(mkdir.assert_called_once_with, c["args"][0]["location"])
+            if "render_files" in fixture:
+                from contextlib import chdir
+                work = pathlib.Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
+                stack.enter_context(chdir(work))
+                (work / "fixtures").mkdir()
+                for name, data in fixture["render_files"].items():
+                    if name not in ("example.html", "example.css"):
+                        raise ValueError()
+                    (work / "fixtures" / name).write_text(data)
+                if fixture["render_output"]:
+                    stack.callback(check_rendered, work / fixture["render_output"])
+            if "input_reply" in fixture:
+                reader = stack.enter_context(patch.object(sys.modules[c["module"]], "input", create=True,
+                                                          return_value=fixture["input_reply"]))
+                stack.callback(reader.assert_called_once_with, c["steps"][0][2][0])
+            if "media_path" in fixture:
+                module = sys.modules[c["module"]]
+                media = stack.enter_context(patch.object(module, "MediaFileUpload"))
+                exists = stack.enter_context(patch.object(module.os.path, "exists", return_value=True))
+                stack.callback(exists.assert_called_once_with, fixture["media_path"])
+                stack.callback(media.assert_called_once_with, fixture["media_path"],
+                               **({"resumable": True} if c["name"] == "youtube_upload_video" else {}))
+            if "service_builder" in fixture:
+                module = sys.modules[c["module"]]
+                auth = stack.enter_context(patch.object(module, "auth"))
+                if fixture["mock_quota"]:
+                    stack.enter_context(patch.object(module, "quota"))
+                builder = getattr(auth, fixture["service_builder"])
+                stack.callback(builder.assert_called)
+                if fixture.get("empty_playlist"):
+                    listing = builder.return_value.playlistItems.return_value.list
+                    listing.return_value.execute.return_value = {"items":[], "pageInfo":{"totalResults":0}}
+                    stack.callback(listing.return_value.execute.assert_called_once_with)
+                    stack.callback(listing.assert_called_once_with, part="contentDetails",
+                                   playlistId=c["kwargs"]["playlist_id"], maxResults=c["kwargs"]["max_results"],
+                                   pageToken=None)
+                for chain, response in fixture["service_responses"]:
+                    obj = builder.return_value
+                    for key in chain:
+                        obj = getattr(obj, key).return_value
+                    obj.execute.return_value = response
+                    stack.callback(obj.execute.assert_called)
+            if fixture.get("rds_mock"):
+                from moto import mock_aws
+                stack.enter_context(mock_aws())
+            if "haps" in fixture:
+                from haps.config import Configuration
+                stack.enter_context(patch.object(Configuration, "_instance", None))
+                if fixture["haps"] == "base_config":
+                    Configuration.set("var_a", "a")
+                    Configuration.set("var_b", 3)
+                    Configuration.resolver("var_c")(lambda: "c")
+                elif fixture["haps"] == "env_config":
+                    os.environ.update(HAPS_var_a="a", VAR_B="b")
+                    Configuration.env_resolver("var_a")
+                    Configuration.env_resolver("var_b", "VAR_B")
+                    Configuration.env_resolver("var_c", default="c")
+                    Configuration.env_resolver("var_d", default=lambda: "d")
+                elif fixture["haps"] == "chain":
+                    Configuration().set("a", 1).set("b", 2).env_resolver("d").set("c", 3)
+                elif fixture["haps"] == "container":
+                    import haps
+                    haps.Container.configure([])
+                else:
+                    raise ValueError()
+            if "rule_setup" in fixture:
+                import rules
+                from rules.permissions import permissions
+                from rules.rulesets import default_rules
+                permissions.clear()
+                default_rules.clear()
+                setup = fixture["rule_setup"]
+                scope = rules.RuleSet() if setup["instance"] else rules
+                for op, key, predicate, duplicate in setup["operations"]:
+                    try:
+                        getattr(scope, op)(key, *([getattr(rules, predicate)] if predicate else []))
+                    except KeyError:
+                        if not duplicate:
+                            raise
+                    else:
+                        if duplicate:
+                            raise ValueError()
             if fixture.get("profile") == "socket-zero":
                 import socket
                 stack.callback(socket.setdefaulttimeout, socket.getdefaulttimeout())
@@ -2753,6 +2984,58 @@ def environment(c):
             os.environ.update(saved)
 
 cases = json.loads(pathlib.Path('/trial/inputs.json').read_text())
+def project_container(value, case, depth=0, budget=None):
+    # Only project known containers in the isolated runner. Never send expected values.
+    if budget is None:
+        budget = [1024]
+    budget[0] -= 1
+    if depth > 5 or budget[0] < 0:
+        raise ValueError()
+    cls = type(value)
+    kind = (cls.__module__, cls.__name__)
+    module = case["module"]
+    if cls is dict or (module == "pyxtension.Json" and kind == (module, "Json") and isinstance(value, dict)):
+        if dict.__len__(value) > 32 or not all(type(k) is str for k in dict.keys(value)):
+            raise ValueError()
+        plain = {k: project_container(v, case, depth+1, budget) for k, v in dict.items(value)}
+    elif cls is list or (module == "pyxtension.Json" and kind == (module, "JsonList") and isinstance(value, list)):
+        if list.__len__(value) > 32:
+            raise ValueError()
+        plain = [project_container(v, case, depth+1, budget) for v in list.__iter__(value)]
+    elif module == "pyrsistent" and kind == ("pyrsistent._pmap", "PMap"):
+        plain = {}
+        for key in value:
+            if type(key) is not str or len(plain) >= 32 or key in plain:
+                raise ValueError()
+            plain[key] = project_container(value[key], case, depth+1, budget)
+    elif module == "functional" and kind == ("functional.pipeline", "Sequence") and depth == 0:
+        plain = []
+        for item in value:
+            if len(plain) >= 32:
+                raise ValueError()
+            plain.append(project_container(item, case, depth+1, budget))
+    elif cls in (int, float, bool, str, type(None)):
+        return value
+    else:
+        raise ValueError()
+    if cls not in (dict, list):
+        import copy
+        if (value == copy.deepcopy(plain)) is not True:
+            raise ValueError()
+    return plain
+
+def exact_numbers(value, budget, depth=0):
+    budget[0] -= 1
+    if depth > 5 or budget[0] < 0:
+        raise ValueError()
+    if type(value) is float and value.is_integer() and abs(value) < 2**53:
+        return int(value)
+    if type(value) is list and len(value) <= 32:
+        return [exact_numbers(v, budget, depth+1) for v in value]
+    if type(value) is dict and len(value) <= 32 and all(type(k) is str for k in value):
+        return {k: exact_numbers(v, budget, depth+1) for k, v in value.items()}
+    return value
+
 def valid(x, depth=0):
     if depth > 5:
         return False
@@ -2807,8 +3090,108 @@ if all(c["fixture"].get("netplan") or "network_output" in c["fixture"] and c["mo
     binding.NetplanParserException = type("NetplanParserException", (NetplanException,), {})
     sys.modules["netplan"] = binding
 values = []
+service_ready = False
 for c in cases:
     try:
+        fixture = c["fixture"]
+        profile = fixture.get("environment_profile")
+        if "pg_actions" in fixture:
+            from django.conf import settings
+            if not settings.configured:
+                import django
+                settings.configure(INSTALLED_APPS=["django.contrib.contenttypes"],
+                    DATABASES={"default":{"ENGINE":"django.db.backends.postgresql",
+                    "NAME":"postgres","USER":"replay","HOST":"/tmp/service"}}, TENANT_MODEL="customers.Client")
+                django.setup()
+                from django.db import connection
+                from psycopg import sql
+                with connection.cursor() as cursor:
+                    for action in fixture["pg_actions"]:
+                        if action[0] in ("collision", "reserved", "rollback", "reject_existing", "reserved_source"):
+                            from django.core.exceptions import ValidationError
+                            from django_tenants.utils import schema_rename
+                            from types import SimpleNamespace
+                            def save():
+                                if operation == "rollback":
+                                    raise ValidationError("boom")
+                            operation, old, new = action
+                            settings.PG_EXTRA_SEARCH_PATHS = [new] if operation == "reserved" else []
+                            if operation == "reserved_source" and old != "public":
+                                settings.PG_EXTRA_SEARCH_PATHS = [old]
+                            settings.TENANT_REJECT_EXISTING_SCHEMA = operation == "reject_existing"
+                            for persist in ([True, False] if operation == "reserved" else [True]):
+                                try:
+                                    schema_rename(SimpleNamespace(schema_name=old, save=save), new,
+                                                  save=persist and old != "public")
+                                except ValidationError as exc:
+                                    marker = {"collision":"already exists", "rollback":"boom",
+                                              "reserved":"reserved", "reserved_source":"reserved"}.get(operation)
+                                    if not marker or marker not in str(exc):
+                                        raise
+                                else:
+                                    if operation != "reject_existing":
+                                        raise ValueError()
+                            continue
+                        query = {"create":"CREATE SCHEMA {}", "rename":"ALTER SCHEMA {} RENAME TO {}"}[action[0]]
+                        cursor.execute(sql.SQL(query).format(*(sql.Identifier(n) for n in action[1:])))
+                service_ready = True
+            if not service_ready:
+                raise ValueError()
+        if "redis_queue" in fixture:
+            from django.conf import settings
+            if not settings.configured:
+                from redis import Redis
+                if not Redis(host="127.0.0.1", socket_timeout=1).ping():
+                    raise ValueError()
+                name = fixture["redis_queue"]
+                queues = {"default":{"HOST":"127.0.0.1","PORT":6379,"DB":0},
+                          "test":{"HOST":"127.0.0.1","PORT":6379,"DB":1}}
+                if name == "group":
+                    first, second = fixture["users"]
+                    queues = {"z-default":queues["default"],
+                              "a-custom":dict(queues["test"], ASYNC=False, USERNAME=first),
+                              "b-second":dict(queues["test"], USERNAME=second)}
+                if name == "test_serializer":
+                    queues[name] = dict(queues["default"], SERIALIZER="rq.serializers.JSONSerializer")
+                if name == "django-redis-cache":
+                    queues[name] = {"USE_REDIS_CACHE":name}
+                if name == "get_statistics":
+                    queues = {"async":dict(queues["default"], ASYNC=False)}
+                settings.configure(RQ_QUEUES=queues, RQ={}, CACHES={"django-redis-cache":{
+                    "BACKEND":"django_redis.cache.RedisCache","LOCATION":"redis://127.0.0.1:6379/0"}})
+                if name == "get_statistics":
+                    from django_rq import get_worker
+                    worker = get_worker("async", name="local_replay")
+                    worker.register_birth()
+                if name == "get_scheduler_statistics":
+                    import django_rq.utils
+                    django_rq.utils.RQ_SCHEDULER_INSTALLED = False
+                service_ready = True
+            if not service_ready:
+                raise ValueError()
+        if "rq_config" in fixture or "queue_name" in fixture or profile in ("django_minimal", "django_admin", "django_redirect"):
+            from django.conf import settings
+            if not settings.configured:
+                if "queue_name" in fixture:
+                    settings.configure(RQ_QUEUES={fixture["queue_name"]: fixture["queue_options"]})
+                elif profile in ("django_admin", "django_redirect"):
+                    import django
+                    apps = ["django.contrib.auth", "django.contrib.contenttypes"]
+                    if profile == "django_admin":
+                        apps.extend(["django.contrib.admin", "django.contrib.sessions", "django.contrib.messages", "request_token"])
+                    settings.configure(INSTALLED_APPS=apps, ROOT_URLCONF=__name__)
+                    django.setup()
+                    if profile == "django_redirect":
+                        from django.urls import re_path
+                        from elevate import views
+                        urlpatterns = [re_path(r"^elevate/", views.elevate, name="elevate")]
+                elif "rq_config" in fixture:
+                    settings.configure(RQ_QUEUES={"default": {}}, RQ=fixture["rq_config"])
+                else:
+                    import django
+                    settings.configure(INSTALLED_APPS=["django.contrib.auth", "django.contrib.contenttypes"],
+                                       TENANT_MODEL="customers.Client", TENANT_DOMAIN_MODEL="customers.Domain")
+                    django.setup()
         m = importlib.import_module(c['module'])
         if pathlib.Path(m.__file__).resolve() != pathlib.Path('/trial', c['source']):
             raise ValueError()
@@ -2828,7 +3211,9 @@ for c in cases:
                 value = target(*c['args'], **c['kwargs'])
             if c["awaited"]:
                 import asyncio
-                value = asyncio.run(value)
+                async def resolve_awaitable(pending):
+                    return await pending
+                value = asyncio.run(resolve_awaitable(value))
             for step in c["steps"]:
                 kind, key = step[:2]
                 if kind == "index":
@@ -2837,12 +3222,19 @@ for c in cases:
                     value = getattr(value, key)
                 else:
                     value = getattr(value, key)(*step[2])
+        if not c["predicate"] and (c["module"], c["name"]) in (
+                ("functional", "seq"), ("pyrsistent", "freeze"), ("pyxtension.Json", "Json")):
+            value = project_container(value, c)
         if (not c["predicate"] and isinstance(value, dict) and type(value).__eq__ is dict.__eq__
                 and dict.__len__(value) <= 32):
             value = {k: v for k, v in dict.items(value)}
         if isinstance(value, str) and type(value).__eq__ is str.__eq__:
             value = str.__str__(value)
-        if c["fixture"].get("profile") == "socket-zero" and type(value) is float and value == 0:
+        if not c["predicate"]:
+            value = exact_numbers(value, [1024])
+        elif type(value) is re.Match:
+            value = bool(value)
+        elif c["fixture"].get("profile") == "socket-zero" and type(value) is float and value == 0:
             value = 0
         if type(value) not in (int, bool, float) and isinstance(value, numbers.Real):
             if -(2**53) < value < 2**53 and value == int(value):
@@ -2855,6 +3247,8 @@ for c in cases:
                     if -(2**53) < integer < 2**53 and item == integer:
                         value[i] = integer
         if c["predicate"] and ("invalidation" in c["fixture"] or valid(value) or "database" in c["fixture"]
+                or (not c["steps"] and isinstance(value, Collection) and not isinstance(value, (Awaitable, Iterator))
+                    and type(value).__module__ != "builtins")
                 or (not c["steps"] and isinstance(getattr(m, c["name"]), type))):
             value = bool(value)
         if not valid(value) or len(json.dumps(value)) > 1024:
@@ -2874,6 +3268,8 @@ with os.fdopen(results_fd, "wb") as output:
 
 _NODE = """
 const emitResults = process.stdout.write.bind(process.stdout);
+const urlPrototype = require('node:url').URL.prototype;
+const readHostname = Function.call.bind(Object.getOwnPropertyDescriptor(urlPrototype, 'hostname').get);
 process.stdout.write = process.stderr.write.bind(process.stderr);
 const fs = require('node:fs');
 const {registerHooks} = require('node:module');
@@ -2958,7 +3354,10 @@ function coverageCommands(c, cleanup) {
 async function bundleTypescript(source) {
     const entry = '/trial/'+source;
     if (bundles.has(entry)) return bundles.get(entry);
-    const alias = {};
+    const alias = cases[0].fixture.environment_profile === 'tsconfig_tilde' ? {'~':'/trial/src'} :
+        cases[0].fixture.environment_profile === 'tsconfig_src' ? {'@':'/trial/src'} :
+        cases[0].fixture.environment_profile === 'tsconfig_root' ? {'@':'/trial'} : {};
+    if (cases[0].fixture.store_writes) alias.store2 = '/trial/src/store2.ts';
     for (const [folder, entries] of Object.entries(aliases)) {
         if (!source.startsWith(folder)) continue;
         for (const [name, [prefix, main]] of Object.entries(entries)) {
@@ -2982,6 +3381,8 @@ async function bundleTypescript(source) {
                     return {contents:result.code,loader:'js',resolveDir:require('node:path').dirname(path)};
                 });
             }}],
+            define:cases[0].fixture.store_writes ?
+                {__STORE2_VERSION__:JSON.stringify(cases[0].fixture.store_version)} : {},
             entryPoints:[entry], write:false, bundle:true, packages:'external', platform:'node',
             format:'cjs', alias, logLevel:'silent', target:'node22', tsconfigRaw:{},
         });
@@ -3067,8 +3468,13 @@ function packageMocks(profile, override) {
     }
     return {take,verify:()=>!invalid && queue.length===0};
 }
+const blockedBun = 'file:///trial/.blocked-bun.mjs';
 if (registerHooks) registerHooks({
     load(url, context, next) {
+        if (cases[0].fixture.agy_markdown && url === 'file:///trial/commands/agy.md')
+            return {format:'module',shortCircuit:true,source:'export default '+JSON.stringify(fs.readFileSync(new URL(url),'utf8'))};
+        if (cases[0].fixture.block_bun_spawn && url === blockedBun)
+            return {format:'module',shortCircuit:true,source:'export let attempted=false; export function spawn(){attempted=true;throw Error();}'};
         const profile = cases[0].fixture.profile;
         if (cases[0].fixture.azure) {
             const root = 'file:///trial/eng/tools/ci-runner/src/';
@@ -3157,6 +3563,14 @@ if (registerHooks) registerHooks({
                 export {unexpected as spawnPnpmRun, unexpected as spawnGitWithOutput};
             `};
         }
+        if (url.startsWith('file:///trial/') && url.endsWith('.js') && fs.statSync(new URL(url)).size <= 256000) {
+            const raw = fs.readFileSync(new URL(url), 'utf8');
+            const json = /^const ([a-zA-Z_$][a-zA-Z0-9_$]*) = require[(](['"][.][/]([a-zA-Z0-9_-]+)[.]json['"])[)];?$/;
+            if (json.test(raw.split(String.fromCharCode(10),1)[0]) && /^export function /m.test(raw)) {
+                const source = raw.replace(new RegExp(json.source,'m'),"import $1 from $2 with { type: 'json' };");
+                return {format:'module',shortCircuit:true,source};
+            }
+        }
         const style = url.split('?')[0] === 'file:///trial/packages/@react-spectrum/s2/style/style-macro.ts';
         const code = raw => url.split('?')[0] === 'file:///trial/packages/@react-spectrum/s2/style/tokens.ts'
             ? raw.replace(/^import [*] as originalTokens from '(?:[.]|@adobe[/]spectrum-tokens[/]dist[/]json)[/]variables[.]json';$/m,
@@ -3179,6 +3593,9 @@ if (registerHooks) registerHooks({
         return {format:cjs ? 'commonjs' : 'module', source:prefix+outputText, shortCircuit:true};
     },
     resolve(spec, context, nextResolve) {
+        if (cases[0].fixture.block_bun_spawn && (spec === blockedBun ||
+            (spec === 'bun' && context.parentURL === 'file:///trial/src/agy-runner.ts')))
+            return {url:blockedBun,shortCircuit:true};
         if (spec === 'pdfjs-lib' && cases[0].fixture.shared_util &&
             ['file:///trial/web/pdf_history.js','file:///trial/web/event_utils.js'].includes(context.parentURL))
             return nextResolve('file:///trial/src/shared/util.js', context);
@@ -3189,7 +3606,8 @@ if (registerHooks) registerHooks({
             const result = nextResolve(path, ctx);
             if ((context.parentURL?.endsWith('.ts?compile') || ['other-config','test-id'].includes(cases[0].fixture.profile)) && result.url.startsWith('file:///trial/') &&
                 result.url.endsWith('.ts')) return {...result, url:result.url+'?compile'};
-            if (result.url.startsWith('file:///trial/') && result.url.endsWith('/package.json')
+            if (!Array.from(context.conditions).includes('require') &&
+                result.url.startsWith('file:///trial/') && result.url.endsWith('/package.json')
                 && context.parentURL?.split('?')[0].endsWith('.ts') && (!context.importAttributes?.type || context.importAttributes.type === 'json'))
                 return typeof JSON.parse(fs.readFileSync(new URL(result.url), 'utf8'))?.version === 'string'
                     ? {...result, url:result.url+'?metadata', importAttributes:{}} : {...result, importAttributes:{type:'json'}};
@@ -3204,7 +3622,7 @@ if (registerHooks) registerHooks({
         catch (err) {
             if (['ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(err.code)
                 && context.parentURL?.startsWith('file:///trial/') && !spec.startsWith('.')
-                && !spec.includes('..') && /^[@a-zA-Z0-9_./-]+$/.test(spec)) {
+                && !spec.includes('..') && /^(?:[$]lib[/])?[@a-zA-Z0-9_./-]+$/.test(spec)) {
                 const from = Object.keys(aliases).sort((a,b) => b.length-a.length).find(p => context.parentURL.startsWith('file:///trial/'+p));
                 const name = from && Object.keys(aliases[from]).find(n => spec === n || spec.startsWith(n+'/'));
                 if (name) {
@@ -3249,12 +3667,12 @@ function valid(x, depth=0, structuralMap=false) {
     if (typeof x !== 'object' || 'toJSON' in x) return false;
     if (Array.isArray(x)) {
         return x.length <= 32 && Object.keys(x).length === x.length &&
-            Array.from(x).every(v => valid(v, depth+1));
+            Array.from(x).every(v => valid(v, depth+1, structuralMap));
     }
     const proto = Object.getPrototypeOf(x);
     return (proto === Object.prototype || (structuralMap && proto === null)) && Reflect.ownKeys(x).length <= 32 &&
         Reflect.ownKeys(x).every(k => typeof k === 'string' && Object.hasOwn(x,k) &&
-            Object.getOwnPropertyDescriptor(x,k).enumerable && valid(x[k], depth+1));
+            Object.getOwnPropertyDescriptor(x,k).enumerable && valid(x[k], depth+1, structuralMap));
 }
 (async () => {
     const values = [];
@@ -3308,9 +3726,30 @@ function valid(x, depth=0, structuralMap=false) {
                 saved.set('PROMPTFOO_CONFIG_DIR', process.env.PROMPTFOO_CONFIG_DIR);
                 process.env.PROMPTFOO_CONFIG_DIR = '/tmp';
             }
+            const override = (object, key, value) => {
+                const descriptor = Object.getOwnPropertyDescriptor(object, key);
+                Object.defineProperty(object, key, {configurable:true, writable:true, value});
+                cleanup.push(() => descriptor ? Object.defineProperty(object,key,descriptor) : delete object[key]);
+            };
+            let element;
+            if (c.fixture.component_dom) {
+                const {Window} = require('/opt/dom/node_modules/happy-dom');
+                const window = new Window({settings:{disableJavaScriptEvaluation:true,
+                    disableJavaScriptFileLoading:true,disableCSSFileLoading:true,disableIframePageLoading:true}});
+                cleanup.push(() => window.close());
+                element = window.Element;
+                for (const key of ['window','document','HTMLElement','Element','Node','CustomEvent','MutationObserver'])
+                    override(globalThis,key,window[key]);
+            }
+            if (c.fixture.indexed_db) {
+                const db = require('/node_modules/fake-indexeddb');
+                override(globalThis,'indexedDB',new db.IDBFactory());
+                override(globalThis,'IDBKeyRange',db.IDBKeyRange);
+            }
             let mod;
             if (['other-config','test-id'].includes(c.fixture.profile)) mod = await import('/trial/'+c.source+'?compile');
-            else if (entries.includes(c.source)) mod = await bundleTypescript(c.source);
+            else if (c.fixture.store_writes || entries.includes(c.source) || ['tsconfig_src','tsconfig_root','tsconfig_tilde'].includes(c.fixture.environment_profile))
+                mod = await bundleTypescript(c.source);
             else try {
                 mod = useCommonJS('file:///trial/'+c.source) ? require('/trial/'+c.source) : await import('/trial/' + c.source);
             }
@@ -3318,6 +3757,10 @@ function valid(x, depth=0, structuralMap=false) {
                 if (!(err instanceof SyntaxError || err.code === 'ERR_MODULE_NOT_FOUND') ||
                     !c.source.endsWith('.ts') || !registerHooks || !fs.existsSync(compiler)) throw err;
                 mod = await import('/trial/' + c.source + '?compile');
+            }
+            if (c.fixture.a11y) {
+                const plugin = await bundleTypescript('src/plugins/a11y.ts');
+                mod.extend([plugin.default]);
             }
             if (c.fixture.node_backend) {
                 const backend = await import('/trial/' + c.fixture.node_backend);
@@ -3348,13 +3791,70 @@ function valid(x, depth=0, structuralMap=false) {
                 if (value === null) delete process.env[key];
                 else process.env[key] = value;
             }
-            const override = (object, key, value) => {
-                const descriptor = Object.getOwnPropertyDescriptor(object, key);
-                Object.defineProperty(object, key, {configurable:true, writable:true, value});
-                cleanup.push(() => descriptor ? Object.defineProperty(object,key,descriptor) : delete object[key]);
-            };
             for (const [key, version] of Object.entries(c.fixture.versions ?? {})) {
                 override(process.versions, key, version);
+            }
+            if (c.fixture.records) {
+                mod.resetMentionRegistry();
+                if (c.fixture.registry_clock) {
+                    const now = Date.parse(c.fixture.registry_clock);
+                    override(Date,'now',() => now);
+                }
+                for (const [method,...args] of c.fixture.records) {
+                    if (!['recordSender','recordMention'].includes(method)) throw Error();
+                    mod[method](...args);
+                }
+            }
+            if (c.fixture.turns) {
+                mod.resetAllBotLoops();
+                for (const [chat, later] of c.fixture.turns)
+                    mod.noteBotTurnAndCheck(chat,undefined,c.fixture.origin+(later ? mod.BOT_LOOP_IDLE_RESET_MS+1 : 0));
+            }
+            if (c.fixture.path_platform)
+                override(process,'platform',c.fixture.path_platform === 'win32' ? 'win32' : 'linux');
+            if (c.fixture.text_nodes) {
+                const {window} = new (require('/node_modules/jsdom').JSDOM)('<!doctype html><body></body>');
+                cleanup.push(() => window.close());
+                for (const key of ['window','document','NodeFilter','Node']) override(globalThis,key,window[key]);
+                window.HTMLElement.prototype.scrollIntoView = () => {};
+                for (const [text, tag, visible] of c.fixture.text_nodes) {
+                    const el = window.document.createElement(tag);
+                    el.textContent = text;
+                    el.checkVisibility = () => visible;
+                    window.document.body.appendChild(el);
+                }
+                for (let n = 0; n < c.fixture.previous_searches; ++n) (0, mod[c.name])(...c.args);
+            }
+            if (c.fixture.storage_writes) {
+                const storage = new Map();
+                override(globalThis, 'localStorage', {
+                    getItem: key => storage.get(key) ?? null,
+                    setItem: (key, value) => { storage.set(key, value); },
+                    removeItem: key => { storage.delete(key); },
+                    clear: () => storage.clear()
+                });
+                if (c.fixture.binding) {
+                    const [invalid, code, syncedAt] = c.fixture.binding;
+                    let step = 0;
+                    override(globalThis, 'fetch', async (url, options) => {
+                        const path = new URL(url).pathname + new URL(url).search;
+                        if (++step === 1 && path === '/api/chong-code/check?code='+code)
+                            return Response.json({exists:true, available:false});
+                        if (step === 2 && path === '/api/chong-code/'+code+'/sync' && options?.method === 'POST')
+                            return Response.json({code, syncedAt, items:[]});
+                        step = -100;
+                        throw Error();
+                    });
+                    await mod.bindExistingChongCode(invalid);
+                    if (step) throw Error();
+                    await mod.bindExistingChongCode(code);
+                    if (step !== 2) throw Error();
+                }
+                for (const [method, ...args] of c.fixture.storage_writes) {
+                    if (!['toggleMark','removeMark','setChongCode','clearChongCode','saveLocale'].includes(method))
+                        throw Error();
+                    (0, mod[method])(...args);
+                }
             }
             let fetches = 0;
             if (c.fixture.offline_body) override(globalThis, 'fetch', async (input, init) => {
@@ -3376,6 +3876,33 @@ function valid(x, depth=0, structuralMap=false) {
                 override(globalThis, c.fixture.runtime, c.fixture.runtime === 'navigator' ? {userAgent:'Cloudflare-Workers'} : {});
                 override(globalThis, 'process', {versions:{node:c.fixture.node}});
             }
+            if ('cookie_store' in c.fixture) {
+                const rows = c.fixture.cookie_store;
+                override(globalThis, 'cookieStore', rows === null ? undefined : {
+                    get: async key => {
+                        if (rows.length !== 1 || key !== rows[0][0]) throw Error();
+                        return {name:key, value:rows[0][1]};
+                    },
+                    getAll: async () => rows.map(([name, value]) => ({name, value})),
+                });
+            }
+            if ('cookie_stub' in c.fixture) {
+                const cookie = c.fixture.cookie_stub;
+                override(globalThis, 'document', cookie === null ? undefined : {cookie});
+            }
+            if (c.fixture.cookie_setup) {
+                const {JSDOM} = require('/node_modules/jsdom');
+                const {window} = new JSDOM('', {url:'https://local.example.invalid/'});
+                cleanup.push(() => window.close());
+                override(globalThis, 'document', window.document);
+                for (const [op, key, value] of c.fixture.cookie_setup) {
+                    if (op === 'raw') document.cookie = key;
+                    else if (op === 'set') mod.set(key, value);
+                    else throw Error();
+                }
+            }
+            if (Object.hasOwn(c.fixture, 'stdin_tty'))
+                override(process.stdin, 'isTTY', c.fixture.stdin_tty ?? undefined);
             if (c.fixture.document) {
                 const {JSDOM} = require('/node_modules/jsdom');
                 const {window} = new JSDOM('');
@@ -3591,6 +4118,19 @@ function valid(x, depth=0, structuralMap=false) {
                 const api = await import('/trial/' + path);
                 api.externalDataInterceptor[method](key, value);
             }
+            if (c.fixture.store_writes) {
+                const store = mod.default;
+                if (c.fixture.indexed_db) {
+                    store.isFake(false);
+                    store.config("store2", "store");
+                    await store.clear();
+                    if (store.isFake()) throw Error();
+                } else store.clearAll();
+                for (const args of c.fixture.store_writes) {
+                    if (args[2] === 'increment') await store(args[0], n => (n ?? 0) + args[1]);
+                    else await store(...args);
+                }
+            }
             const receiver = c.setup?.receiver ? mod.default : undefined;
             if (c.setup) {
                 const setup = c.setup.receiver ? receiver[c.setup.name](...c.setup.args) :
@@ -3607,6 +4147,21 @@ function valid(x, depth=0, structuralMap=false) {
                 && Object.hasOwn(mod.default, c.name) ? mod.default : null;
             if (exported) mod = exported;
             let scoped;
+            if (c.fixture.env_rows) scoped = () => {
+                let previous, result;
+                for (const row of c.fixture.env_rows) {
+                    for (const [key, value] of Object.entries(row)) {
+                        if (!saved.has(key)) saved.set(key, process.env[key]);
+                        if (value === null) delete process.env[key];
+                        else process.env[key] = value;
+                    }
+                    result = (0, mod[c.name])(...c.args);
+                    const flag = c.steps.length ? Object.getOwnPropertyDescriptor(result,c.steps[0][1])?.value : result;
+                    if (typeof flag !== 'boolean' || (previous !== undefined && previous !== flag)) throw Error();
+                    previous = flag;
+                }
+                return result;
+            };
             if (['file','empty','template','previous','previous-path'].includes(p)) {
                 const state = (await import('/trial/src/cliState.ts')).default;
                 if (p.startsWith('previous')) {
@@ -3624,6 +4179,7 @@ function valid(x, depth=0, structuralMap=false) {
                 c.construct ? new mod[c.name](...c.args) : exported ? exported[c.name](...c.args) :
                 c.setup?.receiver ? receiver[c.name](...c.args) : (0, mod[c.name])(...c.args);
             let value = c.awaited ? await raw : raw;
+            if (c.fixture.block_bun_spawn && (await import(blockedBun)).attempted) throw Error();
             if (c.fixture.offline_body && fetches !== 1) throw Error();
             if (coverage && !coverage()) throw Error();
             if (checked && !checked()) throw Error();
@@ -3633,6 +4189,15 @@ function valid(x, depth=0, structuralMap=false) {
                 else {
                     const prop = Object.getOwnPropertyDescriptor(value, key);
                     if (prop && Object.hasOwn(prop, 'value')) value = prop.value;
+                    else if (!prop && element && kind === 'attribute' && key === 'className' &&
+                        value instanceof element) value = value.className;
+                    else if (!prop && kind === 'attribute' && c.source === 'index.js' && c.name === 'default' &&
+                        c.steps.length === 1 && c.args.length === 1 && c.args[0] !== null &&
+                        Object.getPrototypeOf(c.args[0]) === Object.prototype && Object.hasOwn(c.args[0],key) &&
+                        /^[a-zA-Z][a-zA-Z0-9]{0,63}$/.test(key) && !(key in Object.prototype) &&
+                        require('node:util').types.isProxy(value)) value = Reflect.get(value,key);
+                    else if (!prop && kind === 'attribute' && key === 'hostname' &&
+                        Object.getPrototypeOf(value) === urlPrototype) value = readHostname(value);
                     else if (!prop && key === 'length' && ArrayBuffer.isView(value)) {
                         const proto = Object.getPrototypeOf(Uint8Array.prototype);
                         value = Object.getOwnPropertyDescriptor(proto, 'length').get.call(value);
@@ -3653,6 +4218,19 @@ function valid(x, depth=0, structuralMap=false) {
             if (c.predicate) {
                 if (require('node:util').types.isPromise(value)) throw Error();
                 value = Boolean(value);
+            }
+            if (c.structural_map && c.name === 'cleanEnv' && ['src/index.ts','src/index.js'].includes(c.source) &&
+                c.args.length === 2 && Object.keys(c.args[0]).length === 1 && Object.keys(c.args[1]).length === 0 &&
+                ['production','development','test'].includes(c.args[0].NODE_ENV) &&
+                value && Object.isFrozen(value) && Reflect.ownKeys(value).length === 5 &&
+                [null,Object.prototype].includes(Object.getPrototypeOf(value)) && !('toJSON' in value)) {
+                const flags = ['isProduction','isProd','isDevelopment','isDev','isTest'];
+                for (const key of flags) {
+                    const field = Object.getOwnPropertyDescriptor(value,key);
+                    if (!field || field.enumerable || typeof field.value !== 'boolean') throw Error();
+                }
+                // Structural equality compares enumerable keys only. No arbitrary getters.
+                value = Object.fromEntries(Object.entries(value));
             }
             if (!valid(value,0,c.structural_map) || JSON.stringify(value).length > 1024) throw Error();
             values.push([value]);
@@ -3736,7 +4314,16 @@ def distribution(archive, files, pin=None):
         return None
     try:
         config = tomllib.loads(archive.read(info).decode())
-        project = config["project"]
+        if (pin is not None and "project" not in config
+                and config.get("build-system", {}).get("build-backend") == "setuptools.build_meta"
+                and isinstance(config.get("tool", {}).get("setuptools_scm"), dict)
+                and "setup.cfg" in files and files["setup.cfg"].file_size <= 65536):
+            metadata = configparser.ConfigParser(interpolation=None)
+            metadata.read_string(archive.read(files["setup.cfg"]).decode())
+            require(not metadata.defaults() and not metadata.has_option("metadata", "version"), "metadata")
+            project = {"name": metadata["metadata"]["name"], "dynamic": ["version"]}
+        else:
+            project = config["project"]
         name = project["name"]
         version = project.get("version")
         generated = None
@@ -3770,7 +4357,7 @@ def distribution(archive, files, pin=None):
         require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", name)
                 and re.fullmatch(r"[0-9][a-zA-Z0-9._+-]{0,95}", version), "metadata")
         return dict(name=name, version=version, generated=generated, **({"theme": True} if theme else {}))
-    except (SyntaxError, ValueError, KeyError, AttributeError, TypeError, RecursionError):
+    except (SyntaxError, ValueError, KeyError, AttributeError, TypeError, RecursionError, configparser.Error):
         require(pin is None, "metadata")
         return None
 
@@ -3834,8 +4421,83 @@ def uses_alternate(case, route):
             and not version_skipped(dict(case, python_version=route["version"])))
 
 
+def setup_entry(archive, files, case, ordinal=0):
+    """從封存檔計算前置設定的摘要。 Derive the pinned setup from the archive."""
+    raw = archive.read(files[case["test"]])
+    fixture = replay_setup.derive(case, raw.decode(), ordinal)
+    profile = fixture.get("environment_profile")
+    if "store_writes" in fixture:
+        config = files.get("vite.config.ts")
+        package = files.get("package.json")
+        require(config and config.file_size <= 65536 and package and package.file_size <= 65536
+                and "src/store2.ts" in files and json.loads(archive.read(package), object_pairs_hook=unique).get("name") == "store2"
+                and b'entry: resolve(import.meta.dirname, "src/store2.ts"),' in archive.read(config), "store entry")
+        version = json.loads(archive.read(package), object_pairs_hook=unique).get("version")
+        require(isinstance(version, str) and re.fullmatch(r"[0-9][0-9A-Za-z.-]{0,48}", version)
+                and b"__STORE2_VERSION__: JSON.stringify(pkg.version)," in archive.read(config), "store version")
+        fixture["store_version"] = version
+        fixture["store_config"] = hashlib.sha256(archive.read(config)).hexdigest()
+    if "render_assets" in fixture:
+        allowed = {"example.html": "<html>\n<head>\n</head>\n  <body>\n    <h1>Oh Hai!</h1>\n  </body>\n</html>",
+                   "example.css": "body { font-size: 80px; }"}
+        fixture["render_files"] = {}
+        for name in fixture.pop("render_assets"):
+            info = files.get("tests/fixtures/" + name)
+            require(info and info.file_size <= 128, "render asset")
+            content = archive.read(info).decode()
+            require(content in (allowed[name], allowed[name] + "\n"), "static fixture")
+            fixture["render_files"][name] = content
+    if fixture.get("rds_mock"):
+        conftest = files.get("tests/conftest.py")
+        require(conftest and conftest.file_size <= 65536, "conftest")
+        raw_setup = archive.read(conftest)
+        replay_setup.verify_rds(raw_setup.decode())
+        fixture["settings_sha256"] = hashlib.sha256(raw_setup).hexdigest()
+    if "queue_name" in fixture or "redis_queue" in fixture or profile in ("django_admin", "django_redirect"):
+        settings = files.get("tests/urls.py" if profile == "django_redirect" else "tests/settings.py")
+        require(settings and settings.file_size <= 65536, "settings")
+        content = archive.read(settings).decode()
+        fixture["settings_sha256"] = hashlib.sha256(content.encode()).hexdigest()
+        if "redis_queue" in fixture:
+            name = fixture["redis_queue"]
+            require("RQ_QUEUES = {" in content and "'default': {" in content and "'test': {" in content, "queues")
+            if name == "test_serializer":
+                require("'SERIALIZER': 'rq.serializers.JSONSerializer'" in content, "serializer")
+            if name == "django-redis-cache":
+                require("RQ_QUEUES['django-redis-cache'] = {'USE_REDIS_CACHE': 'django-redis-cache'}" in content, "cache")
+        elif "queue_name" in fixture:
+            fixture["queue_options"] = replay_setup.queue_options(content, fixture["queue_name"])
+        else:
+            replay_setup.verify_settings(content, profile)
+    if fixture.get("agy_markdown"):
+        asset = files.get("commands/agy.md")
+        require(asset and asset.file_size <= 65536 and
+                b'import agyCommandMarkdown from "../commands/agy.md";' in archive.read(files[case["source"]]).splitlines(),
+                "markdown")
+        fixture["agy_markdown"] = hashlib.sha256(archive.read(asset)).hexdigest()
+    if fixture.get("environment_profile") in ("tsconfig_src", "tsconfig_root", "tsconfig_tilde"):
+        config = files.get("tsconfig.json")
+        require(config and config.file_size <= 65536, "tsconfig")
+        options = json.loads(archive.read(config), object_pairs_hook=unique)["compilerOptions"]
+        path = "./*" if fixture["environment_profile"] == "tsconfig_root" else "./src/*"
+        alias = "~/*" if profile == "tsconfig_tilde" else "@/*"
+        require(options.get("baseUrl", ".") in (".", "./") and options.get("paths") == {alias: [path]}, "alias")
+    if fixture.get("a11y"):
+        require("src/plugins/a11y.ts" in files, "a11y")
+    return [hashlib.sha256(raw).hexdigest(), "setup-" + fingerprint(fixture)], fixture
+
+
 def context_fixture(archive, files, case):
     profile = case["context"][1]
+    if profile.startswith("setup-"):
+        for ordinal in range(3 if case["name"] == "get_current_os" else 1):
+            entry, fixture = setup_entry(archive, files, case, ordinal)
+            if entry == case["context"]:
+                return fixture
+        raise ValueError("contexts")
+    if case["name"] in _LIMITS:
+        value = profile.removeprefix("limit-")
+        return dict(env={_LIMITS[case["name"]][1]: None if value == "unset" else value})
     if profile in _PLATFORM_PROFILES:
         return dict(profile=profile, simulate=True)
     if case["name"] in ("isVersionPublished", "verifyPackages", "resolveTagToCommit"):
@@ -4130,7 +4792,7 @@ def workspaces(archive, files, packages, sdk=False):
             continue
         seen.add(source)
         config = files.get(source + "tsconfig.json")
-        if config and source and config.file_size <= 65536:
+        if config and config.file_size <= 65536:
             try:
                 text = archive.read(config).decode()
                 text = re.sub(r"(?m)^\s*//[^\n]*", "", text)
@@ -4139,7 +4801,11 @@ def workspaces(archive, files, packages, sdk=False):
                 if app := app_paths(archive, files, source, settings):
                     aliases.setdefault(source, {}).update(app)
                 paths = settings["compilerOptions"]["paths"]
-                if paths.get("@/*") in (["./src/*"], ["src/*"]):
+                if not source and settings["compilerOptions"].get("baseUrl", ".") in (".", "./"):
+                    for name in ("@", "$lib"):
+                        if paths.get(name + "/*") in (["./src/*"], ["src/*"]):
+                            aliases.setdefault("src/", {})[name] = ["src/", "index.ts"]
+                elif source and paths.get("@/*") in (["./src/*"], ["src/*"]):
                     aliases.setdefault(source, {})["@"] = [source, "src/index.ts"]
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 pass
@@ -4231,6 +4897,10 @@ def package_resources(case, files):
         require(case["args"][0].replace(".", "/") + ".py" in paths
                 and all(path in files and files[path].file_size <= 4096 for path in paths), "module")
         return paths
+    if case["source"] == "src/parlor/server.py":
+        assets.add("src/parlor/web/static/style.css")
+    if case["source"].startswith("tldextract/") and "tldextract/suffix_list.py" in files:
+        assets.add("tldextract/.tld_set_snapshot")
     if case["source"].startswith("garak/probes/") and "garak/__init__.py" in files:
         assets.update({"garak/_spec.py", "garak/data/cas/trait_typology.json",
                        "garak/data/cas/intent_detectors.json", "garak/data/cas/intent_skip.json"})
@@ -4259,7 +4929,7 @@ def node_resources(archive, files, source):
         if len(resources) > 8:
             return {}
         for _, line in js_lines(text):
-            match = re.match(r"""(?:(?:const (?:\w+|\{[\w ,:]+\})|\})\s*=\s*require\(|(?:import [^;]+|\}) from )"""
+            match = re.match(r"""(?:(?:const (?:\w+|\{[\w ,:]+\})|\})\s*=\s*require\(|(?:import [^;]+|export \{[\w ,]+\}|\}) from )"""
                                  r"""(['"])((?:[.]{1,2}/)+[\w./-]+)\1\)?(?:[;,]|$)""", line)
             if not match or len(queue) >= 64:
                 continue
@@ -4371,8 +5041,10 @@ def replay_batch(archive, files, cases, images, built=None):
             resources = set()
             if runtime == "node":
                 imports = {src: node_resources(archive, files, src) for src in {c["source"] for c in selected}}
-                for case in selected:
+                for case, item in zip(selected, inputs, strict=True):
                     data = dict(imports[case["source"]])
+                    if item["fixture"].get("agy_markdown"):
+                        data["commands/agy.md"] = item["fixture"]["agy_markdown"]
                     for path in case.get("fixture", {}).get("manifests", []):
                         data[path] = hashlib.sha256(archive.read(files[path])).hexdigest()
                     if data:
@@ -4440,6 +5112,8 @@ def replay_batch(archive, files, cases, images, built=None):
                         (root / folder).mkdir(parents=True, exist_ok=True)
             if runtime == "python" and selected[0].get("distribution"):
                 stage_distribution(root, selected[0]["distribution"])
+            if runtime == "python" and any("retry_payload" in item["fixture"] for item in inputs):
+                (root / "logs").mkdir(exist_ok=True)
             for child in root.rglob("*"):
                 child.chmod(0o755 if child.is_dir() else 0o444)
             for item, case in zip(inputs, selected, strict=True):
@@ -4576,9 +5250,39 @@ _PLATFORM_PROFILES = {
 _PATH_PROFILES = {"wildcard-bin", "removed-cwd"}
 
 
+_LIMITS = {
+    "getTimeoutMs": ("src/client.ts", "MCP_TIMEOUT"),
+    "getConcurrencyLimit": ("src/client.ts", "MCP_CONCURRENCY"),
+    "getMaxRetries": ("src/config.ts", "MCP_MAX_RETRIES"),
+    "getRetryDelayMs": ("src/config.ts", "MCP_RETRY_DELAY"),
+}
+
+
+def limit_profile(case, text):
+    """只從同一測試的第一個直接設定還原白名單環境值。
+    Read one allowlisted assignment at the start of the same test."""
+    key = _LIMITS[case["name"]][1]
+    lines = text.splitlines()
+    start = case["line"] - 3
+    require(start >= 0 and re.fullmatch(r"test\('[^']+', \(\) => \{", lines[start].strip()), "limit")
+    line = lines[start + 1].strip()
+    if line == f"delete process.env.{key};":
+        return "limit-unset"
+    match = re.fullmatch(rf"process\.env\.{key} = '(-?[0-9]{{1,9}}|invalid|many)';", line)
+    require(match, "limit")
+    return "limit-" + match[1]
+
+
 def context_shape(case, profile):
     """核對前置條件、平台標記和允許的單一呼叫形式。
     Bind a profile to its guard and permitted call shape."""
+    if isinstance(profile, str) and re.fullmatch("setup-[a-f0-9]{64}", profile):
+        return replay_setup.supports(case)
+    if case["name"] in _LIMITS:
+        return (case["runtime"] == "node" and case["source"] == _LIMITS[case["name"]][0]
+                and not case["args"] and not case["predicate"] and not case["awaited"]
+                and not any(k in case for k in ("steps", "fixture", "kwargs"))
+                and bool(re.fullmatch(r"limit-(unset|-?[0-9]{1,9}|invalid|many)", profile)))
     if profile not in _CONTEXTS.get(case["name"], "").split():
         return False
     if profile in _PATH_PROFILES:
@@ -4634,6 +5338,10 @@ def context_plan(option):
 def context_allowed(previous, entry):
     if "context" in previous and previous.get("exclusion") != "conflicting_reference":
         return previous["context"] == entry
+    if entry[1].startswith("setup-"):
+        return context_shape(previous, entry[1]) and (previous.get("exclusion") == "conflicting_reference" or (
+            previous["status"] == "unavailable" and previous.get("reason") in ("missing_module", "runtime_error")
+            and "exclusion" not in previous))
     if previous["status"] in ("platform_specific", "unsupported_fixture") and "exclusion" not in previous:
         profiles = _PLATFORM_PROFILES if previous["status"] == "platform_specific" else _PATH_PROFILES
         return entry[1] in profiles and context_shape(previous, entry[1])
@@ -4657,6 +5365,7 @@ def attach_contexts(row, archive, files, cases, previous, plan, used):
         groups.setdefault(c["call_id"], set()).add(c["assertion_id"])
     complete = {key for members in groups.values() if members <= selected for key in members}
     require(complete == selected, "contexts")
+    ordinals = Counter()
     for case, original in zip(cases, raw["assertions"], strict=True):
         key = original["assertion_id"]
         if key in selected:
@@ -4664,6 +5373,12 @@ def attach_contexts(row, archive, files, cases, previous, plan, used):
             require(context_allowed(prior[key], plan[key])
                     and hashlib.sha256(archive.read(files[case["test"]])).hexdigest() == digest
                     and context_shape(case, profile), "contexts")
+            if profile.startswith("setup-"):
+                location_key = (case["test"], case["line"], case["name"])
+                require(setup_entry(archive, files, case, ordinals[location_key])[0] == plan[key], "contexts")
+                ordinals[location_key] += 1
+            if case["name"] in _LIMITS:
+                require(limit_profile(case, archive.read(files[case["test"]]).decode()) == profile, "limit")
             if profile in _PATH_PROFILES:
                 source = archive.read(files[case["test"]]).decode("utf-8")
                 require(command_fixture(archive, files, case["test"], source, dict(case)) == profile, "path")

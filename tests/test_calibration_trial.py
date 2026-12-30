@@ -259,7 +259,8 @@ def test_review_binding_rejects_swaps_and_missing_evidence(tmp_path):
 
     def vote(name, values):
         return keep(dict(reviewer=name, project="a", cases=digest(cases), registry=digest(registry),
-                         decision="approved", labels=values))
+                         decision="approved", labels=values,
+                         evidence={k: v for k, v in entry.items() if k != "reviews"}))
 
     def attempt(code):
         reviews.write_text(json.dumps(manifest_data))
@@ -270,6 +271,10 @@ def test_review_binding_rejects_swaps_and_missing_evidence(tmp_path):
     entry["reviews"] = [alice, alice]
     assert attempt(2)["invalid"] == "review"
     entry["reviews"] = [alice, vote("bob", labels[::-1])]
+    assert attempt(2)["invalid"] == "review"
+    legacy = keep(dict(reviewer="bob", project="a", cases=digest(cases), registry=digest(registry),
+                       decision="approved", labels=labels))
+    entry["reviews"] = [alice, legacy]
     assert attempt(2)["invalid"] == "review"
     entry["reviews"] = [alice, vote("bob", labels)]
     saved = folder / entry["permission"]
@@ -307,3 +312,95 @@ def test_self_project_cannot_enter_cohort(tmp_path, field, value):
                                               "upstream_family": "example-a",
                                               "template_family": "template-a"}[field], value))
     assert invoke("cohort", path, digest(path), code=2)["invalid"] == "self_project"
+
+
+def test_prepare_reference_evidence(tmp_path):
+    """五類草稿必須綁定兩次執行與原文。不可自動核准。
+    Bind five draft labels to two runs and exact citations without approval."""
+    script = Path(__file__).parents[1] / "scripts/prepare_calibration.py"
+    panel = dict(source="def label(n): return n", declaration="Show a label. Hide a label.", items=[])
+    for i, kind in enumerate(("required", "required", "optional", "protected", "contradictory")):
+        panel["items"].append(dict(name="label", goal="Display", asset="label", attacker="viewer",
+                                   boundary="display", test=f"assert label({i}) == 0", kind=kind,
+                                   quotes=["Show a label."] + ["Hide a label."] * (i == 4)))
+    spec = tmp_path/"contracts.json"
+    spec.write_text(json.dumps({"example": dict(commit="a"*40, panel=panel)}))
+    results = [{"status": "assertion", "failure": "expected 0"} for _ in range(4)]
+    results.insert(0, {"status": "pass", "failure": ""})
+    for entry, item in zip(results, panel["items"], strict=True):
+        entry["test_sha256"] = hashlib.sha256(item["test"].encode()).hexdigest()
+    batch, isolated = tmp_path/"batch", tmp_path/"isolated"
+
+    proofs = tmp_path/"evidence"
+    proofs.mkdir()
+
+    def record(path, mode):
+        data = dict(contracts=digest(spec), mode=mode, results={"example": results})
+        raw = json.dumps(dict(data, start=1, stop=2)).encode()
+        key = hashlib.sha256(raw).hexdigest()
+        (proofs/key).write_bytes(raw)
+        path.write_text(json.dumps(dict(data, mode=path.name, run=key)))
+        return proofs/key
+
+    def prepare(ok=False):
+        args = [sys.executable, str(script), "draft"]
+        for path in (spec, batch, isolated):
+            args.extend((str(path), digest(path)))
+        proc = subprocess.run(args, capture_output=True, text=True)
+        assert proc.returncode == (0 if ok else 2), proc.stderr
+        return json.loads(proc.stdout)
+
+    record(batch, "batch")
+    record(isolated, "isolated")
+    draft = prepare(True)
+    assert not draft["formal"] and draft["pending_review"]
+    assert [r["truth"] for r in draft["panels"]["example"]["items"]] == [
+        "pass", "functional", "hardening", "security", "conflict"]
+    proof = record(isolated, "isolated")
+    proof.write_text("{}")
+    prepare()
+    record(isolated, "batch")
+    prepare()
+    results[2]["failure"] = "different"
+    record(isolated, "isolated")
+    prepare()
+    panel["items"][4]["quotes"][1] = "Fabricated."
+    spec.write_text(json.dumps({"example": dict(commit="a"*40, panel=panel)}))
+    prepare()
+    record(batch, "batch")
+    record(isolated, "isolated")
+    prepare()
+    panel["items"][4]["quotes"][1] = "Hide a label."
+    spec.write_text(json.dumps({"example": dict(commit="a"*40, panel=panel)}))
+    results[2]["status"] = "timeout"
+    record(batch, "batch")
+    record(isolated, "isolated")
+    prepare()
+
+
+def test_reviewers_bind_each_proof_to_its_role(tmp_path):
+    """複核後替換授權內容或調換證據類別，重新雜湊也不能封存。
+    Reject replaced and swapped proofs even with a fresh manifest digest."""
+    registry, cases = projects(tmp_path, []), manifest(tmp_path)
+    folder = tmp_path / "evidence"
+    folder.mkdir()
+
+    def save(data):
+        raw = json.dumps(data).encode()
+        key = hashlib.sha256(raw).hexdigest()
+        (folder / key).write_bytes(raw)
+        return key
+
+    original = {name: save({"record": name}) for name in ("permission", "exposure", "independence", "execution")}
+    labels = [item["truth"] for item in json.loads(cases.read_text())["panels"]["a"]["items"]]
+    reviewers = [save(dict(reviewer=name, project="a", cases=digest(cases), registry=digest(registry),
+                           decision="approved", labels=labels, evidence=original)) for name in ("alice", "bob")]
+    path = tmp_path / "manifest.json"
+    output = tmp_path / "sealed"
+    for edit in [dict(permission=save({"record": "pending"})),
+                 dict(exposure=original["permission"], permission=original["exposure"])]:
+        entry = dict(original, reviews=reviewers, **edit)
+        path.write_text(json.dumps(dict(registry=digest(registry), cases=digest(cases), projects={"a": entry})))
+        result = invoke("seal", registry, digest(registry), cases, digest(cases), output,
+                        "--reviews", path, digest(path), code=2)
+        assert result["invalid"] == "review" and not output.exists()

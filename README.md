@@ -15,17 +15,19 @@
 
 ## 🏛️ 系統架構與流程 (Architecture Overview)
 
-`vibeharness/core/harness.py` 以六個階段加上選用的階段 3.5（突變測試）依序調度各子 Agent（沒有狀態機的分支或回退）。所有代理模型呼叫都經 `vibeharness/core/agent_call.py`（以 `ask`／`ask_batch` 並行扇出，並將目標程式碼與模型輸出經 `vibeharness/core/sanitize.py` 封裝於來源標記通道與安全政策）送往 `vibeharness/core/llm_gateway.py` 與 `transport.py`（LiteLLM 轉接），回答由 `vibeharness/core/model_output.py` 做形狀檢查；生成測試經 `vibeharness/core/codecheck.py` 靜態檢查後於沙盒執行，歸因結果經 `vibeharness/core/tally.py` 計數後交由 `vibeharness/core/gate.py` 品質門禁仲裁。
+一般稽核由 `vibeharness/core/harness.py` 依序執行六個階段，階段 3.5 可選擇加入突變測試。代理透過 `agent_call.py` 呼叫模型，結構化回答由 `model_output.py` 檢查，純文字修復由 `ask_text` 處理。產生的測試先經 `codecheck.py` 檢查再送往沙盒。`tally.py` 彙整證據，`gate.py` 決定結果。
 
 ```mermaid
 flowchart TD
     ACT["GitHub Action action.yml（選用）<br/>prep step 驗證 inputs → vibeharness/action_runner.py"] -- "在同一個行程內執行 CLI" --> CLI
-    CLI["vibeharness CLI（vibeharness/cli.py）<br/>--target / --mode / --config / --desc / --base-url<br/>--format / --sarif / --summary-json / --baseline<br/>--mutation / --cache-dir / --estimate / --check-models / …"] --> CMD["🧠 總指揮官 Commander<br/>vibeharness/core/harness.py（六個階段＋選用的 Phase 3.5）"]
+    CLI["vibeharness CLI（vibeharness/cli.py）<br/>--target / --mode / --config / --desc / --base-url<br/>--format / --sarif / --summary-json / --baseline<br/>--mutation / --cache-dir / …"] --> CMD["🧠 總指揮官 Commander<br/>vibeharness/core/harness.py（六個階段＋選用的 Phase 3.5）"]
+    CLI -. "--estimate" .-> EST["本機估算，不呼叫模型"]
+    CLI -. "--check-models" .-> CHECK["模型連線檢查"]
     CMD --> AST["階段 1・符號擷取<br/>ast_extractor.py（Python 用 AST；JS/TS 用 lexer）<br/>計算不支援語言檔案、收集設定類檔案 (ScopeResult)"]
     AST --> SAST["階段 1・確定性 AI 安全規則<br/>ai_static_scanner.py（VH-AI-001～009）<br/>本機掃設定類檔案、偵測 ai_components<br/>記錄未完整掃描與單檔上限略過 (ScanResult)"]
     SAST --> WB
 
-    CALL["代理呼叫與扇出 agent_call.py<br/>ask / ask_batch / fan_out 並行執行<br/>Untrusted 標記通道 (sanitize.py) 與政策注入<br/>形狀檢查與物件擷取 (model_output.py)"]
+    CALL["代理呼叫與扇出 agent_call.py<br/>ask / ask_batch / ask_text / fan_out 並行執行<br/>Untrusted 標記通道 (sanitize.py) 與政策注入<br/>結構化回答檢查 (model_output.py)"]
     GW["LLM 閘道 llm_gateway.py<br/>模型路由、fallback_model、模擬回退<br/>回應快取 (--cache-dir / --cache-only)<br/>retry_invalid_output 重問、prompt_sha256<br/>max_model_calls 預算、call_log 稽核日誌"]
     TRP["模型傳輸接縫 transport.py<br/>LiteLLMTransport 轉接器（唯一匯入 litellm 處）"]
     CALL --> GW --> TRP
@@ -62,7 +64,7 @@ flowchart TD
         CHK2["測試靜態檢查 codecheck.py<br/>斷言檢查、圍欄剝除、拒絕套件安裝"]
         BEX["黑箱測試執行<br/>test_executor.py → 同一沙盒；HTTP / in-process"]
         ATT2["結果歸因 attribution.py<br/>JUnit 解析、突破確認判定 (Breach)"]
-        HARD["強化建議分類 hardening.py<br/>排除攻擊合成模型的驗證者投 defect／hardening／unsure<br/>hardening 票附依據與檢查過的引文<br/>過半數（底線上要全數、以攻擊者模型為依據）→ 強化建議"]
+        HARD["黑箱失敗分類 hardening.py<br/>排除威脅與測試的作者模型<br/>defect / functional / hardening / unsure"]
         TM --> ATK --> CHK2 --> BEX --> ATT2 --> HARD
     end
 
@@ -84,19 +86,21 @@ flowchart TD
     MUT -- "證據缺口：分數過低、被截斷、沒有結論" --> GATE
     TM -- "未測試的威脅" --> TALLY
     TM -- "沒有威脅" --> GATE
-    HARD -- "資安突破；強化建議；<br/>未分類 FAILED；未執行" --> TALLY
+    HARD -- "資安突破、功能契約失敗、強化建議<br/>未分類失敗、未執行" --> TALLY
     DEB -. "同一組驗證者代理" .-> HARD
     TALLY -- "計數與已知問題分離後交由閘門" --> GATE
     GW -- "call_log：模擬、invalid、預算用盡、快取未命中" --> GATE
     GATE --> OUT["審計報告 report_generator.py<br/>md / json (含指紋) / SARIF；CLI 的 --summary-json<br/>崩潰時寫 &lt;output&gt;.partial.json"]
 
-    WB -. "模型呼叫經 ask/ask_batch" .-> CALL
-    BB -. "模型呼叫經 ask/ask_batch" .-> CALL
+    WB -. "模型呼叫經 ask / ask_batch / ask_text" .-> CALL
+    BB -. "模型呼叫經 ask / ask_batch / ask_text" .-> CALL
 ```
+
+另有一條獨立的[離線重播與盲測流程](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/checks.md)。補充重播的雙人複核不會直接核准正式保留組，也不會改變上述稽核結果。
 
 ### 🤖 各 Agent 分工
 
-每個 Agent 的模型與提示詞都定義在 [`vibeharness/config/agents_config.yaml`](https://github.com/chinchiang/MultiAgentGama/blob/master/vibeharness/config/agents_config.yaml)，可自由改派模型；白箱審查者由設定檔中所有 `whitebox_reviewer_*` 項目組成，每個項目各自使用自己的 `name`、`model_alias`、`temperature` 與 `focus`（focus 文字會帶入它的提示詞），新增或刪除項目即可調整評議陣容（欄位細節見 [docs/configuration.md](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/configuration.md)）：
+下表列出[隨附設定](https://github.com/chinchiang/MultiAgentGama/blob/master/vibeharness/config/agents_config.yaml)的模型與溫度。調整 `whitebox_reviewer_*` 項目可變更審查陣容，`focus` 會寫入提示詞。各代理的程式碼負責組合提示詞。
 
 | 子 Agent（agent_id） | 預設模型別名（底層預設模型） | 職責 | temperature |
 | :--- | :--- | :--- | :--- |
@@ -104,7 +108,7 @@ flowchart TD
 | 防禦與資源審查（`whitebox_reviewer_deepseek`） | deepseek (`deepseek/deepseek-v4-pro`) | 輸入清洗、注入（SQL／命令／路徑）、防禦護欄、資源耗盡、並行安全 | 0.1 |
 | 規格與合約審查（`whitebox_reviewer_glm`） | glm (`zai/glm-5.3`) | API 簽章合規、業務規格、契約違反、授權檢查（BOLA／BFLA） | 0.2 |
 | AI 整合與供應鏈審查（`whitebox_reviewer_gemini`） | gemini (`gemini/gemini-3.8-flash`) | 依 OWASP Top 10 for LLM Applications 2026 審查呼叫模型的程式（LLM01～LLM08、LLM10）：提示注入、提示／日誌中的密鑰、工具越權、模型與套件供應鏈、無上限消耗、未驗證的模型輸出；另查寫死的憑證與未固定版本的第三方依賴 | 0.2 |
-| 交叉驗證投票（`whitebox_verifier_*` ×4） | claude／deepseek／glm／gemini | 只對「別的模型」回報的發現投票：confirm／reject／unsure；每個 model alias 只投一票（同一 alias 的第二個驗證者會被略過）。同一組代理（排除 `blackbox_test_synthesizer` 的模型）也替每個本來會算資安突破的黑箱失敗分類：defect／hardening／unsure | 0.0 |
+| 交叉驗證投票（`whitebox_verifier_*` ×4） | claude／deepseek／glm／gemini | 白箱依實際模型去重，排除原作者，投 confirm／reject／unsure。黑箱排除威脅建模與測試合成的模型，投 defect／functional／hardening／unsure。 | 0.0 |
 | 白箱測試生成器（`whitebox_test_generator`） | deepseek (`deepseek/deepseek-v4-pro`) | 針對已確認或未經驗證的發現生成可執行的 pytest 測試（JS/TS 為 `node:test`） | 0.3 |
 | STRIDE 威脅建模師（`blackbox_threat_modeler`） | claude (`claude-sonnet-5-5`) | 擷取信任邊界與資產、建立 STRIDE＋OWASP（API；AI 目標另加 LLM Top 10 2026）攻擊矩陣，並標註 MITRE ATLAS 技術 | 0.2 |
 | 攻擊場景合成器（`blackbox_test_synthesizer`） | deepseek (`deepseek/deepseek-v4-pro`) | 把威脅場景轉成黑箱攻擊腳本（BOLA、注入、限流、提示注入） | 0.2 |
@@ -121,12 +125,12 @@ flowchart TD
    - **Gemini**：專精 AI／LLM 整合安全——依 OWASP Top 10 for LLM Applications 2026 檢查呼叫模型的程式：不受信任輸入拼進提示詞（LLM01）、提示／日誌中的密鑰（LLM02／LLM08）、工具或 Agent 無允許清單（LLM03）、未固定或不安全載入的模型與套件（LLM04／LLM05）、無上限的 token 與花費（LLM06）、模型輸出未驗證即採信（LLM07）或流入 eval／exec／shell／SQL／HTML（LLM10）；LLM09 向量弱點未列入審查焦點。審查者可在發現上標註 `owasp_mapping`（例如 `LLM01:2026`）。
    - 審查者少於兩個不同的模型（依線上審查呼叫記錄的模型計算，別名沒有線上審查紀錄時採用設定的模型，兩個別名指向同一個模型只算一個；缺口訊息會把它們併在一起，例如 `claude/claude_alt`）時列為證據缺口（判定不會是 `READY_TO_SHIP`；同一模型的「共識」只是一致性，不是佐證；OWASP LLM07:2026）。驗證者從不評審自己模型回報的發現，所以單一模型家族時沒有任何驗證票，發現不經過濾，報告的共識率與已確認數都標示為 N/A（發現列為未經驗證的假設）。
    - 供應商診斷訊息會遮蔽標為 `api_key` 的無引號金鑰與額度識別碼。線上傳輸失敗時隱藏原始例外追蹤。
-   - 黑箱分類預設依驗證者的輸出上限分批，上限不超過 8,192 tokens 時每批最多 5 題，否則最多 15 題。各批共用整次執行的額度。分類先保留各批首答額度，餘額只夠一次時重問失敗批次，不再拆半。兩半都失敗時，最後重問聚焦契約與影響，不重算已回報的值。宣告衝突可用該題的兩個編號指向完整文件中的原文。非空的衝突編號即使與依據標籤不符或無效，仍否決降級。降級仍需逐字引文，分類提示要求否定攻擊者權限時引用對應的邊界宣告。估算計入重複上下文，每次分類預設估計輸出 4,000 tokens，以模型上限封頂，重試可能超支時會警告。已排除安全影響和宣告衝突且攻擊者假設不成立時，違反明訂的功能契約優先判為功能失敗。黑箱分類遇到無效的多筆回答，重試額度至少兩次時拆半。設定 `retry_invalid_output: 4` 或 `5` 時，至少三題且僅一半無效時，若該半批至少兩題且額度足夠，會再拆該半批，其他情況各無效半批可再問一次，仍受 `max_model_calls` 限制。至少三題的分類批次設為重試四或五次時，若只有一半無效，最後重問會要求從零重新編號並聚焦安全影響。設定五次時，同一首批的末段子批次共用一次額外重問，限輸出無效且整體額度足夠時使用。明確指定的設定檔可用 `models.<alias>.classification_batch_size` 限制每批 1 至 5 題。同一別名下的 `classification_tokens_per_test` 可設為正整數，以滿批題數估算輸出，仍以輸出上限封頂，不改變請求限制。文件明訂接受的輸入，只有測試要求拒絕時，不能單憑該要求判定功能違約或宣告衝突。設定重試四或五次且有全域上限時，扣除首答後至少剩四次，或批次超過兩批且至少剩三次，先分配各批首次拆半的額度，再處理更深的重試。優先補問缺票較多的批次，最後重查引文。首次分類與補票可用完整的證據編號，綁定題目及文件內容。重查時亦可用短編號。省略引文時以 `quote_ref` 指向同題、同文件路徑的原文行，須附理由並通過逐字查核。嚴格線上分類停用 SDK 重試，逾時和 HTTP 401、403、429、502、503、504 不切換備援。授權錯誤會中止。逾時或暫時性服務錯誤可在原額度內重試一次。`Retry-After` 格式不符或超過 30 秒時，以及未復原時，均保留證據缺口。明確指定的模型設定可用 `classification_concurrency` 限制同一別名的分類並行數，`classification_p95_tokens_per_test` 以每題預估用量限制計畫與實際批次大小，將輸出上限除以此值後向下取整，至少一題。兩者皆須為正整數。嚴格代理校準 `calibration_backend` 限線上模式，禁止備援及本機快取。預檢與實際呼叫均要求略過快取，依代理中繼資料核對 `x-litellm-model-name` 完全一致、`x-litellm-cache-hit` 為 false，且同一閘道的回應識別碼不得重複。`LLMGateway.snapshot_transport_log()` 列出可觀測的轉接器請求及已知費用，不含本機快取命中及供應商內部重試。設為五次且仍有額度時，拆批後即使兩半都失敗，也能用剩餘的第五次重試向原模型補問缺票。保留已完成的票及無效呼叫紀錄，捨棄截斷片段。批次若已完整取得票數，包含單題及拆批復原後，且仍有重試額度，可重查一次引文，限全體投功能失敗且恰有一份攻擊者邊界引文無效。只有原模型通過查核的功能票能更正該票。只讀快取時略過重查。預設額度 1 不拆半。分類器比對威脅所稱的資產與信任邊界，功能票未達共識而保留突破時列出票數。若有獨立驗證者以 `basis: conflict` 指出與該測試相關的宣告相互矛盾，優先保留突破並顯示衝突原因，不受其他強化票數影響。須附理由與兩段不同的可查證引文，缺證時標記為未核實並保留否決。五次重試且至少兩位驗證者時，首答 JSON 完整且僅漏一題，可保留不重複的有效票，只補漏題並保留無效紀錄。單題示例使用索引 0，提示區分原值和契約另訂的轉換。單題截斷或正常結束但格式錯誤時，以附序號的精簡指令重問，捨棄截斷片段。明確設定檔可指定 `models.<alias>.classification_recovery_effort: low`，限 `extra_params.reasoning_effort` 為 `medium` 或 `high` 且無備援。單題連續兩次失敗後、最後一次重試、拆批單題失敗後或末段單題與單題補票時使用，不增加額度。有限額度且可重試至少四次時，若延後拆批的全是同一模型至少兩個截斷三題批次，先各保留兩次。餘額大於零但不足每批再拆兩次時，依原順序每批加一格改問三個單題，直到額度分完。這可能增加實際用量，首批與最壞呼叫上限維持不變。
+   - 黑箱分類依驗證者的輸出額度分批。預設額度不超過 8,192 tokens 時每批最多 5 題，超過時最多 15 題。各批共用呼叫預算，截斷或缺票時可在預算內重試。詳見[分類設定](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/configuration.md)。
    - 白箱驗證只在有反證時投 `reject`，判斷所需的契約、相依程式或量測資料缺漏時投 `unsure`。支援原生結構化輸出的模型可在明確指定的設定檔設 `models.<alias>.verifier_json_schema: true`（預設關閉）。只對白箱驗證要求 JSON Schema，主模型與備援都須支援，不能同時設定 `extra_params.response_format`。本機仍逐項驗票。
    - 原始碼與回報根因均指向同一整除後無條件加一算式時，不同 OWASP 標籤分開保留，並以 `related_finding_ids` 關聯。關聯不增加票數。
-   - **交叉驗證（Cross-Model Verification）**：不設單一仲裁模型。每筆發現由「沒有回報它」的其他模型各自獨立判定 confirm／reject／unsure；不論有幾個驗證者條目或別名指向同一個模型，它都只投一票，驗證者也不會以另一個別名評審自家模型的發現。其他模型也回報了同一缺陷（去重合併時記錄；合併採 complete-linkage，泛泛的發現無法把兩個不同缺陷串在一起）則算一票確認。若至少有一筆非模擬發現、每筆非模擬發現都已有其他模型獨立佐證，且無須再派發驗證批次，仲裁即成立。若已派發驗證批次，卻沒有任何驗證者投下有效的 confirm 或 reject，發現仍列為未經驗證的假設。審查模型 ≥ 2 但獨立驗證模型 < 2（驗證呼叫沿用相同計數規則），或有非模擬發現卻缺乏有效的跨模型裁決（例如全部投 unsure）時，也會列為證據缺口（`NO_CROSS_VERIFICATION`，不會得到 `READY_TO_SHIP`）。只有否決票超過「被分派評審它的驗證者加上已佐證它的模型」的半數，發現才列為爭議（不生成測試），所以一張否決配上一張 unsure 或一個失敗的驗證批次仍會保留去測試；其餘情況中確認票多於否決票即確認，其他都列為未決，保留交給測試決定。共識率依實際票數計算。 同一備援模型對每筆發現最多有一張獨立票；快取命中沿用原回答的模型身分。同一驗證者別名若在不同批次由兩個模型回答，品質閘門會計入兩者。
+   - **交叉驗證**以模型為單位。獨立佐證算確認票，拒絕票須占符合資格的全體過半才會排除發現。無法裁決的發現仍交付測試。選用分層驗證時，先詢問最多兩個合格模型，至少兩票明確確認且總支持票過半才能提前停止。
 3. **黑箱強制威脅建模先行（Threat-Modeling First）**：拒絕盲目暴力測試，先依據 STRIDE（S 仿冒、T 竄改、R 否認、I 資訊洩漏、D 拒絕服務、E 越權）與 OWASP API Security Top 10 建立攻擊矩陣，再針對性生成攻擊測試。威脅建模的輸入是 `--desc`（或預設描述）、階段 1 擷取的路由與符號，以及確定性規則偵測到的 `ai_components`，不依賴白箱結果。與白箱審查相同，目標符號會分批送審（以 token 預算切分），確保每個符號都進入威脅模型的視野；各批產出的威脅合併並去重編號。 任一批次命中分類底線，合併後的威脅即保留該保護。
-4. **以執行結果為準的品質閘門**：模型發現與威脅僅是假設；只有實際執行的測試或確定性規則能讓閘門失敗或封鎖。黑箱測試只有以 `AssertionError`、裸 `assert` 或 `pytest.fail` 失敗才算確認突破（JS/TS 的 `node:test` 模組為 `ERR_ASSERTION`／`AssertionError`／失敗的 `expect(`）；但被問到的驗證者（排除攻擊合成與威脅建模使用的模型，#284）可以讓它降級：過半數投 hardening，每張票寫出依據（目標沒有承諾這個防禦，或測試假設的攻擊者在目標宣告的信任邊界下不成立），並附一段經確定性檢查、逐字出現在目標程式碼或操作者以 `global.trust_boundary_docs` 指定的宣告文件（預設 `SECURITY.md`）裡的引文。超過 4,000 token 的宣告文件，每次呼叫確定性地挑出與那次呼叫的威脅或程式碼相符的段落送出，不是截取開頭（#437，`docs/adr/0004-declaration-passages-per-threat.md`）。威脅落在底線上時（STRIDE 分類是權限提升、資訊外洩或仿冒，或 `owasp_mapping` 含 `injection`、`sqli`、`access control`、`authorization`、`authentication`、`BOLA`、`BFLA`、`BOPLA`、`IDOR`、`SSRF`、`XSS`、`path traversal`、`deserialization`，不分大小寫；#231、#284），只有被問到的驗證者至少 2 位、全數以攻擊者模型不成立為依據投 hardening、引文都通過時才降級（`docs/adr/0003-attacker-model-check-before-a-breach.md`）。降級的失敗改記為強化建議，不算資安突破，判定結果仍至少是 `NEEDS_FIXES`（`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。無斷言的空測試、無效的模型輸出（非 JSON／缺欄位，或審查、驗證、威脅建模的批次或攻擊合成在閘道之外崩潰，皆記錄為 `invalid`）、審查者或威脅模型回答裡因為不可用而被丟掉的發現或威脅、未測試的威脅、以及「失敗但未分類為 exploit」的黑箱攻擊測試，都列為證據缺口。 長文件每次有 4,000 個 token，點名條文的優先階段最多用 1,000 個。後續 BM25 排序仍可選入其他點名條文，並為符合的英文資安詞補上繁體中文詞。 Python 靜態檢查不採計常數或元組斷言、直接返回、拋出例外或 pytest 略過後的不可達敘述、常數為假的分支，以及遭捕捉後未重新拋出的斷言。JS／TS 單靠 `assert.ok(true)` 或 `if (false)` 下的 throw 也不算。檢查涵蓋常見寫法，無法證明測試有效。 STRIDE 類別缺漏或無法辨識時仍以 Tampering 顯示，降級時套用嚴格底線。合併重複威脅時保留此限制。EoP、Privilege Escalation 和 Info Disclosure 會對應到標準類別。
+4. **品質閘門**優先處理新增資安突破（`BLOCKED_CRITICAL_RISK`）。黑箱功能契約失敗、新增白箱失敗、HIGH 以上的新增阻擋規則命中或新增強化建議都會得到 `NEEDS_FIXES`。其餘有證據缺口的執行為 `INCONCLUSIVE`，通過則為 `READY_TO_SHIP`。功能契約失敗不受 `--baseline` 抵銷。詳見[設計文件](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/design.md)第 10.1 節。
 5. **確定性 AI 安全規則（不經模型）**：在任何模型看到程式碼之前，先以 AST／文字規則掃描目標，結果無法被提示注入說服：
 
    | 規則 | 偵測內容 | 嚴重度 | 對應 |
@@ -295,9 +299,13 @@ MultiAgentGama/
 ├── scripts/
 │   ├── check_all.py             # 開 PR 前的完整檢查（單一來源）：依序跑每一項，結束碼與關鍵行寫到 scratch/checks-<HEAD>.log
 │   ├── update_dependencies.py  # 同步工具、掛鉤與雜湊鎖檔
-│   ├── calibration_trial.py  # 分類對照、盲測複核與稽核
+│   ├── calibration_trial.py  # 分類對照、綁定證據的雙人核准與盲測稽核
+│   ├── prepare_calibration.py  # 跨批來源複查與五類答案草稿
 │   ├── check_calibration.py  # 盲測驗收
-│   ├── qualify_projects.py  # 候選專案審查、多版本重播與受限平台模擬
+│   ├── qualify_projects.py  # 候選重播、釘選中繼資料、路徑別名與測試環境
+│   ├── replay_evidence.py  # 核對補充重播的候選證據
+│   ├── replay_setup.py  # 從已釘選的測試重建受限的重播前置條件
+│   ├── review_replays.py  # 彙整重播證據並核對雙人複核
 │   ├── check_replay.py  # 逐筆驗證重播、未結缺口與雙人複核排除紀錄
 │   ├── check_image_scan.py  # 容器公告與例外期限檢查
 │   ├── release_evidence.py      # 發布產物校驗碼及測試環境清單
@@ -326,6 +334,8 @@ MultiAgentGama/
 │   ├── test_check_all.py               # check_all.py：摘要留下 TOTAL 覆蓋率、計數與 red-on-base 每一行，失敗、逾時與 --skip 都寫明，逾時的命令會被停掉
 │   ├── test_calibration_trial.py  # 分類對照、盲測複核與稽核
 │   ├── test_qualify_projects.py  # 候選專案與斷言驗證
+│   ├── test_replay_evidence.py  # 補充重播與隔離測試
+│   ├── test_review_replays.py  # 雙人複核證據綁定測試
 │   ├── test_calibration.py  # 驗收門檻與證據
 │   ├── test_check_models.py            # --check-models：每個模型一行、失敗時 exit 5、錯誤的第一行與金鑰遮罩
 │   ├── test_check_new_tests_red_on_base.py # 新測試在基準上要紅：挑哪些測試（含類別、子目錄）、紅綠、skip（含整個檔案）與 xfail、參數化、收集不到與語法、編碼錯誤、rootdir 與 -x、結束碼與清除、收集錯誤不擋其他檔案並點名、逾時列成 hang 並停掉行程樹
@@ -633,8 +643,8 @@ Exit code（依序判定）：
 
 | Code | 意義 | 條件 |
 | :--- | :--- | :--- |
-| `2` | BLOCKED_CRITICAL_RISK | 至少一個黑箱攻擊測試確認防禦被突破（驗證者沒有把它降為強化建議） |
-| `1` | NEEDS_FIXES | 至少一個白箱測試失敗（暴露缺陷），或確定性 AI 安全規則有 HIGH 以上的命中，或有強化建議（黑箱測試要求的防禦經跨模型驗證認為目標沒有承諾，見 `docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）；此碼專屬於此判定，harness 自身的錯誤不會使用它 |
+| `2` | BLOCKED_CRITICAL_RISK | 至少一項新增且確認的黑箱防禦突破 |
+| `1` | NEEDS_FIXES | 任一黑箱功能失敗（即使有基準線也計入），或新增的白箱失敗、HIGH 或 CRITICAL 等級阻擋規則命中或[強化建議](https://github.com/chinchiang/MultiAgentGama/blob/master/docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md)。此結束碼專屬於此判定。 |
 | `3` | INCONCLUSIVE | 無失敗，但有證據缺口：使用模擬引擎、模型輸出無效或批次崩潰、`max_model_calls` 用盡、`--cache-only` 執行時快取答不出的呼叫、沒有審查者或審查者少於兩個不同的模型、驗證者少於兩個不同的模型或非模擬發現缺乏有效跨模型裁決、找不到可分析的符號、`max_files` 略過了檔案、檔案超過 `max_file_bytes`、自動發現的設定檔以 `include`／`exclude` 排除了檔案、檔案解析失敗、確定性規則未能完整掃描某些檔案（超過單檔時間上限或出錯）、不支援語言的原始碼檔案、設定類檔案沒有完整做密鑰掃描（超過 200 個的上限、`max_file_bytes` 或時間上限）、確定性規則單檔命中超限而略過其餘命中（`static_hits_capped`）、目標中植入了對 AI 審查者的指令或隱形字元（`VH-AI-008`／`009`）、測試錯誤／未執行、沒有執行任何白箱測試、確認的發現沒有模型生成的測試、JS/TS 程式碼沒有生成任何 JS/TS 測試或測試無法執行（沒有可用的 Node）、TypeScript 測試未執行（Node 低於 22.6）、突變測試的缺口（只在 `--mutation` 時：分數低於 `mutation_min_score`、變異體被 `mutation_max_mutants` 截斷，或沒有結論）、威脅建模沒有產生任何威脅、威脅未測試、黑箱測試失敗但未分類為 exploit 等；未知的判定字串也以此碼 fail closed |
 | `0` | READY_TO_SHIP | 以上皆無；成功的 `--estimate`、`--check-models`（每次檢查都正常）、`--init-config`、`--help` 或 `--version` 也以 0 結束（沒有稽核，也沒有判定） |
 | `4` | — | live 模式模型呼叫失敗，或在 live 模式以 `--cache-only` 執行時回應快取沒有答案 |

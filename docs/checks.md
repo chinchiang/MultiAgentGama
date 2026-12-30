@@ -50,11 +50,40 @@ Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*`
 共用來源標記會列出相同程式檔的雙方，範圍為 512 至 256000 位元組的指定 Python 與 JS/TS 副檔名，排除常見測試及發行目錄。分組前須查明重複原因。此篩檢無法證明來源獨立性或授權。
 限制新建輸出目錄的存取權限。回傳 0 表示完成報告，2 表示命令失敗。請檢查 review.json 中的排除原因與覆蓋缺口。只有四次吻合且該呼叫沒有相衝期望值的項目，才會在 references.json 暫列為通過。兩份檔案均不得傳給模型。納入前由兩名審查者確認權限、來源獨立性、過往曝光與標籤。結果分歧仍須查證。
 
+### 跨批次資格複查與五類參考答案草稿
+
+以受限制的本機目錄保存下列指令的 JSON 輸出，輸入摘要另行保存。兩種模式都不執行輸入程式碼，也不核准樣本。請勿把開發、合成或已曝光的樣本移入正式保留組。
+
+補充重播僅供複核。先從可信管道取得計畫及紀錄的 SHA-256，再執行下列指令，每個批次依計畫順序各列一次 `--batch`。
+
+`python scripts/replay_evidence.py PLAN PLAN_SHA RUNS RUNS_SHA --batch REGISTRY PINS ARCHIVES REPLAY LOG`
+
+計畫包含原始摘要檔的雜湊陣列 `snapshots`、保留的斷言識別碼陣列 `withheld`，以及以斷言識別碼為鍵的 `scope`。各項釘選容器映像 `image`、設定摘要 `context`、原始碼及測試檔摘要 `source`、`test`。紀錄的 `plan` 綁定計畫雜湊，`runs` 依識別碼列出兩輪交替的 `batch`、`isolated`。每筆含 `mode`、`image`、`context`、具型別的結果雜湊 `value` 及 `evidence`。以證據雜湊為檔名，放在紀錄旁的 `evidence/`，內容為 `mode`、`image`、執行摘要 `run` 及依識別碼對應 `context` 與 `value` 的 `observations`。
+
+`collect` 在批次失敗後仍逐條隔離重播。整理原始紀錄時使用 `batch_values`、`tenant_value` 或 `legacy_bytes`，另外保存原始紀錄及其摘要供稽核。指令核對封存樹、完整呼叫群組與標準化證據，無法證明執行來源或授權。成功僅回報 `pending_review`，不改寫參考答案。
+
+`python scripts/review_replays.py --replay PLAN PLAN_SHA RUNS RUNS_SHA --batch REGISTRY PINS ARCHIVES REPLAY LOG --prepare DIR`
+
+每輪各列一次 `--replay`，每個原始快照依序各列一次 `--batch`。工具重驗各輪，拒絕重複或保留的識別碼，建立新的私有目錄。請另存輸出的 packet.json SHA-256。`evidence/` 內的各專案檔即為執行證據。兩人分別使用 `reviewer-1/` 和 `reviewer-2/` 的空白表單，逐條核對釘選的來源、測試、前置設定與原始執行紀錄。原始紀錄另行保存。
+
+跨輪次檢查時，每個隔離執行摘要只能對應一條斷言。即使多條斷言共用原生測試方法，也須分別執行。只有同一專案、同一映像的批次執行可涵蓋多個識別碼。同一次執行中，同一斷言的觀測紀錄必須一致。明確標記的平台模擬不得作為原生證據。核准證據須與複核封包、專案證據及執行摘要分開。
+
+驗票時將 `--prepare DIR` 換成 `--confirm PACKET_SHA APPROVED_REGISTRY SHA REVIEWS SHA`。複核後的登錄表須通過樣本資格檢查，並保留原專案識別碼、儲存庫、提交及分組。不可用執行紀錄代替授權、曝光或獨立性證據。四份證據與兩份投票檔均以 SHA-256 為檔名，放在複核檔旁的 `evidence/`。沿用盲測複核格式，`cases` 填入證據包摘要，`registry` 填入複核後的登錄表摘要，標籤依證據包順序排列。將各份已填表單轉為投票紀錄，四項摘要依角色放入 `evidence`。兩人須獨立核准相同的標籤與證據，保管人另行查證身分與授權。驗票成功仍為 `formal=false`，正式盲測另須資格審查與封存。
+
+`python scripts/prepare_calibration.py inventory --batch REGISTRY PINS ARCHIVES REPLAY LOG LOG_SHA [--history JSON SHA256]` 可重複指定已執行的批次。使用 `qualify_projects.py` 的登錄表、釘選檔、封存目錄、輸出目錄與標準輸出摘要檔。逐案核對重播證據，重建先前吻合的 Git 樹，跨批比較儲存庫、擁有者、套件名、提交、目錄樹、已填寫的家族及部分相同原始碼。歷史名稱為字串陣列，名稱比對只保留小寫英數字。每案列出一項優先行動及完整阻擋清單。相同名稱可能誤中，未命中也不能證明獨立、未曝光或取得授權。
+
+`python scripts/prepare_calibration.py draft CONTRACTS SHA256 BATCH SHA256 ISOLATED SHA256` 讀取三份分開釘選的 JSON。契約以專案識別碼對應 `commit`（40 位小寫十六進位）與 `panel`。沿用下方 seal 的面板格式，將每題的 `truth` 和 `failure` 換成 `kind` 和 `quotes`。人工標註必要功能 `required`、額外防禦 `optional`、保護承諾 `protected` 或互相矛盾的宣告 `contradictory`，各附一段宣告原文，矛盾時附兩段不同原文。
+
+兩份執行紀錄含契約檔摘要 `contracts`、`mode`（`batch` 或 `isolated`）、不同的執行紀錄摘要 `run` 及 `results`。每份結果以專案識別碼對應依題序排列的陣列，每題含測試文字 UTF-8 的 `test_sha256`、`status` 與 `failure`。兩次須一致。`pass` 的失敗文字須為空。`assertion` 須提供失敗文字，依上述契約順序產生 functional、hardening、security 或 conflict。逾時與環境錯誤不得填成斷言失敗。 原始紀錄須放在各紀錄檔旁的 `evidence/<run>`，包含相同的 contracts、mode、results，以及整數時間戳記 start 和 stop，結束時間須晚於開始時間。
+
+輸出含私有答案與引文。工具檢查原文與證據結構，無法證明語意、執行紀錄真實性或來源獨立性。請另行比對原始紀錄、提交、測試及授權，再依下方流程複核與封存。草稿不可直接當作正式案例檔。
+
 ### 盲測自動化（Trial automation）
 
 使用 `python scripts/calibration_trial.py` 加上下列子命令。每份輸入後緊接由獨立管道保存的 SHA-256。成功回傳 0，稽核未達標回傳 1，輸入或執行無效回傳 2。請在受限制的本機目錄保存紀錄，輸出目錄必須尚未存在。
 使用 `controls OUTPUT` 執行五個內建對照案例各兩次，寫入 controls.json。這些標籤範例排除於正式封存之外。命令不執行外部提供的程式碼。
 正式盲測請在 seal 加上 `--reviews MANIFEST SHA256`。私有清單的 registry 與 cases 分別為登錄表和答案檔摘要，projects 以所有保留組識別碼為鍵。每案提供 permission、exposure、independence、execution 四項證據摘要，以及 reviews 兩份審查紀錄的摘要陣列。檔案置於清單旁的 evidence/，以小寫 SHA-256 命名，不加副檔名。每份審查 JSON 含 reviewer、project、registry、cases、decision（approved）及按原題順序排列的 labels。摘要只能核對一致性，身分、權限、獨立性與證據內容須另行查證。
+每份核准紀錄須另含 `evidence` 物件，將 permission、exposure、independence、execution 各自對應至專案項目的四份摘要。更換檔案或調換類別須重新核准。舊紀錄若缺少對照表，須重新複核後才能封存。
 審查紀錄須保密，僅另送摘要給獲授權的操作人員。完成路由及快取控制查核後，使用 `--live --reviews-sha256 SHA256`。缺少或不符的摘要將阻止線上呼叫。未綁定複核摘要的稽核無法通過。
 
 1. `cohort projects.csv PROJECTS_SHA` 檢查已審核清單。欄位順序為 `project_group,repository,commit_sha,upstream_family,template_family,license,data_use_approved,prior_exposure,domain,reviewer_1,reviewer_2,split,exclusion_reason`。使用 GitHub HTTPS 網址、40 位小寫提交雜湊、兩位不同審查者、yes 授權、no 曝光、空白排除原因，分組限 development、diagnostic、holdout。每一共同來源或共用範本只保留一個代表，無範本者用專案專屬代碼。工具無法代替授權查證與人工審查。
@@ -65,6 +94,11 @@ Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*`
 
 ### 重播回歸驗收
 
+根目錄 tsconfig.json 中的 `@/*`、`$lib/*` 必須只指向 `src/*` 或 `./src/*`，且基底網址須為預設值或目前目錄。解析範圍限於 src。Python 重播可載入已驗證的套件資源 `tldextract/.tld_set_snapshot` 供離線查詢網域後綴，並記錄摘要。
+使用 setuptools.build_meta、含 setuptools_scm 表但缺少 project 表時，若 setup.cfg 的 metadata 未明列版本，`--versions` 可核對其中的套件名。版本仍須另外對照 Git 提交。Node 資源追蹤在既有限額內支援單行具名相對再匯出。小型 JavaScript 模組有具名函式匯出時，支援的首行本機 JSON require 會轉為 JSON 匯入。仍套用原有資源篩選。
+
+針對 `getTimeoutMs`、`getConcurrencyLimit`、`getMaxRetries`、`getRetryDelayMs`，使用 `--contexts` 指定刪除變數的 `limit-unset` 或指定常值的 `limit-VALUE`。釘選測試的第一個敘述必須是斷言前一行的對應設定。僅可變更對應的 MCP_TIMEOUT、MCP_CONCURRENCY、MCP_MAX_RETRIES 或 MCP_RETRY_DELAY。衝突組必須整組提供。
+
 把每次 `qualify_projects.py` 的標準輸出另存為 JSON 摘要，保留兩輪輸出目錄。獨立保存摘要的 SHA-256、工具提交、建置記錄與相依鎖檔。沿用原登錄表、來源及版本釘選，第二輪加上 `--baseline OLD/review.json SHA256`。
 可搭配 `--execute` 指定 `--project-images JSON SHA256`，以專案群組對應兩個可信任映像識別碼的陣列（依序為 Python、Node）。未指定的專案使用預設映像。原生擴充須在隔離環境從相符的來源及鎖檔建置，放入可信任 Python 映像的 `/opt/replay-native/<commit>/<package>/`。僅在一般匯入找不到子模組時查找擴充。Python 診斷輸出不參與答案比對。
 需要預先建置的 Node 檔案時，可加上 `--built-assets JSON SHA256`，各群組對應 `{"commit":"<commit>","files":{"dist/client.mjs":"<sha256>"}}`。檔案放在清單旁，以小寫 SHA-256 命名。限 dist 下的 js、mjs 或 cjs，每群組至多 16 個，每檔至多 2 MiB，合計至多 64 MiB。另核對建置來源，禁止覆寫封存檔。重播支援部分 CommonJS 設定、tsdown 套件版本注入、靜態相對匯入的 JSON 及固定 CPU 數量替身。仍須人工核對建置等效性。
@@ -73,7 +107,32 @@ Node 重播將一般標準輸出寫入導向診斷通道。可辨識特定的單
 保留基準中尚未解決的 Node 呼叫衝突，避免個別補上環境設定時拆散同組斷言。
 執行 `python scripts/check_replay.py REGISTRY OLD OLD_LOG OLD_SHA NEW NEW_LOG NEW_SHA`。OLD 和 NEW 是輸出目錄，LOG 是各次摘要檔。結束碼 0 表示無退步，1 表示遺失樹、斷言或既有答案，2 表示證據無效。逐筆結果記錄保留、退步、恢復、未採用、新增與遺失。只允許原本未通過、沒有衝突且能唯一配對的案例補上前置設定。既有答案須保留相同識別碼、資源及兩次批次與兩次獨立觀察。此檢查無法證明執行紀錄的來源，也不授予正式保留組資格。
 
-要重播前置條件不同的衝突呼叫，請先逐條對照上游測試與設定，在獨立保存的 JSON 物件中將每個原始斷言識別碼對應至 `["測試檔 SHA-256","設定名稱"]`。設定名稱限 `qualify_projects.py` 的 `_CONTEXTS` 依函式列出的選項。將同一份 `--contexts JSON SHA256` 傳給搭配 `--baseline`、`--execute` 的資格審查及後續比對。保留先前已通過的設定。資格審查從封存檔核對測試摘要，比對工具從新摘要及每筆記錄核對清單。原始呼叫與斷言識別碼維持不變。
+要重播前置條件不同的衝突呼叫，請先逐條對照上游測試與設定，在獨立保存的 JSON 物件中將每個原始斷言識別碼對應至 `["測試檔 SHA-256","設定名稱"]`。可使用 `_CONTEXTS` 的具名設定或下述經驗證的前置設定。將同一份 `--contexts JSON SHA256` 傳給搭配 `--baseline`、`--execute` 的資格審查及後續比對。保留先前已通過的設定。資格審查從封存檔核對測試摘要，比對工具從新摘要及每筆記錄核對清單。原始呼叫與斷言識別碼維持不變。
+
+對於 `scripts/replay_setup.py` 列出的目標，可用 `qualify_projects.setup_entry(archive, files, case, ordinal)[0]` 產生各筆清單項目。作業系統模擬的 ordinal 是擷取參數表的順序，從零開始，其他呼叫使用零。每筆綁定測試檔及以 `setup-` 開頭的輸入摘要。請提供整組呼叫。資格審查會從封存檔重新推導輸入，拒絕不符的設定。支援環境變數常值、Cookie 狀態、本機無障礙外掛、TypeScript 根目錄與原始碼別名、受限的 Markdown 匯入、Haps 設定、Django 測試設定、規則註冊及平台模擬。Bun 解析器只要呼叫匯入的 spawn 函式就會被拒絕，即使它已捕捉例外。佇列名稱檢查只讀取網址設定常值，不會執行設定檔。請使用具有對應相依套件的映像。模組缺失或執行期錯誤而無法執行的案例也可用前置設定重試。請保留設定及模擬環境紀錄供複核，吻合的結果仍屬暫定。
+
+前置設定重播僅接受已辨識的目錄操作、環境變數、模型掃描、非同步工作階段與離線服務替身。自訂可等待物件由協程等候。重播會檢查已宣告的呼叫與重試序列，不會載入上游測試模組。轉檔僅使用固定的靜態 HTML、CSS 或文字，在各自的暫存目錄中執行。產物須為有界的一般檔案，並符合 JPEG 或 PDF 起訖標記。此檢查不判定視覺內容。
+
+Python 相等比較會將有界 JSON 結構中絕對值小於 2^53 且值為整數的內建浮點數轉成整數。含小數部分或非有限的值仍列為未解。正規表示式比對物件僅可用於真假斷言。輸入及媒體模擬須有上游明示的替換設定與對應呼叫。媒體路徑僅接受暫存目錄中的 JPG 或 MP4 常值檔名，不執行實際上傳。
+
+對指定的序列、持久映射及 JSON 容器，只投影有界的資料，且物件須與投影結果相等。結構比對只允許 cleanEnv 的五個固定、不可列舉的布林旗標。代理僅可讀取輸入已提供的單一公開欄位。儲存區重播核對套件名稱、建置入口、版本與測試寫入順序。IndexedDB 使用隔離的記憶體替身。元件類別名稱限明示 happy-dom 的測試。VAT 查詢與編輯器設定只使用核准的本地替身。
+
+對本機儲存、登錄表、外部服務及設定檔的重播，僅從已釘選的測試擷取支援的常值與操作順序。測試程式不會進入容器。瀏覽器文字節點需在映像內提供 jsdom。模擬可見性、平台、環境變數、快取或 API 回應時，須在複核紀錄列出替代範圍。設定表的各列必須產生相同布林結果才能共用一條斷言。TypeScript 的 ~ 別名只接受設定檔明列的單一來源目錄對應。結構比對允許巢狀的無原型字典，仍拒絕隱藏屬性和自訂序列化。讀取 URL 主機名稱使用原生存取器。
+
+每個專案先固定一組映像及前置設定，再重跑整組。比對原始斷言識別碼、輸入摘要、批次與獨立觀測。缺票、未完成的前置設定或仍有衝突的群組均保留待審。
+#### 複核者的環境檢查
+
+
+Django 服務重播須在既有離線限制內使用拋棄式映像。PostgreSQL 只經由 `/tmp/service` 的本機通訊端連線，以非超級使用者 `replay` 存取 `postgres` 資料庫。Redis 必須為空，且只監聽容器內回環介面的 6379 埠。每個容器均啟動全新服務，禁止連接現有資料庫。結構描述設定只重建有限的建立與重新命名步驟，未驗證遷移及完整租戶生命週期。RDS 前置設定須核對已釘選的本機 Moto 模擬。請一併保存服務設定、實際動作與映像摘要供複核。
+
+完整租戶生命週期須另外驗證。先複核並釘選上游程式與測試，再於無外網的拋棄式容器內逐一執行。每次先遷移共用結構描述，再由租戶模型建立結構描述並套用遷移。記錄複製後的資料、序列、權限及失敗時的清理結果。需要建立角色的測試須單獨隔離。至少在兩個全新資料庫核對原始斷言、整個測試結果及跳過次數。不得沿用前一條測試留下的結構描述。
+
+音訊產物需保留輸入、模型權重及相依套件的來源與摘要。從空目錄開始，核對頻譜的維度及有限值，再解析新產生的 PDF，檢查頁數與標題。脈衝訊號、替代載入器或預先提供的分段只供元件診斷。原生測試與元件診斷均須獨立封存，不得直接匯入正式參考答案。
+
+
+#### 重播群組與平台範圍
+
+僅支援 CPU 的輪檔需保存原始套件版本、官方索引網址及 SHA-256。分別比對公開版本安全公告與實際 CPU 建置的執行結果。請在乾淨的虛擬環境記錄生效的套件。安全修補回補須保留原始公告、原始碼與修補檔雜湊、上游回歸結果及建置輪檔摘要。本機回補不會改變上游版本的公告狀態。
 每組必須完整提供。若同一設定下有不同答案，或任一成員的兩次批次與兩次隔離觀測未全部吻合，整組仍保留衝突。只重播選定前置條件，重複參數列可只取代表案例。Promptfoo 的路由及追蹤測試在容器內取用上游處理函式與生命週期方法，模擬資料儲存、接收器及部分評估工作。這些結果僅供複核，完整整合測試及保留組資格仍須另行驗證。
 
 對於原本為 `disagreement` 的呼叫，也可用同一份清單補上前置條件。同一呼叫識別碼的成員須全部列入，既有通過的設定不得改寫。同組預期值相同但部分重播失敗時，整組標為 `incomplete_context`。外部命令僅在容器內模擬。Azure 套件查詢按順序核對命令及引數。Netplan 的網路狀態、原生代理程式的啟動結果、Docker 憑證路徑與瀏覽器環境皆屬測試替身。模組匯入測試僅額外掛載指定的小型資料模組，並記錄檔案摘要。
@@ -87,7 +146,7 @@ cmd2 的 `unsupported_fixture` 可釘選 `wildcard-bin` 或 `removed-cwd`。工�
 
 Linux 重播亦辨識直接使用 `pytest.mark.skipif(platform.system() != "Windows", ...)` 與 `unittest.skipUnless(sys.platform.startswith("win"), ...)` 的 Windows 條件。直接回傳的例外規則相同，仍需另行取得平台證據。
 
-比對指令加上 `--backlog` 可追蹤基準中所有未取得參考答案的斷言，包含複核範圍外的衝突。每筆列出新舊識別碼、測試位置、判定及執行結果。衝突成員即使個別吻合也只計一次，群組依專案及呼叫識別碼計數。剩餘數包含遺失案例，扣除已恢復案例。既有答案退步及新增案例另查全量比對結果。
+比對指令加上 `--backlog` 可追蹤基準中所有未取得參考答案的斷言，包含複核範圍外的衝突。每筆列出新舊識別碼、測試位置、判定及執行結果。衝突成員即使個別吻合也只計一次，群組依專案及呼叫識別碼計數。剩餘數包含遺失案例，扣除已恢復案例。既有答案退步及新增案例另查全量比對結果。每筆的 “previous_execution” 記錄基準執行結果，“execution_changes” 彙整有新執行結果且原因改變的筆數。
 
 重播比對通過後仍可能有保留未決的斷言。將參考答案用於獨立評估前，請核對待辦清單與平台模擬標記。
 

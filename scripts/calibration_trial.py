@@ -157,8 +157,9 @@ def reviewed(args, rows, panels):
         return raw
 
     for project, entry in bundle["projects"].items():
-        for name in ("permission", "exposure", "independence", "execution"):
-            proof(entry[name])
+        evidence = {name: entry[name] for name in ("permission", "exposure", "independence", "execution")}
+        for key in evidence.values():
+            proof(key)
         votes = entry["reviews"]
         require(isinstance(votes, list) and len(votes) == len(set(votes)) == 2, "review")
         labels = [item["truth"] for item in panels[project]["items"]]
@@ -167,7 +168,7 @@ def reviewed(args, rows, panels):
             vote = json.loads(proof(key), object_pairs_hook=unique)
             require(vote["reviewer"] in people and vote["project"] == project and vote["registry"] == args.digest
                     and vote["cases"] == args.cases_digest and vote["decision"] == "approved"
-                    and vote["labels"] == labels, "review")
+                    and vote["labels"] == labels and vote.get("evidence") == evidence, "review")
             people.remove(vote["reviewer"])
     return digest
 

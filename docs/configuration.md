@@ -4,6 +4,11 @@
 
 本文完整說明 `vibeharness/config/agents_config.yaml` 的每一個欄位：語義、預設值與實際生效範圍（以程式碼行為為準）。
 離線候選重播的 `--contexts` 可為衝突、分歧、特定平台及參數化路徑指定前置條件。設定格式與模擬限制見[檢查指南](checks.md)。
+`prepare_calibration.py` 只讀取命令列指定的私有資料，不讀取模型設定。格式見[檢查指南](checks.md)。
+離線雙人複核請使用 `review_replays.py`，輸入及證據與模型設定分開保存。詳見[檢查指南](checks.md)。
+正式盲測核准紀錄須包含 `evidence` 對照表，封存前請參閱[盲測檢查](checks.md)。
+離線重播以 `--versions` 讀取釘選的 SCM 版本，並以 `--contexts` 指定受限的測試環境設定。
+離線重播會讀取根目錄 tsconfig.json 內特定的來源別名。詳見[檢查指南](checks.md)。
 
 
 設定檔分三大區段：**`global`**（執行與沙盒參數）、**`models`**（模型提供者定義）、**`agents`**（各 Agent 的模型路由）。找不到設定檔或 YAML 損壞會直接報錯（`ConfigError`，CLI 以 exit code 5 中止）；`--config` 指向目錄、無法讀取或二進位檔，最上層不是 mapping，`global`／`models`／`agents` 區段不是 mapping，或 `models.<alias>`／`agents.<id>` 項目不是 mapping，也一樣，不會用讀錯的設定執行。空的 `global:` 區段代表使用 global 的預設值；各區段不會與內建設定合併，所以沒有 `agents`／`models` 的檔案就沒有審查者（證據缺口）。harness 不認得的鍵（例如拼錯的 `max_filez`）沒有作用，啟動時會印出警告。`models.<alias>.api_key_env`、`aws_profile_name` 與 `aws_region_name` 必須是非空字串或 null（`ConfigError`，exit 5）。數值必須是有限的：任何數值鍵寫成 YAML 的 `.nan`／`.inf` 都是 `ConfigError`（exit 5）。函式庫呼叫端的 `Overrides`（`max_files` ≥ 1、`max_model_calls` ≥ 0、`mutation_max_mutants` ≥ 1，都是整數）也依同樣的規則驗證。
@@ -122,7 +127,7 @@ CLI 啟動時可用 `--config <路徑>` 改用其他設定檔、`--mode` 覆蓋 
 - 原始碼與回報根因均指向同一整除後無條件加一算式時，不同 OWASP 標籤分開保留，並以 `related_finding_ids` 關聯。關聯不增加票數。
 - **交叉驗證者是動態的**：系統依代理 ID 排序 `whitebox_verifier_*` 條目，再依模型別名解析出的模型分組。每組保留第一個驗證者，其餘條目會被略過並記錄警告。計票時，每個實際回應的模型對每筆發現最多一票；多個驗證者若由同一備援模型回答，合計仍最多一票。每筆發現只由「沒有回報它」的模型投票（模型不評審自己的發現）；其他模型也回報過同一缺陷（去重合併時記錄）則算一票確認。若無須派發驗證批次，且至少有一筆非模擬發現、每筆非模擬發現都有獨立佐證，即可套用仲裁。若已派發批次卻未收到任何有效的 confirm 或 reject，發現仍是未經驗證的假設（已確認數顯示 N/A）。當設定了至少兩個不同的審查模型時，若設定的獨立驗證模型少於兩個，或存在非模擬的審查發現但未完成有效交叉驗證（全為 `unsure` 或無法使用），品質閘門會記錄 `NO_CROSS_VERIFICATION` 證據缺口（判定最多為 `INCONCLUSIVE`，不會是 `READY_TO_SHIP`）。
 - 其餘 agent（測試生成、威脅建模、攻擊場景合成）由程式以固定 `agent_id` 呼叫，設定檔控制其模型與溫度。 Python 靜態檢查不採計常數或元組斷言、直接返回、拋出例外或 pytest 略過後的不可達敘述、常數為假的分支，以及遭捕捉後未重新拋出的斷言。JS／TS 單靠 `assert.ok(true)` 或 `if (false)` 下的 throw 也不算。檢查涵蓋常見寫法，無法證明測試有效。
-- **驗證者也替黑箱失敗分類**：每個本來會算資安突破的黑箱失敗，交給 `whitebox_verifier_*` 中排除 `blackbox_test_synthesizer` 模型的驗證者（寫出測試的模型不判斷自己的測試），投 `defect`／`functional`／`hardening`／`unsure`。`hardening` 票要寫出依據（`never_promised` 或 `attacker_model`），並從目標程式碼檔或 `trust_boundary_docs` 的文件引用至少 20 個非空白字元、附上那個檔案的路徑；空白正規化後找不到逐字相同的引文，那張票算 `unsure`（#431）。被問到的驗證者過半數投 `hardening`，才記為強化建議（`NEEDS_FIXES`，不是 `BLOCKED_CRITICAL_RISK`；`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。所以改掉攻擊合成的 `model_alias`，會改變由哪些驗證者分類。威脅落在底線上時（STRIDE 分類是權限提升、資訊外洩或仿冒，或 `owasp_mapping`／`atlas_mapping`／標題指向注入、存取控制失效或 ADR 0001 列出的其他高危類別，不分大小寫；#231），只有被問到的驗證者至少 2 位、全數以 `attacker_model` 投 `hardening` 且引文都通過時才降級；可問的驗證者少於 2 位時不送去分類，維持資安突破（`docs/adr/0003-attacker-model-check-before-a-breach.md`）。分類呼叫算進 `max_model_calls`；`--estimate` 為每位分類的驗證者列一列情境呼叫：威脅數 × `failed_share`（0.3，攻擊測試以自己的斷言失敗的比例）支失敗，驗證者少於 2 位時再乘上 `off_floor_share`（0.5，失敗中不在底線上的比例），每次呼叫 5 或 15 支（#234、#431）。 STRIDE 類別缺漏或無法辨識時仍以 Tampering 顯示，降級時套用嚴格底線。合併重複威脅時保留此限制。EoP、Privilege Escalation 和 Info Disclosure 會對應到標準類別。
+- **驗證者也替黑箱失敗分類**：每個本來會算資安突破的黑箱失敗，交給 `whitebox_verifier_*` 中排除 `blackbox_test_synthesizer` 與 `blackbox_threat_modeler` 所用模型的驗證者，投 `defect`／`functional`／`hardening`／`unsure`。`hardening` 票要寫出依據（`never_promised` 或 `attacker_model`），並從目標程式碼檔或 `trust_boundary_docs` 的文件引用至少 20 個非空白字元、附上那個檔案的路徑；空白正規化後找不到逐字相同的引文，那張票算 `unsure`（#431）。被問到的驗證者過半數投 `hardening`，才記為強化建議（`NEEDS_FIXES`，不是 `BLOCKED_CRITICAL_RISK`；`docs/adr/0001-hardening-recommendations-stop-at-needs-fixes.md`）。所以改掉攻擊合成的 `model_alias`，會改變由哪些驗證者分類。威脅落在底線上時（STRIDE 分類是權限提升、資訊外洩或仿冒，或 `owasp_mapping`／`atlas_mapping`／標題指向注入、存取控制失效或 ADR 0001 列出的其他高危類別，不分大小寫；#231），只有被問到的驗證者至少 2 位、全數以 `attacker_model` 投 `hardening` 且引文都通過時才降級；可問的驗證者少於 2 位時不送去分類，維持資安突破（`docs/adr/0003-attacker-model-check-before-a-breach.md`）。分類呼叫算進 `max_model_calls`；`--estimate` 為每位分類的驗證者列一列情境呼叫：威脅數 × `failed_share`（0.3，攻擊測試以自己的斷言失敗的比例）支失敗，驗證者少於 2 位時再乘上 `off_floor_share`（0.5，失敗中不在底線上的比例），每次依驗證者的有效批次大小分配（預設上限為 5 或 15 支）（#234、#431）。 STRIDE 類別缺漏或無法辨識時仍以 Tampering 顯示，降級時套用嚴格底線。合併重複威脅時保留此限制。EoP、Privilege Escalation 和 Info Disclosure 會對應到標準類別。
 
 ### 現行 agent 一覽
 
@@ -132,7 +137,7 @@ CLI 啟動時可用 `--config <路徑>` 改用其他設定檔、`--mode` 覆蓋 
 | `whitebox_reviewer_deepseek` | deepseek | 0.1 | 安全與防禦：輸入清洗、注入（SQL／命令／路徑）、防禦性檢查、資源耗盡、不安全的並行 |
 | `whitebox_reviewer_glm` | glm | 0.2 | 規格與契約：API 簽章遵守、業務規格一致性、契約違反、授權檢查（BOLA／BFLA） |
 | `whitebox_reviewer_gemini` | gemini | 0.2 | AI 整合與供應鏈：呼叫模型的程式碼對照 OWASP Top 10 for LLM Applications 2026（LLM01–LLM10），以及寫死的憑證與未鎖版的相依套件 |
-| `whitebox_verifier_claude`／`_deepseek`／`_glm`／`_gemini` | 各自同名模型 | 0.0 | 對非自家模型回報的發現投票：confirm／reject／unsure；排除攻擊合成的模型後，也對黑箱失敗投 defect／hardening／unsure |
+| `whitebox_verifier_claude`／`_deepseek`／`_glm`／`_gemini` | 各自同名模型 | 0.0 | 對非自家模型回報的發現投票：confirm／reject／unsure；排除威脅與測試的作者模型後，也對黑箱失敗投 defect／functional／hardening／unsure |
 | `whitebox_test_generator` | deepseek | 0.3 | 針對確認缺陷生成可執行 pytest 測試 |
 | `blackbox_threat_modeler` | claude | 0.2 | STRIDE、OWASP API 與（AI 整合型目標的）OWASP LLM 威脅建模 |
 | `blackbox_test_synthesizer` | deepseek | 0.2 | 威脅場景轉黑箱攻擊腳本（BOLA、注入、限流、提示詞注入） |
