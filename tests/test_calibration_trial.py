@@ -307,3 +307,67 @@ def test_self_project_cannot_enter_cohort(tmp_path, field, value):
                                               "upstream_family": "example-a",
                                               "template_family": "template-a"}[field], value))
     assert invoke("cohort", path, digest(path), code=2)["invalid"] == "self_project"
+
+
+def test_prepare_reference_evidence(tmp_path):
+    """五類草稿必須綁定兩次執行與原文。不可自動核准。
+    Bind five draft labels to two runs and exact citations without approval."""
+    script = Path(__file__).parents[1] / "scripts/prepare_calibration.py"
+    panel = dict(source="def label(n): return n", declaration="Show a label. Hide a label.", items=[])
+    for i, kind in enumerate(("required", "required", "optional", "protected", "contradictory")):
+        panel["items"].append(dict(name="label", goal="Display", asset="label", attacker="viewer",
+                                   boundary="display", test=f"assert label({i}) == 0", kind=kind,
+                                   quotes=["Show a label."] + ["Hide a label."] * (i == 4)))
+    spec = tmp_path/"contracts.json"
+    spec.write_text(json.dumps({"example": dict(commit="a"*40, panel=panel)}))
+    results = [{"status": "assertion", "failure": "expected 0"} for _ in range(4)]
+    results.insert(0, {"status": "pass", "failure": ""})
+    for entry, item in zip(results, panel["items"], strict=True):
+        entry["test_sha256"] = hashlib.sha256(item["test"].encode()).hexdigest()
+    batch, isolated = tmp_path/"batch", tmp_path/"isolated"
+
+    proofs = tmp_path/"evidence"
+    proofs.mkdir()
+
+    def record(path, mode):
+        data = dict(contracts=digest(spec), mode=mode, results={"example": results})
+        raw = json.dumps(dict(data, start=1, stop=2)).encode()
+        key = hashlib.sha256(raw).hexdigest()
+        (proofs/key).write_bytes(raw)
+        path.write_text(json.dumps(dict(data, mode=path.name, run=key)))
+        return proofs/key
+
+    def prepare(ok=False):
+        args = [sys.executable, str(script), "draft"]
+        for path in (spec, batch, isolated):
+            args.extend((str(path), digest(path)))
+        proc = subprocess.run(args, capture_output=True, text=True)
+        assert proc.returncode == (0 if ok else 2), proc.stderr
+        return json.loads(proc.stdout)
+
+    record(batch, "batch")
+    record(isolated, "isolated")
+    draft = prepare(True)
+    assert not draft["formal"] and draft["pending_review"]
+    assert [r["truth"] for r in draft["panels"]["example"]["items"]] == [
+        "pass", "functional", "hardening", "security", "conflict"]
+    proof = record(isolated, "isolated")
+    proof.write_text("{}")
+    prepare()
+    record(isolated, "batch")
+    prepare()
+    results[2]["failure"] = "different"
+    record(isolated, "isolated")
+    prepare()
+    panel["items"][4]["quotes"][1] = "Fabricated."
+    spec.write_text(json.dumps({"example": dict(commit="a"*40, panel=panel)}))
+    prepare()
+    record(batch, "batch")
+    record(isolated, "isolated")
+    prepare()
+    panel["items"][4]["quotes"][1] = "Hide a label."
+    spec.write_text(json.dumps({"example": dict(commit="a"*40, panel=panel)}))
+    results[2]["status"] = "timeout"
+    record(batch, "batch")
+    record(isolated, "isolated")
+    prepare()

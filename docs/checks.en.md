@@ -50,6 +50,18 @@ For a repeat sample, supply `--baseline REVIEW SHA256` using a previous review.j
 A shared source flag marks both owners of identical code files (512–256000 bytes, selected Python and JS/TS extensions, excluding common test and distribution directories). Resolve possible duplicates before selection. This screen cannot establish independent origins or licensing rights.
 Keep the new output directory private. Exit 0 means the report was written, 2 means the command failed. Inspect review.json for blockers and missing coverage. Only four matching observations without a conflicting expectation for that call enter references.json as provisional pass answers. Never send either file to models. Confirm permissions, independent origins, exposure and labels with two reviewers before admission. A mismatch alone cannot establish a defect.
 
+### Cross-batch review and five-class reference drafts
+
+Store JSON output in a restricted local directory and retain input digests independently. Neither command executes supplied code or approves projects. Keep development, synthetic and exposed samples out of the formal holdout.
+
+`python scripts/prepare_calibration.py inventory --batch REGISTRY PINS ARCHIVES REPLAY LOG LOG_SHA [--history JSON SHA256]` accepts repeated executed batches. Supply the registry, pins, archive directory, output directory and captured standard output from `qualify_projects.py`. It verifies replay evidence, rebuilds previously matched Git trees and compares repositories, owners, package names, commits, trees, declared families and selected identical source files across batches. History is an array of names. Name comparison retains lowercase ASCII letters and digits. Each project has one next action and a full blocker list. Name matches can be incidental. Absence of matches cannot establish independence, lack of exposure or permission.
+
+`python scripts/prepare_calibration.py draft CONTRACTS SHA256 BATCH SHA256 ISOLATED SHA256` reads three separately pinned JSON files. Contracts map project IDs to `commit` (40 lowercase hex digits) and `panel`. Use the seal panel format below, replacing each item's `truth` and `failure` with `kind` and `quotes`. Annotate required behavior as `required`, additional defenses as `optional`, protection commitments as `protected` and contradictory declarations as `contradictory`. Supply one verbatim declaration excerpt or two distinct excerpts for contradictions.
+
+Both records contain the contract file digest `contracts`, `mode` (`batch` or `isolated`), distinct execution record digests `run` and `results`. Results map project IDs to ordered arrays of `test_sha256` over UTF-8 test text, `status` and `failure`. Both runs must agree. A `pass` requires an empty failure string. An `assertion` requires failure text and maps the four contract kinds above to functional, hardening, security or conflict respectively. Never record timeouts or environment errors as assertion failures. Place the original record in `evidence/<run>` beside each input file. Include identical contracts, mode and results plus integer timestamps start and stop with stop later than start.
+
+Output contains private answers and citations. The tool checks literal excerpts and evidence structure. Independently verify semantics, original execution records, commits, tests, independence and permissions before review and sealing below. The draft cannot serve directly as the formal case file.
+
 ### Blind trial automation
 
 Use `python scripts/calibration_trial.py` with the subcommands below. Supply each input with its independently retained SHA-256. Exit 0 means success, 1 unmet audit gates, 2 invalid input or execution. Keep artifacts in a restricted local directory. Output directories must be new.

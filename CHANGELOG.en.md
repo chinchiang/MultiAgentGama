@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Engineering
+
+- Compare provenance across offline project inventories and prepare five classes of reference answers for review.
+
 ## [0.21.1] - 2026-12-30
 
 This patch improves offline candidate replay in the source repository. It checks pinned inputs, compares each assertion across runs and labels simulated platform results. The installed CLI and Python API are unchanged.

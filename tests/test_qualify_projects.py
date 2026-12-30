@@ -4468,3 +4468,36 @@ def get_exes_in_path(prefix):
     if broken:
         cases = json.loads((tmp_path/"after/review.json").read_text())["example"]["assertions"]
         assert all(c["reason"] == "runtime_error" for c in cases)
+
+
+def test_inventory_rechecks_shared_sources_across_registries(tmp_path):
+    """即使分批審查，也要辨識共用程式碼並拒絕摘要不符的證據。
+    Detect shared code across batches and reject mismatched evidence digests."""
+    scripts = Path(__file__).parents[1]/"scripts"
+    command = [sys.executable, str(scripts/"prepare_calibration.py"), "inventory"]
+    for project in ("first", "second"):
+        folder = tmp_path/project
+        folder.mkdir()
+        table, pins = sample(folder, {"shared.py": b"# identical\n"*55})
+        table.write_text(table.read_text().replace("example,", project + ",", 1))
+        data = json.loads(pins.read_text())
+        pins.write_text(json.dumps({project: data["example"]}))
+        (folder/"example.zip").rename(folder/f"{project}.zip")
+        output = folder/"review"
+        log = folder/"log"
+        meta = subprocess.check_output([sys.executable, str(scripts/"qualify_projects.py"), table,
+                                        sha(table), pins, sha(pins), folder, output, "--execute",
+                                        "sha256:"+"a"*64, "sha256:"+"b"*64])
+        log.write_bytes(meta)
+        command.extend(["--batch", table, pins, folder, output, log, sha(log)])
+    history = tmp_path/"history.json"
+    history.write_text('["ex.ample"]')
+    command.extend(["--history", history, sha(history)])
+    result = json.loads(subprocess.check_output(command))
+    assert not result["formal"] and result["projects"] == 2
+    for row in result["inventory"].values():
+        assert row["tree_match"] and row["references"] == 0
+        assert {"historical_name", "shared_source", "shared_owner", "shared_commit_sha", "permission",
+                "no_assertion"} <= set(row["blockers"])
+    log.write_bytes(meta+b" ")
+    assert subprocess.run(command).returncode == 2

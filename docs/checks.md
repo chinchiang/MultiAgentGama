@@ -50,6 +50,18 @@ Node 可解析本地工作區相依套件、套件版本匯入與宣告的 `@/*`
 共用來源標記會列出相同程式檔的雙方，範圍為 512 至 256000 位元組的指定 Python 與 JS/TS 副檔名，排除常見測試及發行目錄。分組前須查明重複原因。此篩檢無法證明來源獨立性或授權。
 限制新建輸出目錄的存取權限。回傳 0 表示完成報告，2 表示命令失敗。請檢查 review.json 中的排除原因與覆蓋缺口。只有四次吻合且該呼叫沒有相衝期望值的項目，才會在 references.json 暫列為通過。兩份檔案均不得傳給模型。納入前由兩名審查者確認權限、來源獨立性、過往曝光與標籤。結果分歧仍須查證。
 
+### 跨批次資格複查與五類參考答案草稿
+
+以受限制的本機目錄保存下列指令的 JSON 輸出，輸入摘要另行保存。兩種模式都不執行輸入程式碼，也不核准樣本。請勿把開發、合成或已曝光的樣本移入正式保留組。
+
+`python scripts/prepare_calibration.py inventory --batch REGISTRY PINS ARCHIVES REPLAY LOG LOG_SHA [--history JSON SHA256]` 可重複指定已執行的批次。使用 `qualify_projects.py` 的登錄表、釘選檔、封存目錄、輸出目錄與標準輸出摘要檔。逐案核對重播證據，重建先前吻合的 Git 樹，跨批比較儲存庫、擁有者、套件名、提交、目錄樹、已填寫的家族及部分相同原始碼。歷史名稱為字串陣列，名稱比對只保留小寫英數字。每案列出一項優先行動及完整阻擋清單。相同名稱可能誤中，未命中也不能證明獨立、未曝光或取得授權。
+
+`python scripts/prepare_calibration.py draft CONTRACTS SHA256 BATCH SHA256 ISOLATED SHA256` 讀取三份分開釘選的 JSON。契約以專案識別碼對應 `commit`（40 位小寫十六進位）與 `panel`。沿用下方 seal 的面板格式，將每題的 `truth` 和 `failure` 換成 `kind` 和 `quotes`。人工標註必要功能 `required`、額外防禦 `optional`、保護承諾 `protected` 或互相矛盾的宣告 `contradictory`，各附一段宣告原文，矛盾時附兩段不同原文。
+
+兩份執行紀錄含契約檔摘要 `contracts`、`mode`（`batch` 或 `isolated`）、不同的執行紀錄摘要 `run` 及 `results`。每份結果以專案識別碼對應依題序排列的陣列，每題含測試文字 UTF-8 的 `test_sha256`、`status` 與 `failure`。兩次須一致。`pass` 的失敗文字須為空。`assertion` 須提供失敗文字，依上述契約順序產生 functional、hardening、security 或 conflict。逾時與環境錯誤不得填成斷言失敗。 原始紀錄須放在各紀錄檔旁的 `evidence/<run>`，包含相同的 contracts、mode、results，以及整數時間戳記 start 和 stop，結束時間須晚於開始時間。
+
+輸出含私有答案與引文。工具檢查原文與證據結構，無法證明語意、執行紀錄真實性或來源獨立性。請另行比對原始紀錄、提交、測試及授權，再依下方流程複核與封存。草稿不可直接當作正式案例檔。
+
 ### 盲測自動化（Trial automation）
 
 使用 `python scripts/calibration_trial.py` 加上下列子命令。每份輸入後緊接由獨立管道保存的 SHA-256。成功回傳 0，稽核未達標回傳 1，輸入或執行無效回傳 2。請在受限制的本機目錄保存紀錄，輸出目錄必須尚未存在。
