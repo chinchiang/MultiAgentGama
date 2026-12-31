@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Check `base_url` hostnames and their DNS resolution via `resolves_to_disallowed_metadata_host()` before every attempt in `ThreatScenarioBuilder.check_server_live()`, blocking probes that resolve or rebind to cloud metadata or link-local addresses (#568).
+
 ### Engineering
 
 - Update the audit diagrams and exit codes for functional failures, tiered verification and baseline handling. Document the separate calibration review workflow.

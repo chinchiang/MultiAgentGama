@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修正
+
+- `ThreatScenarioBuilder.check_server_live()` 每次探測 `--base-url` 前均透過 `resolves_to_disallowed_metadata_host()` 檢查主機與其 DNS 解析結果，阻擋解析或重試間 DNS rebinding 至雲端中繼資料與 link-local 位址的 SSRF 連線（#568）。
+
 ### 工程
 
 - 更新稽核架構圖與結束碼，說明功能失敗、分層驗證與基準線處理，並補上獨立的校準複核流程。

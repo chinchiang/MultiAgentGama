@@ -117,9 +117,29 @@ class ThreatScenarioBuilder:
 
     def check_server_live(self, base_url: str, timeout_sec: float = 1.0) -> bool:
         """探測目標 HTTP 伺服器是否可連線（對啟動緩慢的情況做短暫重試，且不跟隨 30x 重新導向；#391）。
-        Probes whether the target HTTP server is reachable (with short retries for slow starts, never following 30x redirects; #391)."""
+        每次嘗試前都核對主機與其 DNS 解析結果不指向雲端中繼資料或 link-local 位址，防止 DNS 解析與重試間的
+        DNS rebinding SSRF（#568）。
+        Probes whether the target HTTP server is reachable (with short retries for slow starts, never following 30x
+        redirects; #391). Checks both the hostname and its DNS resolution against cloud metadata and link-local
+        addresses before every attempt, guarding against DNS-based and rebinding SSRF (#568)."""
+        from vibeharness.core.settings import is_disallowed_metadata_host, resolves_to_disallowed_metadata_host
+
+        try:
+            parts = urllib.parse.urlsplit(base_url.strip())
+            host = parts.hostname
+            port = parts.port
+        except ValueError:
+            return False
+        if not host or is_disallowed_metadata_host(host):
+            return False
         opener = urllib.request.build_opener(_NoRedirectHandler())
         for attempt in range(self.PROBE_ATTEMPTS):
+            if resolves_to_disallowed_metadata_host(host, port):
+                logger.warning(bi(
+                    f"拒絕探測 {base_url!r}：主機解析至雲端中繼資料或 link-local 位址",
+                    f"Refused to probe {base_url!r}: host resolved to a cloud metadata or link-local address",
+                ))
+                return False
             try:
                 req = urllib.request.Request(base_url, headers={"User-Agent": "VibeHarness-HealthCheck"})
                 with opener.open(req, timeout=timeout_sec):
