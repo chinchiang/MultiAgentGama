@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-31
+
+本次修補強化執行期與供應鏈資安防禦：在黑箱存活探測以單次 DNS 解析與 IP 釘選連線封死 SSRF DNS rebinding、以 POSIX 逐層 `openat` 消除目錄置換 TOCTOU 競態、強化 `live-smoke.yml` 與 Docker 逾時清理重試、新增預設拒絕的 `.dockerignore` 與 `skills-lock.json` 完整性檢查，並將 `core/sanitize.py`、`ai_static_scanner.py` 與離線校準腳本拆分為高內聚模組（零行為變更）。
+
 ### 修正
 
 - `ThreatScenarioBuilder.check_server_live()` 每次探測改為只解析一次 DNS 並將 TCP／TLS 連線直接釘選至已驗證 IP（保留原始 `Host` 標頭與 TLS SNI），徹底消除檢查與連線之間的 DNS rebinding TOCTOU 視窗；另修正 `DockerSandbox._after_timeout()` 遇 `--rm` 同步移除中（removal in progress）時的競態重試（#578）。
@@ -1074,7 +1078,8 @@ CI 整合（`--baseline`、GitHub Action）、`--estimate`、JS/TS 動態測試�
 - CI 矩陣：ubuntu / windows × Python 3.10 / 3.13，含 lint 與覆蓋率報告
 - MIT 授權
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.2...HEAD
+[0.21.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.3...v0.21.0
 [0.20.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...v0.20.3

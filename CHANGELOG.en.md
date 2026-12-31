@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-31
+
+This patch hardens runtime and supply-chain security: pins black-box live-server probes to a single validated IP per attempt to close SSRF DNS-rebinding windows, eliminates POSIX directory-swap TOCTOU races via per-level `openat`, hardens `live-smoke.yml` and Docker timeout cleanup retries, adds a default-deny `.dockerignore` and `skills-lock.json` integrity checks, and splits `core/sanitize.py`, `ai_static_scanner.py`, and the offline calibration scripts into cohesive modules with zero behaviour change.
+
 ### Fixed
 
 - Pin TCP/TLS connections in `ThreatScenarioBuilder.check_server_live()` directly to the single validated IP resolved per attempt (preserving the `Host` header and TLS SNI) to eliminate the residual DNS-rebinding TOCTOU window, and retry `DockerSandbox._after_timeout()` briefly when Docker reports `--rm` removal is already in progress (#578).
@@ -1074,7 +1078,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.2...HEAD
+[0.21.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.3...v0.21.0
 [0.20.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.2...v0.20.3
