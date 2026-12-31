@@ -43,9 +43,16 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements.lock
+          cache-dependency-path: |
+            requirements.lock
+            requirements-build.txt
       - run: 'python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r requirements-pip.txt'
-      - run: python -m pip install --require-hashes -r requirements.lock
+      - run: python -m pip install --require-hashes -r requirements.lock -r requirements-build.txt
+      - run: python -m pip install --no-deps --no-build-isolation .
+      - name: Build the Docker sandbox images ／ 建置 Docker 沙盒映像
+        run: |
+          docker build --quiet -t vibeharness-sandbox:latest -f docker/sandbox.Dockerfile .
+          docker build --quiet -t vibeharness-sandbox-node:latest -f docker/sandbox-node.Dockerfile .
       - name: Audit with real models ／ 以真實模型稽核
         # inputs 只經 env 傳入並一律加引號，絕不內插進腳本本文（這一步有供應商金鑰）
         # Inputs reach the script only through env and are always quoted, never interpolated into the
@@ -74,8 +81,19 @@ jobs:
             //*|*/../*) echo "::error::target must be a relative path inside the checkout without '..'"; exit 1 ;;
           esac
           if [ ! -e "$VH_TARGET" ]; then echo "::error::target does not exist in the checkout"; exit 1; fi
+          # 核對解析後的實體路徑仍在 checkout 之內，避免符號連結指向工作目錄之外（#564）
+          # Verify realpath(target) stays inside the checkout so a symlink cannot escape the workspace (#564)
+          python -I - "$VH_TARGET" <<'PY' || { echo "::error::target resolves outside the checkout"; exit 1; }
+          import os, sys
+          root = os.path.realpath(os.getcwd())
+          target = os.path.realpath(sys.argv[1])
+          if os.path.commonpath([root, target]) != root:
+              sys.exit(1)
+          PY
           set +e
-          python main.py --target "$VH_TARGET" --mode "$VH_MODE" \
+          # 以 -I 啟動已安裝的套件並強制使用 Docker 沙盒，避免持有供應商金鑰的步驟直接於主機執行生成測試（#564）
+          # Run the installed package with -I and --sandbox docker so generated tests never execute on the secret-bearing host (#564)
+          python -I -m vibeharness --sandbox docker --target "$VH_TARGET" --mode "$VH_MODE" \
             --max-model-calls "$VH_MAX_CALLS" --max-files 10 \
             --output live-report.md --sarif live-report.sarif --cache-dir "$RUNNER_TEMP/vibeharness-cache"
           rc=$?
@@ -91,7 +109,7 @@ jobs:
           # calls a provider, so the whole workflow makes at most max_model_calls real calls. Calls the first
           # run could not cache (failed, invalid or over the budget) are evidence gaps; hybrid is used here so
           # they are simulated and the JSON is still written, instead of aborting with exit 4 in live mode
-          python main.py --target "$VH_TARGET" --mode hybrid --cache-only \
+          python -I -m vibeharness --sandbox docker --target "$VH_TARGET" --mode hybrid --cache-only \
             --max-files 10 --format json --output live-report.json \
             --cache-dir "$RUNNER_TEMP/vibeharness-cache" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -9,12 +9,15 @@ All notable changes to this project are documented in this file. The format foll
 ### Fixed
 
 - Check `base_url` hostnames and their DNS resolution via `resolves_to_disallowed_metadata_host()` before every attempt in `ThreatScenarioBuilder.check_server_live()`, blocking probes that resolve or rebind to cloud metadata or link-local addresses (#568).
+- Use per-level POSIX `openat` (`dir_fd` with `O_DIRECTORY | O_NOFOLLOW`) traversal in `vibeharness/core/untrusted_io.py`'s `read_untrusted_under()` to eliminate the directory-swap TOCTOU window between path checks and file open (#566).
+- Harden `.github/workflows/live-smoke.yml`: install the package from hash-locked dependencies and build both Docker sandbox images before the secret-bearing step, verify `realpath(target)` stays inside the checkout, and run both invocations with `python -I -m vibeharness --sandbox docker` (#564).
 
 ### Engineering
 
+- Update the `python:3.12-slim` multi-arch base image digest and re-verify all 66 unfixed Debian exceptions for both restricted offline sandbox images (including [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452)) against the latest Trivy scan, renewing their expiry to 2027-01-14 UTC.
 - Update the audit diagrams and exit codes for functional failures, tiered verification and baseline handling. Document the separate calibration review workflow.
 - Check supplemental replay evidence across rounds, create separate review forms and verify both decisions against the same execution evidence.
-- Record a temporary review of [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452) for the restricted offline Python image only. The SQLite package remains affected. Avoid untrusted SQLite files. Review expires on 2027-01-07 UTC.
+- Record a temporary review of [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452) for the restricted offline Python image only. The SQLite package remains affected. Avoid untrusted SQLite files. Review expires on 2027-01-14 UTC.
 - Require both reviewers to bind approval to the same four evidence digests by role before sealing a live trial.
 - Replay named JavaScript re-exports using local JSON, pinned setuptools-scm metadata from setup.cfg and four directly assigned MCP limits.
 - Support root TypeScript source aliases and the verified offline suffix list bundled with tldextract.

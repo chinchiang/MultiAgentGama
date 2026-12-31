@@ -9,12 +9,15 @@
 ### 修正
 
 - `ThreatScenarioBuilder.check_server_live()` 每次探測 `--base-url` 前均透過 `resolves_to_disallowed_metadata_host()` 檢查主機與其 DNS 解析結果，阻擋解析或重試間 DNS rebinding 至雲端中繼資料與 link-local 位址的 SSRF 連線（#568）。
+- `vibeharness/core/untrusted_io.py` 的 `read_untrusted_under()` 在 POSIX 上改為逐層以 `openat`（`dir_fd`＋`O_DIRECTORY | O_NOFOLLOW`）開啟目錄與目標檔案，消除目錄在檢查與開檔之間被抽換成 symlink 的 TOCTOU 競態視窗（#566）。
+- 強化 `.github/workflows/live-smoke.yml`：於載入供應商金鑰前先從雜湊鎖檔安裝套件並建置兩個 Docker 沙盒映像，核對 `target` 的實體路徑不超出 checkout，並以 `python -I -m vibeharness --sandbox docker` 執行兩次稽核（#564）。
 
 ### 工程
 
+- 更新 `python:3.12-slim` 多架構基底映像 digest，並依最新 Trivy 掃描複查兩個離線沙盒映像的 66 筆無上游修補 Debian 例外（含 [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452)），展延審查期限至 2027-01-14 UTC。
 - 更新稽核架構圖與結束碼，說明功能失敗、分層驗證與基準線處理，並補上獨立的校準複核流程。
 - 跨輪核對補充重播證據，分別產生兩份複核表，並核對兩票是否綁定同一份執行證據。
-- 針對 [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452) 記錄限期審查，僅適用於受限的離線 Python 映像。SQLite 套件仍受影響，請避免使用不受信任的 SQLite 檔案。審查於 2027-01-07 UTC 到期。
+- 針對 [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452) 記錄限期審查，僅適用於受限的離線 Python 映像。SQLite 套件仍受影響，請避免使用不受信任的 SQLite 檔案。審查於 2027-01-14 UTC 到期。
 - 正式盲測封存前，要求兩位複核者依證據類別確認相同的四份摘要。
 - 重播使用本機 JSON 的 JavaScript 具名再匯出、由 setup.cfg 核對的釘選版本及四種直接設定的 MCP 限制。
 - 支援根目錄 TypeScript 來源別名與 tldextract 套件內已核對的離線網域後綴清單。
