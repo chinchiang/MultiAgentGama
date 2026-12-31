@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Security
+
+- The `runner_shadowed` evidence gap also covers a top-level target module named like a module the test process imports at start-up before any test runs: `pygments` (which pytest imports on every run), the platform's `_sysconfigdata_<platform>` module (coverage runs; matched by its `_sysconfigdata_` prefix), and, for the local sandbox, the modules that the `.pth` files of the harness's Python import (`pth_imported_modules` in `vibeharness/core/sandbox.py`: for example `_virtualenv` in a virtualenv or uv venv, an editable install's finder, setuptools' `_distutils_hack`). The Docker sandbox gets no `.pth` names, since its image's Python is not the harness's. A new test runs the local sandbox and checks that every module outside the standard library loaded before the first generated test module is covered, so a pytest or coverage release that imports one more dependency fails it (GHSA-7w9x-2hhm-qqwp).
+
 ## [0.21.2] - 2026-12-31
 
 This patch hardens runtime and supply-chain security: pins black-box live-server probes to a single validated IP per attempt to close SSRF DNS-rebinding windows, eliminates POSIX directory-swap TOCTOU races via per-level `openat`, hardens `live-smoke.yml` and Docker timeout cleanup retries, adds a default-deny `.dockerignore` and `skills-lock.json` integrity checks, and splits `core/sanitize.py`, `ai_static_scanner.py`, and the offline calibration scripts into cohesive modules with zero behaviour change.

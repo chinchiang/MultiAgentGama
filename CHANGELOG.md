@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 資安
+
+- `runner_shadowed` 證據缺口也涵蓋與「測試行程啟動時、任何測試執行之前就匯入的模組」同名的目標頂層模組：`pygments`（pytest 每次執行都會匯入）、平台專屬的 `_sysconfigdata_<平台>` 模組（涵蓋率執行；以 `_sysconfigdata_` 前綴比對），以及本機沙盒時，執行 harness 的 Python 的 `.pth` 檔匯入的模組（`vibeharness/core/sandbox.py` 的 `pth_imported_modules`：例如 virtualenv 或 uv 建的 venv 裡的 `_virtualenv`、editable 安裝的 finder、setuptools 的 `_distutils_hack`）。Docker 沙盒不取 `.pth` 的名稱，因為映像檔的 Python 不是 harness 的。新的測試實際執行本機沙盒，檢查第一個產生的測試模組匯入前已載入、標準函式庫以外的每個模組都被涵蓋，所以 pytest 或 coverage 改版多匯入一個相依時它會失敗（GHSA-7w9x-2hhm-qqwp）。
+
 ## [0.21.2] - 2026-12-31
 
 本次修補強化執行期與供應鏈資安防禦：在黑箱存活探測以單次 DNS 解析與 IP 釘選連線封死 SSRF DNS rebinding、以 POSIX 逐層 `openat` 消除目錄置換 TOCTOU 競態、強化 `live-smoke.yml` 與 Docker 逾時清理重試、新增預設拒絕的 `.dockerignore` 與 `skills-lock.json` 完整性檢查，並將 `core/sanitize.py`、`ai_static_scanner.py` 與離線校準腳本拆分為高內聚模組（零行為變更）。
