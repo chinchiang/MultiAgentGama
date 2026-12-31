@@ -239,7 +239,9 @@ MultiAgentGama/
 │   │   ├── jscoverage.py            # JS/TS 行涵蓋率：Node 涵蓋率旗標、lcov 解析、跨模組聯集
 │   │   ├── mutation.py              # 選用的突變測試（Python）
 │   │   ├── quotes.py                # 強化建議票的引文檢查：空白正規化後逐字比對允許的出處，至少 20 個非空白字元（docs/adr/0003）
-│   │   ├── sanitize.py              # 信任邊界：去隱形字元、遮蔽密鑰、不受信任程式碼／模型輸出通道、報告消毒
+│   │   ├── _sanitize_injection.py   # VH-AI-009 提示注入標記偵測實作（由 sanitize.py 公開再匯出）
+│   │   ├── _sanitize_secrets.py     # 憑證與 URL 帳密掃描／遮蔽實作（由 sanitize.py 公開再匯出）
+│   │   ├── sanitize.py              # 信任邊界：去隱形字元、不受信任程式碼／模型輸出通道、報告消毒（再匯出憑證與注入偵測）
 │   │   ├── _sandbox_docker.py       # Docker 容器沙盒實作（由 sandbox.py 公開再匯出）
 │   │   ├── _sandbox_node.py         # Node（JS/TS）本機／Docker 沙盒與執行環境偵測（由 sandbox.py 公開再匯出）
 │   │   ├── sandbox.py               # 沙盒公開介面與本機子程序沙盒（再匯出 Docker 與 Node 沙盒）
