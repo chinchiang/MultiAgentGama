@@ -239,7 +239,9 @@ MultiAgentGama/
 │   │   ├── jscoverage.py            # JS/TS line coverage: Node coverage flags, lcov parsing, union across modules
 │   │   ├── mutation.py              # Optional mutation testing (Python)
 │   │   ├── quotes.py                # The quote check on Hardening votes: verbatim after whitespace normalization, in an allowed source, at least 20 non-whitespace characters (docs/adr/0003)
-│   │   ├── sanitize.py              # Trust-boundary hygiene: invisible chars, secret redaction, untrusted-code / model-output channels, output sanitizing
+│   │   ├── _sanitize_injection.py   # VH-AI-009 prompt-injection marker detection implementation (re-exported from sanitize.py)
+│   │   ├── _sanitize_secrets.py     # Secret and URL-credential scanning / redaction implementation (re-exported from sanitize.py)
+│   │   ├── sanitize.py              # Trust-boundary hygiene: invisible chars, untrusted-code / model-output channels, output sanitizing (re-exports secrets and injection scanning)
 │   │   ├── _sandbox_docker.py       # Docker container sandbox implementation (re-exported publicly from sandbox.py)
 │   │   ├── _sandbox_node.py         # Node (JS/TS) local / Docker sandboxes and runtime detection (re-exported from sandbox.py)
 │   │   ├── sandbox.py               # Public sandbox facade and local subprocess sandbox (re-exports Docker and Node sandboxes)
