@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Harden `.github/workflows/live-smoke.yml`: install the package from hash-locked dependencies and build both Docker sandbox images before the secret-bearing step, verify `realpath(target)` stays inside the checkout, and run both invocations with `python -I -m vibeharness --sandbox docker` (#564).
+
 ### Engineering
 
 - Update the `python:3.12-slim` multi-arch base image digest and re-verify all 66 unfixed Debian exceptions for both restricted offline sandbox images (including [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452)) against the latest Trivy scan, renewing their expiry to 2027-01-14 UTC.

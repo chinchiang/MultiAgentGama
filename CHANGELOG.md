@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修正
+
+- 強化 `.github/workflows/live-smoke.yml`：於載入供應商金鑰前先從雜湊鎖檔安裝套件並建置兩個 Docker 沙盒映像，核對 `target` 的實體路徑不超出 checkout，並以 `python -I -m vibeharness --sandbox docker` 執行兩次稽核（#564）。
+
 ### 工程
 
 - 更新 `python:3.12-slim` 多架構基底映像 digest，並依最新 Trivy 掃描複查兩個離線沙盒映像的 66 筆無上游修補 Debian 例外（含 [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452)），展延審查期限至 2027-01-14 UTC。

@@ -138,13 +138,13 @@ def test_live_smoke_validates_inputs_and_never_runs_uncapped():
     and never passes `--max-model-calls 0` (0 = unlimited); the JSON re-run uses `--cache-only` with the same
     `--cache-dir` and makes no further model calls."""
     doc = yaml.safe_load(_read(".github", "workflows", "live-smoke.yml"))
-    step = next(s for s in doc["jobs"]["live"]["steps"] if "main.py" in str(s.get("run", "")))
+    step = next(s for s in doc["jobs"]["live"]["steps"] if "-m vibeharness" in str(s.get("run", "")))
     script = step["run"]
     assert {"VH_TARGET", "VH_MODE", "VH_MAX_CALLS"} <= set(step["env"])
     assert not re.search(r"--max-model-calls\s+\"?0\"?\s", script)
     # 只看指令本身：註解裡也會提到這些旗標 ／ Only the commands themselves: the comments mention the flags too
     commands = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
-    runs = commands.split("python main.py")[1:]
+    runs = commands.split("python -I -m vibeharness")[1:]
     assert len(runs) == 2
     first, rerun = runs
     assert '--max-model-calls "$VH_MAX_CALLS"' in first and "--cache-only" not in first
@@ -155,6 +155,32 @@ def test_live_smoke_validates_inputs_and_never_runs_uncapped():
     assert cache_dirs[0] == cache_dirs[1]
     assert cache_dirs[0].startswith("$RUNNER_TEMP/"), cache_dirs[0]
     assert "live|hybrid)" in script and "^[1-9][0-9]" in script
+
+
+@needs_github
+def test_live_smoke_uses_docker_sandbox_and_isolated_python():
+    """live-smoke：在持有供應商金鑰的步驟之前先以雜湊鎖檔安裝套件並建置兩個 Docker 沙盒映像；稽核步驟核對
+    VH_TARGET 的 realpath 不逃逸出 checkout，並以 `python -I -m vibeharness --sandbox docker` 執行（#564）。
+    live-smoke: installs the package from hash-locked build dependencies and builds both Docker sandbox images before
+    the secret-bearing step; the audit step verifies realpath(VH_TARGET) stays inside the checkout and runs both
+    invocations with `python -I -m vibeharness --sandbox docker` (#564)."""
+    doc = yaml.safe_load(_read(".github", "workflows", "live-smoke.yml"))
+    steps = doc["jobs"]["live"]["steps"]
+    audit_idx = next(i for i, s in enumerate(steps) if "-m vibeharness" in str(s.get("run", "")))
+    prior = steps[:audit_idx]
+    prior_run = "\n".join(str(s.get("run", "")) for s in prior)
+    assert re.search(r"--require-hashes\b.*-r\s+requirements-build\.txt", prior_run), prior_run
+    assert "--no-deps --no-build-isolation ." in prior_run
+    assert "-t vibeharness-sandbox:latest -f docker/sandbox.Dockerfile ." in prior_run
+    assert "-t vibeharness-sandbox-node:latest -f docker/sandbox-node.Dockerfile ." in prior_run
+    # 建置與安裝步驟不得載入任何供應商金鑰 ／ Build and install steps must hold no provider secrets
+    assert all("secrets." not in str(s.get("env", "")) for s in prior)
+    script = steps[audit_idx]["run"]
+    assert "os.path.realpath" in script and "os.path.commonpath" in script
+    commands = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    runs = commands.split("python -I -m vibeharness")[1:]
+    assert len(runs) == 2
+    assert all("--sandbox docker" in chunk for chunk in runs), runs
 
 
 @needs_github
