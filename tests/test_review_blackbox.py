@@ -481,6 +481,49 @@ def test_check_server_live_blocks_dns_rebinding_on_retry(monkeypatch):
     assert len(open_calls) == 1, f"probe connected after DNS rebinding: {open_calls}"
 
 
+def test_check_server_live_pins_resolved_ip_without_second_dns_lookup(monkeypatch):
+    """單次探測只解析一次 DNS 並直接釘選已驗證 IP 連線（保留原 Host 標頭），防止檢查與連線間 0-TTL DNS rebinding（#578）。
+    Each probe attempt resolves DNS once and connects directly to the validated IP (preserving Host header),
+    preventing 0-TTL DNS rebinding between check and connect (#578)."""
+    import http.server
+    import socket
+    import threading
+    from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
+
+    seen_hosts = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen_hosts.append(self.headers.get("Host"))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    dns_calls = []
+
+    def fake_getaddrinfo(host, p, *args, **kwargs):
+        dns_calls.append((host, p))
+        ip = "127.0.0.1" if len(dns_calls) == 1 else "169.254.169.254"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, p or port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    try:
+        builder = ThreatScenarioBuilder(LLMGateway(CONFIG, execution_mode="mock"))
+        assert builder.check_server_live(f"http://rebind.example.test:{port}/", timeout_sec=2.0) is True
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(dns_calls) == 1, f"expected a single DNS lookup per attempt, got {dns_calls}"
+    assert seen_hosts == [f"rebind.example.test:{port}"]
+
+
 def test_syntax_broken_ssrf_draft_heals_without_relying_on_english_substring(scripted, tmp_path, monkeypatch):
     """語法毀損的黑箱初稿應依結構化語法檢查延後主機驗證並進入自癒，不依賴錯誤文字含 'syntax' 子字串（#391）。
     A syntax-broken black-box draft must defer host rejection and enter healing via structured syntax checking rather than matching 'syntax' in error prose (#391)."""

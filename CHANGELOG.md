@@ -8,6 +8,7 @@
 
 ### 修正
 
+- `ThreatScenarioBuilder.check_server_live()` 每次探測改為只解析一次 DNS 並將 TCP／TLS 連線直接釘選至已驗證 IP（保留原始 `Host` 標頭與 TLS SNI），徹底消除檢查與連線之間的 DNS rebinding TOCTOU 視窗；另修正 `DockerSandbox._after_timeout()` 遇 `--rm` 同步移除中（removal in progress）時的競態重試（#578）。
 - `ThreatScenarioBuilder.check_server_live()` 每次探測 `--base-url` 前均透過 `resolves_to_disallowed_metadata_host()` 檢查主機與其 DNS 解析結果，阻擋解析或重試間 DNS rebinding 至雲端中繼資料與 link-local 位址的 SSRF 連線（#568）。
 - `vibeharness/core/untrusted_io.py` 的 `read_untrusted_under()` 在 POSIX 上改為逐層以 `openat`（`dir_fd`＋`O_DIRECTORY | O_NOFOLLOW`）開啟目錄與目標檔案，消除目錄在檢查與開檔之間被抽換成 symlink 的 TOCTOU 競態視窗（#566）。
 - 強化 `.github/workflows/live-smoke.yml`：於載入供應商金鑰前先從雜湊鎖檔安裝套件並建置兩個 Docker 沙盒映像，核對 `target` 的實體路徑不超出 checkout，並以 `python -I -m vibeharness --sandbox docker` 執行兩次稽核（#564）。

@@ -1041,27 +1041,41 @@ def is_disallowed_metadata_host(host: str) -> bool:
     return ip.is_link_local or ip == _AWS_IPV6_IMDS
 
 
+def resolve_allowed_probe_ip(host: str, port: Optional[int] = None) -> Tuple[Optional[str], bool]:
+    """解析探測主機並核對所有回傳 IP 都不指向雲端中繼資料或 link-local 位址，回傳 `(ip, blocked)`（#578）。
+    `blocked=True` 代表主機名稱本身或任一解析結果被封鎖；`blocked=False` 且 `ip` 非 None 時，呼叫端可直接連向該 IP
+    （保留原始 `Host` 標頭與 TLS SNI），消除檢查與連線之間的 DNS rebinding TOCTOU 視窗。
+    Resolve a probe host and verify none of its IPs target cloud metadata or link-local addresses, returning
+    `(ip, blocked)` (#578). `blocked=True` means the host or any resolved IP is disallowed; when `blocked=False`
+    and `ip` is not None, callers can connect directly to that IP (preserving the `Host` header and TLS SNI) to
+    eliminate the DNS-rebinding TOCTOU window between check and connect."""
+    if is_disallowed_metadata_host(host):
+        return None, True
+    bare = host.strip().rstrip(".").lower()
+    if not bare:
+        return None, False
+    try:
+        ipaddress.ip_address(bare.split("%", 1)[0])
+        return bare, False
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(bare, port or 0, type=socket.SOCK_STREAM)
+    except OSError:
+        return None, False
+    addrs = [str(info[4][0]) for info in infos if info[4]]
+    if any(is_disallowed_metadata_host(addr) for addr in addrs):
+        return None, True
+    return (addrs[0] if addrs else None), False
+
+
 def resolves_to_disallowed_metadata_host(host: str, port: Optional[int] = None) -> bool:
     """主機名稱本身，或透過 DNS（`socket.getaddrinfo`）解析出的任一個 IP，指向雲端中繼資料或 link-local 位址時回傳 True
     （#568）。已經是 IP 字面值或查無 DNS 時不觸發誤判（前者已由 `is_disallowed_metadata_host` 判定）。
     True when `host` itself, or any IP address returned by `socket.getaddrinfo`, targets a cloud metadata or
     link-local address (#568). IP literals skip DNS (already decided by `is_disallowed_metadata_host`), and DNS
     resolution failures return False so callers handle unreachable hosts normally."""
-    if is_disallowed_metadata_host(host):
-        return True
-    bare = host.strip().rstrip(".").lower()
-    if not bare:
-        return False
-    try:
-        ipaddress.ip_address(bare.split("%", 1)[0])
-        return False
-    except ValueError:
-        pass
-    try:
-        infos = socket.getaddrinfo(bare, port or 0, type=socket.SOCK_STREAM)
-    except OSError:
-        return False
-    return any(is_disallowed_metadata_host(str(info[4][0])) for info in infos if info[4])
+    return resolve_allowed_probe_ip(host, port)[1]
 
 
 def _validate_endpoints(models: Dict[str, Any]) -> None:
