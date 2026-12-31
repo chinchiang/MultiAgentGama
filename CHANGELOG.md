@@ -14,6 +14,7 @@
 
 ### 工程
 
+- 新增預設拒絕（default-deny）的 `.dockerignore`（僅放行沙盒 Dockerfile 所需的 `requirements-pip.txt` 與 `docker/sandbox-requirements.txt` 並隨 sdist 發行），並新增 `skills-lock.json` 與 `.agents/skills/` 的供應鏈完整性測試（核對一對一清單、40 碼 commit SHA、無 symlink、無隱形字元與無寫死憑證）（#576）。
 - 更新 `python:3.12-slim` 多架構基底映像 digest，並依最新 Trivy 掃描複查兩個離線沙盒映像的 66 筆無上游修補 Debian 例外（含 [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452)），展延審查期限至 2027-01-14 UTC。
 - 更新稽核架構圖與結束碼，說明功能失敗、分層驗證與基準線處理，並補上獨立的校準複核流程。
 - 跨輪核對補充重播證據，分別產生兩份複核表，並核對兩票是否綁定同一份執行證據。
