@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -328,15 +329,28 @@ class DockerSandbox(_sandbox.LocalSubprocessSandbox):
         return True
 
     def _after_timeout(self, cmd: List[str]):
-        # 砍掉 docker CLI 不會停止容器；要明確移除它
-        # Killing the docker CLI does not stop the container; remove it explicitly
+        # 砍掉 docker CLI 不會停止容器；要明確移除它。容器建立時帶 --rm，若 daemon 正同步移除中則短暫重試（#578）
+        # Killing the docker CLI does not stop the container; remove it explicitly. Containers run with --rm, so retry
+        # briefly if the daemon reports removal is already in progress (#578)
         name = cmd[cmd.index("--name") + 1]
+        attempts = 4
         try:
-            result = subprocess.run([self.docker, "rm", "-f", name], capture_output=True, env=self._cli_env(), timeout=60)
-            if getattr(result, "returncode", 0) != 0:
+            for attempt in range(attempts):
+                result = subprocess.run([self.docker, "rm", "-f", name], capture_output=True, env=self._cli_env(), timeout=60)
+                if getattr(result, "returncode", 0) == 0:
+                    return
+                raw_err = getattr(result, "stderr", None) or b""
+                err = raw_err.decode("utf-8", errors="replace") if isinstance(raw_err, (bytes, bytearray)) else str(raw_err)
+                low = err.lower()
+                if "no such container" in low:
+                    return
+                if "removal of container" in low and "in progress" in low and attempt < attempts - 1:
+                    time.sleep(0.25)
+                    continue
                 _sandbox.logger.warning(bi(f"'{self.docker} rm -f {name}' 失敗（rc={result.returncode}）；"
                                            "容器受其內部逾時限制，但可能殘留。",
                                            f"'{self.docker} rm -f {name}' failed (rc={result.returncode}); "
                                            "the container is bounded by its in-container timeout but may linger."))
+                return
         except (OSError, subprocess.TimeoutExpired) as e:
             _sandbox.logger.warning(bi(f"逾時後無法移除容器 {name}：{e}", f"Could not remove container {name} after timeout: {e}"))

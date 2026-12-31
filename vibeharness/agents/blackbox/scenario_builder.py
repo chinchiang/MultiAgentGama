@@ -1,7 +1,10 @@
 import ast
 import functools
+import http.client
 import logging
 import re
+import socket
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -96,6 +99,69 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _connect_pinned_ip(ip: str, port: int, timeout: Any) -> socket.socket:
+    """直接連線至已驗證的 IP（不重新呼叫 DNS 解析），避免探測時發生 DNS rebinding（#578）。
+    Connect directly to a pre-validated IP (without a second DNS lookup) to prevent DNS rebinding during probing (#578)."""
+    family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:  # type: ignore[attr-defined]
+            sock.settimeout(timeout)
+        sock.connect((ip, port))
+        return sock
+    except Exception:
+        sock.close()
+        raise
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    """將 HTTP 探測連線釘選至已驗證的 IP，保留請求原本的 Host 標頭（#578）。
+    Pin HTTP probe connections to a pre-validated IP while preserving the request's Host header (#578)."""
+
+    def __init__(self, pinned_ip: str, port: int):
+        super().__init__()
+        self._pinned_ip = pinned_ip
+        self._port = port
+
+    def http_open(self, req: urllib.request.Request) -> Any:
+        pinned_ip, port = self._pinned_ip, self._port
+
+        class _PinnedHTTPConnection(http.client.HTTPConnection):
+            def connect(self) -> None:
+                self.sock = _connect_pinned_ip(pinned_ip, port, self.timeout)
+
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """將 HTTPS 探測連線釘選至已驗證的 IP，同時以原始主機名稱進行 TLS SNI 與憑證驗證（#578）。
+    Pin HTTPS probe connections to a pre-validated IP while preserving TLS SNI and certificate verification for the
+    original hostname (#578)."""
+
+    def __init__(self, pinned_ip: str, port: int, server_hostname: str):
+        context = ssl.create_default_context()
+        super().__init__(context=context)
+        self._pinned_ip = pinned_ip
+        self._port = port
+        self._server_hostname = server_hostname
+        self._ssl_context = context
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        pinned_ip, port, server_hostname = self._pinned_ip, self._port, self._server_hostname
+        context = self._ssl_context
+
+        class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+            def connect(self) -> None:
+                raw = _connect_pinned_ip(pinned_ip, port, self.timeout)
+                try:
+                    self.sock = context.wrap_socket(raw, server_hostname=server_hostname)
+                except Exception:
+                    raw.close()
+                    raise
+
+        return self.do_open(_PinnedHTTPSConnection, req)
+
+
 class ThreatScenarioBuilder:
     """
     直接從威脅建模矩陣（STRIDE 與 OWASP 的發現）合成可執行的黑箱安全測試套件。
@@ -117,12 +183,13 @@ class ThreatScenarioBuilder:
 
     def check_server_live(self, base_url: str, timeout_sec: float = 1.0) -> bool:
         """探測目標 HTTP 伺服器是否可連線（對啟動緩慢的情況做短暫重試，且不跟隨 30x 重新導向；#391）。
-        每次嘗試前都核對主機與其 DNS 解析結果不指向雲端中繼資料或 link-local 位址，防止 DNS 解析與重試間的
-        DNS rebinding SSRF（#568）。
+        每次嘗試只解析一次 DNS、核對所有回傳 IP 都不指向雲端中繼資料或 link-local 位址，並直接將 TCP／TLS 連線釘選至
+        已驗證的 IP，徹底消除檢查與連線之間的 DNS rebinding TOCTOU 視窗（#568、#578）。
         Probes whether the target HTTP server is reachable (with short retries for slow starts, never following 30x
-        redirects; #391). Checks both the hostname and its DNS resolution against cloud metadata and link-local
-        addresses before every attempt, guarding against DNS-based and rebinding SSRF (#568)."""
-        from vibeharness.core.settings import is_disallowed_metadata_host, resolves_to_disallowed_metadata_host
+        redirects; #391). Resolves DNS once per attempt, verifies no returned IP targets cloud metadata or link-local
+        addresses, and pins the TCP/TLS connection directly to the validated IP to eliminate the DNS-rebinding TOCTOU
+        window between check and connect (#568, #578)."""
+        from vibeharness.core.settings import is_disallowed_metadata_host, resolve_allowed_probe_ip
 
         try:
             parts = urllib.parse.urlsplit(base_url.strip())
@@ -132,14 +199,20 @@ class ThreatScenarioBuilder:
             return False
         if not host or is_disallowed_metadata_host(host):
             return False
-        opener = urllib.request.build_opener(_NoRedirectHandler())
+        effective_port = port or (443 if parts.scheme == "https" else 80)
         for attempt in range(self.PROBE_ATTEMPTS):
-            if resolves_to_disallowed_metadata_host(host, port):
+            pinned_ip, blocked = resolve_allowed_probe_ip(host, effective_port)
+            if blocked:
                 logger.warning(bi(
                     f"拒絕探測 {base_url!r}：主機解析至雲端中繼資料或 link-local 位址",
                     f"Refused to probe {base_url!r}: host resolved to a cloud metadata or link-local address",
                 ))
                 return False
+            handlers: List[Any] = [_NoRedirectHandler()]
+            if pinned_ip is not None:
+                handlers.append(_PinnedHTTPHandler(pinned_ip, effective_port))
+                handlers.append(_PinnedHTTPSHandler(pinned_ip, effective_port, host))
+            opener = urllib.request.build_opener(*handlers)
             try:
                 req = urllib.request.Request(base_url, headers={"User-Agent": "VibeHarness-HealthCheck"})
                 with opener.open(req, timeout=timeout_sec):

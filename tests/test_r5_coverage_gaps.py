@@ -254,6 +254,37 @@ def test_docker_rm_failures(monkeypatch, caplog):
     assert "Could not remove container vibeharness-abc" in caplog.text
 
 
+def test_docker_rm_retries_removal_in_progress_and_accepts_gone(monkeypatch, caplog):
+    """docker rm -f 遇上 --rm 同步移除中（removal in progress）應短暫重試，且容器已消失（No such container）時不記警告（#578）。
+    docker rm -f must retry briefly on --rm removal-in-progress and treat 'No such container' as clean (#578)."""
+    from vibeharness.core import _sandbox_docker as docker_mod
+
+    sandbox = _docker()
+    cmd = ["docker", "run", "--name", "vibeharness-race"]
+    responses = iter([
+        subprocess.CompletedProcess(
+            ["docker", "rm", "-f", "vibeharness-race"], 1, b"",
+            b"Error response from daemon: removal of container vibeharness-race is already in progress\n",
+        ),
+        subprocess.CompletedProcess(
+            ["docker", "rm", "-f", "vibeharness-race"], 1, b"",
+            b"Error response from daemon: No such container: vibeharness-race\n",
+        ),
+    ])
+    calls = []
+
+    def fake_run(*a, **k):
+        calls.append(a[0])
+        return next(responses)
+
+    monkeypatch.setattr(docker_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(docker_mod.time, "sleep", lambda _s: None)
+    with caplog.at_level(logging.WARNING, logger=sandbox_mod.logger.name):
+        sandbox._after_timeout(cmd)
+    assert len(calls) == 2
+    assert caplog.text == ""
+
+
 # --- sandbox：node_modules 連結與 Node 沙盒 -------------------------------------------------------------
 # --- sandbox: node_modules linking and the Node sandbox ------------------------------------------------
 
