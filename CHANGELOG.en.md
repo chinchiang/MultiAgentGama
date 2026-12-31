@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Engineering
 
+- Add a default-deny `.dockerignore` (allowlisting only `requirements-pip.txt` and `docker/sandbox-requirements.txt` for sandbox builds, and shipping it in the sdist) and add supply-chain integrity checks for `skills-lock.json` and `.agents/skills/` (1-to-1 inventory parity, 40-hex commit SHA pinning, no symlinks, no invisible characters, and no hard-coded secrets) (#576).
 - Update the `python:3.12-slim` multi-arch base image digest and re-verify all 66 unfixed Debian exceptions for both restricted offline sandbox images (including [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452)) against the latest Trivy scan, renewing their expiry to 2027-01-14 UTC.
 - Update the audit diagrams and exit codes for functional failures, tiered verification and baseline handling. Document the separate calibration review workflow.
 - Check supplemental replay evidence across rounds, create separate review forms and verify both decisions against the same execution evidence.

@@ -426,7 +426,7 @@ def test_python_sandbox_installs_only_hash_verified_packages():
 
 SDIST_REQUIRED = [
     "PKG-INFO", "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "README.en.md", "CHANGELOG.md",
-    "CHANGELOG.en.md", "CONTRIBUTING.md", "SECURITY.md", "main.py", "action.yml", "requirements.txt",
+    "CHANGELOG.en.md", "CONTRIBUTING.md", "SECURITY.md", "main.py", "action.yml", ".dockerignore", "requirements.txt",
     "requirements-pip.txt", "requirements-dev.txt", "requirements-dev.lock", "requirements.lock",
     "requirements-build.in", "requirements-build.txt",
     "docker/image-reviews.csv", "docker/sandbox.Dockerfile", "docker/sandbox-node.Dockerfile", "vibeharness/py.typed",
@@ -819,3 +819,71 @@ def test_inventory_audit_requires_exact_coverage(tmp_path, monkeypatch):
         inventory.write_text(json.dumps({"components": bad}), encoding="utf-8")
         with pytest.raises(ValueError):
             release_evidence.audit_inventory(inventory)
+
+
+def test_dockerignore_is_default_deny_and_allows_dockerfile_copies():
+    """根目錄 .dockerignore 採預設拒絕（*）並明確放行每個沙盒 Dockerfile 的 COPY 來源，避免 scratch/ 或 .git/ 進入建置上下文。
+    Root .dockerignore is default-deny (*) and explicitly allows every COPY source of the sandbox Dockerfiles so
+    scratch/ or .git/ never enter the Docker build context."""
+    lines = [
+        line.strip()
+        for line in _read(".dockerignore").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert lines and lines[0] == "*", "first non-comment rule in .dockerignore must be default-deny '*'"
+    allowed = {line[1:].rstrip("/") for line in lines[1:] if line.startswith("!")}
+    for dockerfile in ("sandbox.Dockerfile", "sandbox-node.Dockerfile"):
+        text = _read("docker", dockerfile)
+        for match in re.finditer(r"^\s*COPY\s+(?:--[^\s]+\s+)*([^\s]+)\s+", text, re.MULTILINE):
+            src = match.group(1).lstrip("./")
+            assert src in allowed, f"{dockerfile} copies {src!r} which is not allowlisted in .dockerignore"
+            if "/" in src:
+                assert src.split("/", 1)[0] in allowed, f"parent dir of {src!r} must be un-ignored in .dockerignore"
+
+
+def test_skills_lock_matches_installed_skills_and_is_clean():
+    """skills-lock.json 與 .agents/skills/ 必須一對一吻合、釘死完整 commit SHA 與雜湊，且不含符號連結、隱形字元或寫死憑證。
+    skills-lock.json and .agents/skills/ must match 1-to-1 with pinned full commit SHAs and hashes, and contain no
+    symlinks, invisible Trojan-Source characters, or hard-coded credentials."""
+    import json
+    from pathlib import Path
+
+    from vibeharness.core.sanitize import find_invisible, find_secrets
+
+    lock_path = Path(REPO_ROOT) / "skills-lock.json"
+    skills_dir = Path(REPO_ROOT) / ".agents" / "skills"
+    if not lock_path.is_file() or not skills_dir.is_dir():
+        pytest.skip("skills-lock.json / .agents/skills/ are not shipped in the sdist")
+
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    assert lock.get("version") == 2
+    skills = lock.get("skills")
+    assert isinstance(skills, dict) and skills
+
+    disk_skills = {p.name for p in skills_dir.iterdir() if p.is_dir()}
+    assert set(skills) == disk_skills, (
+        f"lock-only={sorted(set(skills) - disk_skills)}, disk-only={sorted(disk_skills - set(skills))}"
+    )
+
+    hex40 = re.compile(r"^[0-9a-f]{40}$")
+    hex64 = re.compile(r"^[0-9a-f]{64}$")
+    for name, entry in skills.items():
+        assert isinstance(entry, dict), name
+        assert entry.get("sourceType") == "github", (name, entry)
+        assert isinstance(entry.get("source"), str) and "/" in entry["source"], (name, entry)
+        assert isinstance(entry.get("commit"), str) and hex40.fullmatch(entry["commit"]), (name, entry)
+        assert isinstance(entry.get("computedHash"), str) and hex64.fullmatch(entry["computedHash"]), (name, entry)
+        skill_path = entry.get("skillPath", "")
+        assert isinstance(skill_path, str) and skill_path.endswith("/SKILL.md"), (name, skill_path)
+        assert not skill_path.startswith("/") and ".." not in skill_path.split("/"), (name, skill_path)
+
+        skill_md = skills_dir / name / "SKILL.md"
+        assert skill_md.is_file() and skill_md.stat().st_size > 0, name
+
+    for path in sorted(skills_dir.rglob("*")):
+        assert not path.is_symlink(), f"symlink not allowed in .agents/skills/: {path}"
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        assert find_invisible(text) == [], f"invisible characters in {path}"
+        assert find_secrets(text) == [], f"hard-coded secret in {path}"

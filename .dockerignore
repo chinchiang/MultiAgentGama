@@ -1,0 +1,8 @@
+# 預設全部排除，只放行沙盒 Dockerfile 明確 COPY 的檔案（避免 scratch/、.git/、.venv/ 或本機敏感檔進入 build context）。
+# Default-deny build context: allow only the files sandbox Dockerfiles COPY (keeps scratch/, .git/, .venv/ and local secrets out).
+*
+!requirements-pip.txt
+!docker/
+!docker/sandbox-requirements.txt
+!docker/sandbox.Dockerfile
+!docker/sandbox-node.Dockerfile
