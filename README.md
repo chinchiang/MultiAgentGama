@@ -260,6 +260,7 @@ MultiAgentGama/
 │   │   │   ├── _cli_taint_tables.py # 命令列直譯器、包裝器與執行器的污染分析選項表（供 VH-AI-006 使用）
 │   │   │   ├── _js_ai_scanner.py    # JS/TS 確定性 AI 安全掃描（VH-AI-005／006；由 ai_static_scanner.py 呼叫）
 │   │   │   ├── _js_extractor.py     # 單一檔案的 JS/TS 宣告與 HTTP 路由擷取（extract_js_ts_symbols，呼叫後即釋放暫存狀態）
+│   │   │   ├── _taint_scanner.py    # VH-AI-006 污點追蹤與命令列引數清單判斷引擎（由 AISecurityStaticScanner 繼承）
 │   │   │   ├── ast_extractor.py     # 目錄範圍走訪與符號擷取（Python 用 AST；JS/TS 委派 js_lex.py 與 _js_extractor.py）
 │   │   │   ├── ai_static_scanner.py # 確定性 AI 安全規則 VH-AI-001～009（不經模型）
 │   │   │   ├── multi_reviewer.py    # 異構模型評議 (Ensemble，由設定檔的 whitebox_reviewer_* 組成)
