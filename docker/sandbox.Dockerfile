@@ -11,7 +11,7 @@
 # Base image pinned by its multi-arch index digest (supply-chain hardening); bump tag and digest together
 # (Dependabot's docker ecosystem proposes bumps):
 #   docker buildx imagetools inspect python:3.12-slim   （或 registry 回應的 docker-content-digest 標頭 ／ or the registry's docker-content-digest header）
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS installer
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS installer
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
