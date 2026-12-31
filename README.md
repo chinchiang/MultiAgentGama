@@ -301,6 +301,7 @@ MultiAgentGama/
 ├── scripts/
 │   ├── check_all.py             # 開 PR 前的完整檢查（單一來源）：依序跑每一項，結束碼與關鍵行寫到 scratch/checks-<HEAD>.log
 │   ├── update_dependencies.py  # 同步工具、掛鉤與雜湊鎖檔
+│   ├── calibration/             # 候選專案探勘、隔離容器重播與受限前置條件推導子套件（由 qualify_projects.py 與 replay_setup.py 匯入）
 │   ├── calibration_trial.py  # 分類對照、綁定證據的雙人核准與盲測稽核
 │   ├── prepare_calibration.py  # 跨批來源複查與五類答案草稿
 │   ├── check_calibration.py  # 盲測驗收
