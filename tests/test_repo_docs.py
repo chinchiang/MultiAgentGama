@@ -301,8 +301,13 @@ _FILE_DIRS = ("", ".github", os.path.join(".github", "workflows"), "docker", "do
 
 def _definitions():
     names, literals = set(), set()
+    golden_dir = os.path.join(REPO_ROOT, "scripts", "golden") + os.sep
+    script_files = [
+        p for p in glob.glob(os.path.join(REPO_ROOT, "scripts", "**", "*.py"), recursive=True)
+        if not p.startswith(golden_dir)
+    ]
     product = (glob.glob(os.path.join(REPO_ROOT, "vibeharness", "**", "*.py"), recursive=True)
-               + glob.glob(os.path.join(REPO_ROOT, "scripts", "*.py")) + [os.path.join(REPO_ROOT, "main.py")])
+               + script_files + [os.path.join(REPO_ROOT, "main.py")])
     tests = glob.glob(os.path.join(REPO_ROOT, "tests", "*.py"))
     for path in product + tests:
         with open(path, encoding="utf-8") as f:
