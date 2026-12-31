@@ -402,6 +402,85 @@ def test_check_server_live_does_not_follow_redirects():
         target_server.server_close()
 
 
+@pytest.mark.parametrize("resolved_ip", ["169.254.169.254", "::ffff:169.254.169.254", "fd00:ec2::254", "fe80::1"])
+def test_check_server_live_blocks_dns_resolving_to_metadata_or_link_local(monkeypatch, resolved_ip):
+    """主機名稱透過 DNS 解析到雲端中繼資料或 link-local 位址時，`check_server_live` 必須在發起 HTTP 連線前拒絕（#568）。
+    When a hostname resolves via DNS to a cloud metadata or link-local address, `check_server_live` must refuse it
+    before opening any HTTP connection (#568)."""
+    import socket
+    from vibeharness.agents.blackbox import scenario_builder as sb_mod
+    from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
+
+    dns_calls = []
+    opened = []
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        dns_calls.append((host, port))
+        family = socket.AF_INET6 if ":" in resolved_ip else socket.AF_INET
+        sockaddr = (resolved_ip, port or 80, 0, 0) if family == socket.AF_INET6 else (resolved_ip, port or 80)
+        return [(family, socket.SOCK_STREAM, 6, "", sockaddr)]
+
+    class _FakeOpener:
+        def open(self, req, timeout=1.0):
+            opened.append(req.full_url)
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(sb_mod.urllib.request, "build_opener", lambda *a, **k: _FakeOpener())
+    monkeypatch.setattr(sb_mod.time, "sleep", lambda s: None)
+
+    builder = ThreatScenarioBuilder(LLMGateway(CONFIG, execution_mode="mock"))
+    assert builder.check_server_live("http://rebind.example.test:8080/", timeout_sec=0.1) is False
+    assert dns_calls, "DNS resolution check did not trigger"
+    assert opened == [], f"probe connected despite metadata/link-local DNS result: {opened}"
+
+
+def test_check_server_live_blocks_dns_rebinding_on_retry(monkeypatch):
+    """重試探測之間若 DNS 重新綁定至中繼資料位址，`check_server_live` 必須在第二次嘗試前中止連線（#568）。
+    If DNS rebinds to a metadata address between probe retries, `check_server_live` must abort before the second
+    connection attempt (#568)."""
+    import socket
+    from vibeharness.agents.blackbox import scenario_builder as sb_mod
+    from vibeharness.agents.blackbox.scenario_builder import ThreatScenarioBuilder
+
+    answers = iter(["93.184.216.34", "169.254.169.254"])
+    dns_calls = []
+    open_calls = []
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        ip = next(answers)
+        dns_calls.append(ip)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 80))]
+
+    class _FlakyOpener:
+        def open(self, req, timeout=1.0):
+            open_calls.append(req.full_url)
+            if len(open_calls) == 1:
+                raise OSError("connection refused")
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(sb_mod.urllib.request, "build_opener", lambda *a, **k: _FlakyOpener())
+    monkeypatch.setattr(sb_mod.time, "sleep", lambda s: None)
+
+    builder = ThreatScenarioBuilder(LLMGateway(CONFIG, execution_mode="mock"))
+    assert builder.check_server_live("http://rebind.example.test:8080/", timeout_sec=0.1) is False
+    assert dns_calls == ["93.184.216.34", "169.254.169.254"]
+    assert len(open_calls) == 1, f"probe connected after DNS rebinding: {open_calls}"
+
+
 def test_syntax_broken_ssrf_draft_heals_without_relying_on_english_substring(scripted, tmp_path, monkeypatch):
     """語法毀損的黑箱初稿應依結構化語法檢查延後主機驗證並進入自癒，不依賴錯誤文字含 'syntax' 子字串（#391）。
     A syntax-broken black-box draft must defer host rejection and enter healing via structured syntax checking rather than matching 'syntax' in error prose (#391)."""

@@ -15,6 +15,7 @@ import math
 import os
 import posixpath
 import re
+import socket
 import stat
 import tempfile
 import unicodedata
@@ -1038,6 +1039,29 @@ def is_disallowed_metadata_host(host: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return ip.is_link_local or ip == _AWS_IPV6_IMDS
+
+
+def resolves_to_disallowed_metadata_host(host: str, port: Optional[int] = None) -> bool:
+    """主機名稱本身，或透過 DNS（`socket.getaddrinfo`）解析出的任一個 IP，指向雲端中繼資料或 link-local 位址時回傳 True
+    （#568）。已經是 IP 字面值或查無 DNS 時不觸發誤判（前者已由 `is_disallowed_metadata_host` 判定）。
+    True when `host` itself, or any IP address returned by `socket.getaddrinfo`, targets a cloud metadata or
+    link-local address (#568). IP literals skip DNS (already decided by `is_disallowed_metadata_host`), and DNS
+    resolution failures return False so callers handle unreachable hosts normally."""
+    if is_disallowed_metadata_host(host):
+        return True
+    bare = host.strip().rstrip(".").lower()
+    if not bare:
+        return False
+    try:
+        ipaddress.ip_address(bare.split("%", 1)[0])
+        return False
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(bare, port or 0, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    return any(is_disallowed_metadata_host(str(info[4][0])) for info in infos if info[4])
 
 
 def _validate_endpoints(models: Dict[str, Any]) -> None:

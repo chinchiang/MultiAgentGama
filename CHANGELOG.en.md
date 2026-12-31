@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Check `base_url` hostnames and their DNS resolution via `resolves_to_disallowed_metadata_host()` before every attempt in `ThreatScenarioBuilder.check_server_live()`, blocking probes that resolve or rebind to cloud metadata or link-local addresses (#568).
 - Use per-level POSIX `openat` (`dir_fd` with `O_DIRECTORY | O_NOFOLLOW`) traversal in `vibeharness/core/untrusted_io.py`'s `read_untrusted_under()` to eliminate the directory-swap TOCTOU window between path checks and file open (#566).
 - Harden `.github/workflows/live-smoke.yml`: install the package from hash-locked dependencies and build both Docker sandbox images before the secret-bearing step, verify `realpath(target)` stays inside the checkout, and run both invocations with `python -I -m vibeharness --sandbox docker` (#564).
 
