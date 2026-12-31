@@ -8,6 +8,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 
+- Use per-level POSIX `openat` (`dir_fd` with `O_DIRECTORY | O_NOFOLLOW`) traversal in `vibeharness/core/untrusted_io.py`'s `read_untrusted_under()` to eliminate the directory-swap TOCTOU window between path checks and file open (#566).
 - Harden `.github/workflows/live-smoke.yml`: install the package from hash-locked dependencies and build both Docker sandbox images before the secret-bearing step, verify `realpath(target)` stays inside the checkout, and run both invocations with `python -I -m vibeharness --sandbox docker` (#564).
 
 ### Engineering
