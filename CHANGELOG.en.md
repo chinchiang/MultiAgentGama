@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Harden `.github/workflows/live-smoke.yml`: install the package from hash-locked dependencies and build both Docker sandbox images before the secret-bearing step, verify `realpath(target)` stays inside the checkout, and run both invocations with `python -I -m vibeharness --sandbox docker` (#564).
+
 ### Engineering
 
 - Update the audit diagrams and exit codes for functional failures, tiered verification and baseline handling. Document the separate calibration review workflow.

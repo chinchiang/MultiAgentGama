@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修正
+
+- 強化 `.github/workflows/live-smoke.yml`：於載入供應商金鑰前先從雜湊鎖檔安裝套件並建置兩個 Docker 沙盒映像，核對 `target` 的實體路徑不超出 checkout，並以 `python -I -m vibeharness --sandbox docker` 執行兩次稽核（#564）。
+
 ### 工程
 
 - 更新稽核架構圖與結束碼，說明功能失敗、分層驗證與基準線處理，並補上獨立的校準複核流程。
