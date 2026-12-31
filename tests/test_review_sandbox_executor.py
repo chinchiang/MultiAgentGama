@@ -4,6 +4,7 @@ Regression tests for sandbox / test-executor review findings: environment leaks,
 attribution, vacuous class test methods, the JS timeout budget, Node's error tags and a 0s per-test budget."""
 import json
 import os
+import re
 import sys
 import time
 
@@ -364,6 +365,104 @@ def test_shadowed_runner_modules_lists_modules_named_like_the_standard_library(t
     assert shadowed_runner_modules(str(tmp_path), include_parent=False) == expected
 
 
+def test_shadowed_runner_modules_lists_modules_the_runner_imports_at_start_up(tmp_path):
+    # pytest 每次執行都在啟動時匯入 pygments，涵蓋率執行還會匯入平台專屬的 _sysconfigdata_<平台> 模組，兩個沙盒都是：
+    # 目標頂層的同名模組會在任何測試執行之前取代它們（GHSA-7w9x-2hhm-qqwp）；只取前綴相符的完整名稱
+    # pytest imports pygments at start-up on every run, and coverage runs also import the platform's
+    # _sysconfigdata_<platform> module, in both sandboxes: a top-level target module of the same name replaces them
+    # before any test runs (GHSA-7w9x-2hhm-qqwp); only names that carry the whole prefix count
+    from vibeharness.core.sandbox import shadowed_runner_modules
+
+    (tmp_path / "pygments").mkdir()
+    (tmp_path / "pygments" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "_sysconfigdata__linux_x86_64-linux-gnu.py").write_text("", encoding="utf-8")
+    (tmp_path / "_sysconfigdata__darwin_darwin.cpython-312-darwin.so").write_bytes(b"")
+    (tmp_path / "pygments_helpers.py").write_text("", encoding="utf-8")
+    (tmp_path / "sysconfigdata.py").write_text("", encoding="utf-8")
+
+    expected = sorted(str(tmp_path / name) for name in (
+        "pygments", "_sysconfigdata__linux_x86_64-linux-gnu.py", "_sysconfigdata__darwin_darwin.cpython-312-darwin.so"))
+    assert shadowed_runner_modules(str(tmp_path), include_parent=False) == expected
+
+
+def test_the_modules_site_pth_files_import_at_start_up_are_shadowed_runner_names(tmp_path):
+    # Python 啟動時執行 site-packages 裡 .pth 檔以 import 開頭的行（virtualenv／uv 的 _virtualenv、editable 安裝的
+    # finder、setuptools 的 _distutils_hack），本機沙盒用的就是 harness 自己的 Python：這些模組在任何測試之前就被匯入，
+    # 目標頂層的同名模組會取代它們（GHSA-7w9x-2hhm-qqwp）；路徑行與註解不算
+    # At start-up Python runs the lines of the site-packages .pth files that start with import (virtualenv / uv's
+    # _virtualenv, an editable install's finder, setuptools' _distutils_hack), and the local sandbox runs the
+    # harness's own Python: these modules are imported before any test, and a top-level target module of the same name
+    # replaces them (GHSA-7w9x-2hhm-qqwp); path lines and comments do not count
+    from vibeharness.core.sandbox import pth_imported_modules, shadowed_runner_modules
+
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    (site / "_virtualenv.pth").write_text("import _virtualenv\n", encoding="utf-8")
+    (site / "__editable__.app-1.0.pth").write_text(
+        "import __editable___app_1_0_finder; __editable___app_1_0_finder.install()\n", encoding="utf-8")
+    (site / "distutils-precedence.pth").write_text(
+        "import os; enabled = os.environ.get('X', 'local') == 'local'; "
+        "enabled and __import__('_distutils_hack').add_shim(); \n", encoding="utf-8")
+    (site / "paths.pth").write_text("# import not_a_module\n/opt/extra\nimportlib_note\n", encoding="utf-8")
+    (site / "notes.txt").write_text("import not_a_pth\n", encoding="utf-8")
+
+    names = pth_imported_modules([str(site)])
+    assert names == {"_virtualenv", "__editable___app_1_0_finder", "os", "_distutils_hack"}
+
+    target = tmp_path / "target"
+    target.mkdir()
+    for name in ("_virtualenv.py", "_distutils_hack.py", "app.py"):
+        (target / name).write_text("", encoding="utf-8")
+    assert shadowed_runner_modules(str(target), include_parent=False) == []
+    assert shadowed_runner_modules(str(target), include_parent=False, startup_modules=names) == sorted(
+        str(target / name) for name in ("_distutils_hack.py", "_virtualenv.py"))
+
+
+# 產生的測試模組被匯入時，以斷言訊息寫出 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組
+# （__main__／__mp_main__ 的 spec 名稱是別的模組，$coverage 沒有來自檔案的 spec，都不會從 sys.path 匯入）
+# A generated test module that, when imported, reports through its assertion message the top-level modules in
+# sys.modules outside the standard library that were loaded from a file under their own name (the spec of __main__ /
+# __mp_main__ names another module and $coverage has no spec from a file, so none of them is imported from sys.path)
+_STARTUP_MODULES_PROBE = (
+    "import sys\n"
+    "def _from_file(name):\n"
+    "    spec = getattr(sys.modules.get(name), '__spec__', None)\n"
+    "    return spec is not None and spec.name == name and spec.origin not in (None, 'built-in', 'frozen')\n"
+    "TOP = sorted(m for m in list(sys.modules) if '.' not in m and m not in sys.stdlib_module_names\n"
+    "             and _from_file(m))\n"
+    "def test_report():\n"
+    "    assert False, 'TOPMODS=' + ','.join(TOP) + '=END'\n")
+
+
+@pytest.mark.parametrize("collect_coverage", [False, True])
+def test_every_module_the_local_sandbox_imports_before_the_tests_is_a_shadowed_runner_name(tmp_path, collect_coverage):
+    # 漂移檢查：實際跑本機沙盒，記下第一個產生的測試模組被匯入時已經載入、標準函式庫以外的頂層模組；目標頂層的同名
+    # 模組都會在測試之前取代它們，所以每一個都必須被列為頂替執行器（GHSA-7w9x-2hhm-qqwp）。pytest 或 coverage 改版
+    # 多匯入一個相依時，這裡會先變紅
+    # Drift check: run the local sandbox for real and record the top-level modules outside the standard library that
+    # are loaded when the first generated test module is imported; a top-level target module of the same name replaces
+    # each of them before the tests, so every one must be listed as shadowing the runner (GHSA-7w9x-2hhm-qqwp). When a
+    # pytest or coverage release imports one more dependency, this goes red first
+    from vibeharness.core.sandbox import LocalSubprocessSandbox, pth_imported_modules, shadowed_runner_modules
+
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "app.py").write_text("", encoding="utf-8")
+    run = LocalSubprocessSandbox(timeout_seconds=120).execute_pytest_files(
+        {"test_vh_001.py": _STARTUP_MODULES_PROBE}, working_dir=str(target), collect_coverage=collect_coverage)
+    found = re.search(r"TOPMODS=(.*?)=END", (run.junit_xml or "") + run.stdout)
+    assert found, run.stdout[-2000:]
+    loaded = [m for m in found.group(1).split(",") if m != "test_vh_001"]
+    assert "pytest" in loaded and ("coverage" in loaded) == collect_coverage, loaded
+
+    names = tmp_path / "names"
+    names.mkdir()
+    for module in loaded:
+        (names / f"{module}.py").write_text("", encoding="utf-8")
+    listed = shadowed_runner_modules(str(names), include_parent=False, startup_modules=pth_imported_modules())
+    assert sorted(m for m in loaded if str(names / f"{m}.py") not in listed) == []
+
+
 def test_a_target_module_named_like_the_hypothesis_pytest_plugin_is_not_a_shadowed_runner(tmp_path):
     # pytest 不再自動載入外掛，hypothesis 的 pytest 外掛不會被載入，同名的目標模組取代不了任何東西
     # （GHSA-gw2f-5h9v-p5wc）；hypothesis 本身仍算，產生的測試可能匯入它
@@ -417,6 +516,27 @@ def test_a_target_module_named_like_the_standard_library_is_an_evidence_gap(clea
     assert clean_live_run({}).overall_status == "READY_TO_SHIP"
     reason = assert_only_gap(clean_live_run({"queue.py": ""}), "standard library")
     assert "queue.py" in reason, reason
+
+
+def test_a_target_module_named_like_one_a_site_pth_file_imports_is_an_evidence_gap(clean_live_run, tmp_path,
+                                                                                    monkeypatch):
+    """harness 的 site-packages 裡有個 .pth 檔在啟動時匯入 vh_startup_probe，目標頂層有空的 vh_startup_probe.py：
+    本機沙盒用 harness 自己的 Python，啟動時就匯入它，所以它是唯一的一筆缺口，判定是 INCONCLUSIVE
+    （GHSA-7w9x-2hhm-qqwp）。只換掉 harness 看到的 site 目錄，沙盒的 Python 照常啟動。
+    A .pth file in the harness's site-packages imports vh_startup_probe at start-up, and the target has an empty
+    top-level vh_startup_probe.py: the local sandbox runs the harness's own Python, which imports it at start-up, so it
+    is the only gap and the Verdict is INCONCLUSIVE (GHSA-7w9x-2hhm-qqwp). Only the site directories the harness sees
+    are replaced; the sandbox's Python starts as usual."""
+    import site
+
+    site_dir = tmp_path / "site-packages"
+    site_dir.mkdir()
+    (site_dir / "vh_startup.pth").write_text("import vh_startup_probe\n", encoding="utf-8")
+    monkeypatch.setattr(site, "getsitepackages", lambda: [str(site_dir)])
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
+    assert clean_live_run({}).overall_status == "READY_TO_SHIP"
+    reason = assert_only_gap(clean_live_run({"vh_startup_probe.py": ""}), "named like the test runner's")
+    assert "vh_startup_probe.py" in reason, reason
 
 
 _PASS_AND_XFAIL = (

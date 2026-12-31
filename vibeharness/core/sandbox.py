@@ -1,3 +1,4 @@
+import ast
 import subprocess
 import tempfile
 import os
@@ -6,9 +7,10 @@ import time
 import re
 import shutil  # noqa: F401  # 供呼叫端與測試透過 sandbox.shutil 修補 ／ kept for callers and tests patching sandbox.shutil
 import signal
+import site
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Protocol, Sequence, Tuple, List
+from typing import AbstractSet, Any, Dict, Iterable, Optional, Protocol, Sequence, Set, Tuple, List
 
 from vibeharness.core.i18n import bi
 from vibeharness.core.jscoverage import JsLineCoverage
@@ -378,9 +380,13 @@ def _read_capture(stream: Any) -> str:
 # plugins, coverage, and the sitecustomize / usercustomize Python imports at start-up. A top-level module of the same
 # name in the target replaces the runner and can write its own JUnit report
 RUNNER_MODULES = (
-    "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "coverage", "pytest_cov",
+    "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "pygments", "coverage", "pytest_cov",
     "hypothesis", "sitecustomize", "usercustomize",
 )
+# 名稱隨平台而變、所以以前綴比對的執行器模組：涵蓋率執行在啟動時匯入 _sysconfigdata_<平台>（GHSA-7w9x-2hhm-qqwp）
+# Runner modules whose name varies by platform, so they are matched by prefix: coverage runs import
+# _sysconfigdata_<platform> at start-up (GHSA-7w9x-2hhm-qqwp)
+RUNNER_MODULE_PREFIXES = ("_sysconfigdata_",)
 # 目標也排在標準函式庫前面，所以頂層與標準函式庫同名的模組，可能在 pytest 與 coverage 的行程裡取代它們之後才匯入的
 # 標準函式庫模組，即使沒有任何產生的測試匯入它（GHSA-86c5-866c-99h6）。名稱來自執行 harness 的 Python
 # The target also sits ahead of the standard library, so a top-level module named like a standard-library one can
@@ -388,6 +394,74 @@ RUNNER_MODULES = (
 # imports it (GHSA-86c5-866c-99h6). The names come from the Python running the harness
 _SHADOWED_NAMES = frozenset(RUNNER_MODULES) | sys.stdlib_module_names
 _EXTENSION_SUFFIXES = (".so", ".pyd")
+
+
+def _is_shadowed_name(name: str, startup_modules: AbstractSet[str] = frozenset()) -> bool:
+    """`name` 是否與 RUNNER_MODULES、RUNNER_MODULE_PREFIXES、標準函式庫或 `startup_modules` 裡的模組同名。
+    Whether `name` is named like a module in RUNNER_MODULES, RUNNER_MODULE_PREFIXES, the standard library or
+    `startup_modules`."""
+    return name in _SHADOWED_NAMES or name in startup_modules or name.startswith(RUNNER_MODULE_PREFIXES)
+
+
+def _imported_names(line: str) -> Set[str]:
+    """`.pth` 檔一行 import 程式碼匯入的頂層模組：`import a.b`、`from a import b`，以及以字串常值呼叫的
+    `__import__('a')`／`importlib.import_module('a')`。不是合法 Python 的行沒有名稱。
+    The top-level modules one import line of a `.pth` file imports: `import a.b`, `from a import b`, and
+    `__import__('a')` / `importlib.import_module('a')` called with a string literal. A line that is not valid Python
+    has none."""
+    try:
+        tree = ast.parse(line)
+    except (SyntaxError, ValueError):
+        return set()
+    names: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) \
+                and isinstance(node.args[0].value, str):
+            func = node.func
+            called = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+            if called in ("__import__", "import_module") and node.args[0].value:
+                names.add(node.args[0].value.split(".")[0])
+    return names
+
+
+def _site_dirs() -> List[str]:
+    """執行 harness 的 Python 啟動時處理 `.pth` 檔的目錄：site-packages，加上啟用時的使用者 site-packages。
+    The directories whose `.pth` files the Python running the harness processes at start-up: its site-packages, plus
+    the user site-packages when enabled."""
+    dirs = list(site.getsitepackages())
+    if site.ENABLE_USER_SITE:
+        dirs.append(site.getusersitepackages())
+    return dirs
+
+
+def pth_imported_modules(site_dirs: Optional[Iterable[str]] = None) -> Set[str]:
+    """`site_dirs`（預設是執行 harness 的 Python 的 site 目錄）裡 `.pth` 檔以 `import` 開頭的行匯入的頂層模組。
+    本機沙盒用 harness 自己的 Python 執行 pytest，Python 啟動時就執行這些行，所以目標頂層的同名模組會在任何測試之前
+    取代它們（GHSA-7w9x-2hhm-qqwp）。讀不到的目錄或檔案略過。
+    The top-level modules that the lines starting with `import` in the `.pth` files of `site_dirs` (by default the
+    site directories of the Python running the harness) import. The local sandbox runs pytest with the harness's own
+    Python, which runs these lines at start-up, so a top-level target module of the same name replaces them before any
+    test (GHSA-7w9x-2hhm-qqwp). An unreadable directory or file is skipped."""
+    names: Set[str] = set()
+    for directory in dict.fromkeys(_site_dirs() if site_dirs is None else site_dirs):
+        try:
+            entries = sorted(e for e in os.listdir(directory) if e.endswith(".pth"))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                with open(os.path.join(directory, entry), encoding="utf-8", errors="replace") as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                if line.startswith(("import ", "import\t")):
+                    names |= _imported_names(line)
+    return names
 
 # 兩個沙盒都關掉 pytest 的外掛自動載入，所以 sys.path 上（包括目標裡）以 pytest11 entry point 宣告的外掛都不會
 # 被載入（GHSA-gw2f-5h9v-p5wc）；需要的外掛（涵蓋率）以 -p 明確載入
@@ -462,14 +536,17 @@ def python_path_dirs(work_dir: str, python_paths: Sequence[str]) -> List[str]:
     return [os.path.normpath(os.path.join(root, p)) for p in python_paths]
 
 
-def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_paths: Sequence[str] = ()) -> List[str]:
+def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_paths: Sequence[str] = (),
+                            startup_modules: AbstractSet[str] = frozenset()) -> List[str]:
     """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH；還有 `python_paths`，相對於 base_dir
-    的 global.python_paths，#374）頂層與 RUNNER_MODULES 或標準函式庫（sys.stdlib_module_names）同名的模組，
+    的 global.python_paths，#374）頂層與 RUNNER_MODULES、RUNNER_MODULE_PREFIXES 的前綴、`startup_modules`（本機沙盒傳入
+    pth_imported_modules()，GHSA-7w9x-2hhm-qqwp）或標準函式庫（sys.stdlib_module_names）同名的模組，
     以 "<目錄>/<項目>" 列出並排序：`name.py`、`name.pyc`、含 `__init__.py` 的目錄，或 `name.*.so`／`.pyd` 擴充模組
     （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件或標準函式庫）。讀不到的目錄略過。
     The top-level modules of `base_dir` (and, with include_parent, its parent: the local sandbox puts both on
-    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES or
-    the standard library (sys.stdlib_module_names), listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a
+    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES, a
+    RUNNER_MODULE_PREFIXES prefix, `startup_modules` (the local sandbox passes pth_imported_modules(),
+    GHSA-7w9x-2hhm-qqwp) or the standard library (sys.stdlib_module_names), listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a
     directory with `__init__.py`, or a `name.*.so` / `.pyd` extension (a directory without `__init__.py` is a
     namespace package, which loses to an installed regular package or the standard library). An unreadable directory
     is skipped."""
@@ -486,11 +563,11 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_p
         for entry in entries:
             path = os.path.join(directory, entry)
             stem, ext = os.path.splitext(entry)
-            if ext in (".py", ".pyc") and stem in _SHADOWED_NAMES and os.path.isfile(path):
+            if ext in (".py", ".pyc") and _is_shadowed_name(stem, startup_modules) and os.path.isfile(path):
                 found.add(path)
-            elif ext in _EXTENSION_SUFFIXES and entry.split(".", 1)[0] in _SHADOWED_NAMES:
+            elif ext in _EXTENSION_SUFFIXES and _is_shadowed_name(entry.split(".", 1)[0], startup_modules):
                 found.add(path)
-            elif entry in _SHADOWED_NAMES and os.path.isfile(os.path.join(path, "__init__.py")):
+            elif _is_shadowed_name(entry, startup_modules) and os.path.isfile(os.path.join(path, "__init__.py")):
                 found.add(path)
     return sorted(found)
 
