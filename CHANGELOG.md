@@ -12,9 +12,10 @@
 
 ### 工程
 
+- 更新 `python:3.12-slim` 多架構基底映像 digest，並依最新 Trivy 掃描複查兩個離線沙盒映像的 66 筆無上游修補 Debian 例外（含 [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452)），展延審查期限至 2027-01-14 UTC。
 - 更新稽核架構圖與結束碼，說明功能失敗、分層驗證與基準線處理，並補上獨立的校準複核流程。
 - 跨輪核對補充重播證據，分別產生兩份複核表，並核對兩票是否綁定同一份執行證據。
-- 針對 [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452) 記錄限期審查，僅適用於受限的離線 Python 映像。SQLite 套件仍受影響，請避免使用不受信任的 SQLite 檔案。審查於 2027-01-07 UTC 到期。
+- 針對 [CVE-2026-159452](https://security-tracker.debian.org/tracker/CVE-2026-159452) 記錄限期審查，僅適用於受限的離線 Python 映像。SQLite 套件仍受影響，請避免使用不受信任的 SQLite 檔案。審查於 2027-01-14 UTC 到期。
 - 正式盲測封存前，要求兩位複核者依證據類別確認相同的四份摘要。
 - 重播使用本機 JSON 的 JavaScript 具名再匯出、由 setup.cfg 核對的釘選版本及四種直接設定的 MCP 限制。
 - 支援根目錄 TypeScript 來源別名與 tldextract 套件內已核對的離線網域後綴清單。
