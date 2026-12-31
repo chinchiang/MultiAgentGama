@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Use per-level POSIX `openat` (`dir_fd` with `O_DIRECTORY | O_NOFOLLOW`) traversal in `vibeharness/core/untrusted_io.py`'s `read_untrusted_under()` to eliminate the directory-swap TOCTOU window between path checks and file open (#566).
+
 ### Engineering
 
 - Update the audit diagrams and exit codes for functional failures, tiered verification and baseline handling. Document the separate calibration review workflow.

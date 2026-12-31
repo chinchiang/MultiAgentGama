@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修正
+
+- `vibeharness/core/untrusted_io.py` 的 `read_untrusted_under()` 在 POSIX 上改為逐層以 `openat`（`dir_fd`＋`O_DIRECTORY | O_NOFOLLOW`）開啟目錄與目標檔案，消除目錄在檢查與開檔之間被抽換成 symlink 的 TOCTOU 競態視窗（#566）。
+
 ### 工程
 
 - 更新稽核架構圖與結束碼，說明功能失敗、分層驗證與基準線處理，並補上獨立的校準複核流程。

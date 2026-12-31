@@ -35,6 +35,43 @@ def _reparse_point(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def _read_open_fd(
+    fd: int,
+    max_bytes: int,
+    *,
+    allow_hardlinks: bool = False,
+    expected_identity: Optional[Tuple[int, int]] = None,
+) -> Tuple[Optional[bytes], Optional[Tuple[str, str]], bool]:
+    """檢查已開啟的檔案描述子並讀出位元組（一律關閉 `fd`）：只接受一般檔案、單一硬連結（除非允許）與不超過 `max_bytes`。
+    Validates an open file descriptor and reads its bytes (always closing `fd`): accepts only regular files, a single
+    hard link (unless allowed), and at most `max_bytes`."""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, ("它不是一般檔案", "it is not a regular file"), True
+        if expected_identity is not None and (st.st_dev, st.st_ino) != expected_identity:
+            return None, ("檢查之後被換掉了", "it was replaced after being checked"), True
+        if not allow_hardlinks and st.st_nlink > 1:
+            return None, ("它有其他硬連結", "it has other hard links"), True
+        if st.st_size > max_bytes:
+            return None, (f"超過 {max_bytes} 位元組的上限", f"it exceeds the {max_bytes}-byte cap"), True
+        chunks: List[bytes] = []
+        remaining = max_bytes + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        if remaining <= 0:
+            return None, (f"超過 {max_bytes} 位元組的上限", f"it exceeds the {max_bytes}-byte cap"), True
+    except OSError as e:
+        return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
+    finally:
+        os.close(fd)
+    return b"".join(chunks), None, True
+
+
 def read_untrusted_bytes(
     path: str, max_bytes: int, *, allow_hardlinks: bool = False
 ) -> Tuple[Optional[bytes], Optional[Tuple[str, str]], bool]:
@@ -67,58 +104,95 @@ def read_untrusted_bytes(
         if e.errno == errno.ELOOP:  # 檢查之後才被換成 symlink ／ swapped for a symlink after the check
             return None, _SYMLINK, True
         return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            return None, ("它不是一般檔案", "it is not a regular file"), True
-        if (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino):
-            return None, ("檢查之後被換掉了", "it was replaced after being checked"), True
-        if not allow_hardlinks and st.st_nlink > 1:
-            return None, ("它有其他硬連結", "it has other hard links"), True
-        if st.st_size > max_bytes:
-            return None, (f"超過 {max_bytes} 位元組的上限", f"it exceeds the {max_bytes}-byte cap"), True
-        chunks: List[bytes] = []
-        remaining = max_bytes + 1
-        while remaining > 0:
-            chunk = os.read(fd, min(remaining, 1024 * 1024))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        if remaining <= 0:
-            return None, (f"超過 {max_bytes} 位元組的上限", f"it exceeds the {max_bytes}-byte cap"), True
-    except OSError as e:
-        return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
-    finally:
-        os.close(fd)
-    return b"".join(chunks), None, True
+    return _read_open_fd(
+        fd, max_bytes, allow_hardlinks=allow_hardlinks, expected_identity=(before.st_dev, before.st_ino)
+    )
 
 
 _SYMLINKED_DIRECTORY = ("路徑上的目錄是符號連結", "a directory on the path is a symlink")
 _OUTSIDE_ROOT = ("它在 root 之外", "it lies outside the root")
 _NOT_RELATIVE = ("它不是相對路徑", "it is not a relative path")
+_SUPPORTS_DIR_FD = os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+
+
+def _read_untrusted_under_dir_fd(
+    base: str, parts: List[str], max_bytes: int
+) -> Tuple[Optional[bytes], Optional[Tuple[str, str]], bool]:
+    """POSIX 逐層 `openat`（`dir_fd`）讀取（#566）：先開啟 `base`（`root` 本身可為 symlink），再以
+    `O_DIRECTORY | O_NOFOLLOW` 逐層開啟每個中間目錄，最後以 `O_NOFOLLOW | O_NONBLOCK` 經父目錄 `dir_fd` 開啟目標檔案，
+    全程不再以路徑字串重開，消除目錄抽換的 TOCTOU 競態視窗。
+    POSIX per-level `openat` (`dir_fd`) read (#566): opens `base` once (`root` itself may be a symlink), steps through
+    each intermediate directory with `O_DIRECTORY | O_NOFOLLOW`, then opens the leaf via its parent `dir_fd` with
+    `O_NOFOLLOW | O_NONBLOCK` without re-resolving string paths, eliminating the directory-swap TOCTOU window."""
+    if parts == ["."]:
+        return None, ("它不是一般檔案", "it is not a regular file"), True
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        dir_fd = os.open(base, dir_flags)
+    except FileNotFoundError:
+        return None, None, False
+    except OSError as e:
+        return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
+    try:
+        for part in parts[:-1]:
+            try:
+                next_fd = os.open(part, dir_flags | os.O_NOFOLLOW, dir_fd=dir_fd)
+            except FileNotFoundError:
+                return None, None, False
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    return None, _SYMLINKED_DIRECTORY, True
+                if e.errno == errno.ENOTDIR:
+                    try:
+                        if stat.S_ISLNK(os.lstat(part, dir_fd=dir_fd).st_mode):
+                            return None, _SYMLINKED_DIRECTORY, True
+                    except OSError:
+                        pass
+                return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
+            os.close(dir_fd)
+            dir_fd = next_fd
+        leaf_flags = (
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        try:
+            fd = os.open(parts[-1], leaf_flags, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return None, None, False
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                return None, _SYMLINK, True
+            return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
+    finally:
+        os.close(dir_fd)
+    return _read_open_fd(fd, max_bytes, allow_hardlinks=False)
 
 
 def read_untrusted_under(
     root: str, relative: str, max_bytes: int
 ) -> Tuple[Optional[bytes], Optional[Tuple[str, str]], bool]:
-    """讀 `root` 底下以 `/` 分隔的相對路徑 `relative`（#434），回傳值與 `read_untrusted_bytes` 相同（硬連結同樣拒絕）。
+    """讀 `root` 底下以 `/` 分隔的相對路徑 `relative`（#434、#566），回傳值與 `read_untrusted_bytes` 相同（硬連結同樣拒絕）。
     `relative` 以 `/`、`\\` 開頭或帶磁碟代號時，不是相對路徑；正規化後的路徑上任何一段（每一層目錄與檔案本身）是
-    symlink／重新剖析點，或路徑（字面上或 realpath）跑出 `root`，都拒絕並寫出原因；`root` 本身是 symlink 沒關係，
-    比對的是兩邊的 realpath。其他情況照 `read_untrusted_bytes` 讀。
-    Reads the `/`-separated `relative` path under `root` (#434), with the same return as `read_untrusted_bytes` (hard
-    links refused too). A `relative` starting with `/` or `\\`, or carrying a drive letter, is not a relative path; a
-    symlink / reparse point on any component of the normalized path (each directory on the way and the file itself),
-    or a path that leaves `root` (literally or by realpath), is refused with the reason; `root` itself may be a
-    symlink, as the two realpaths are compared. Otherwise it reads as `read_untrusted_bytes` does."""
+    symlink／重新剖析點，或路徑（字面上或 realpath）跑出 `root`，都拒絕並寫出原因；`root` 本身是 symlink 沒關係。
+    POSIX 上逐層以 `openat`（`dir_fd`）開啟目錄與目標檔案，消除目錄抽換的 TOCTOU 視窗；無 `dir_fd` 的平台（Windows）
+    維持逐段 `lstat` 與 `realpath` 後以 `read_untrusted_bytes` 讀取。
+    Reads the `/`-separated `relative` path under `root` (#434, #566), with the same return as `read_untrusted_bytes`
+    (hard links refused too). A `relative` starting with `/` or `\\`, or carrying a drive letter, is not a relative
+    path; a symlink / reparse point on any component of the normalized path (each directory on the way and the file
+    itself), or a path that leaves `root` (literally or by realpath), is refused with the reason; `root` itself may be
+    a symlink. On POSIX every intermediate directory and the leaf are opened via `openat` (`dir_fd`) to eliminate the
+    directory-swap TOCTOU window; platforms without `dir_fd` (Windows) fall back to per-component `lstat`, `realpath`
+    and `read_untrusted_bytes`."""
     if relative.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", relative):
         return None, _NOT_RELATIVE, True
     base = os.path.abspath(root)
     path = os.path.normpath(os.path.join(base, *relative.split("/")))
     if os.path.commonpath([base, path]) != base:
         return None, _OUTSIDE_ROOT, True
-    prefix = base
     parts = os.path.relpath(path, base).split(os.sep)
+    if _SUPPORTS_DIR_FD:
+        return _read_untrusted_under_dir_fd(base, parts, max_bytes)
+    prefix = base
     for depth, part in enumerate(parts, 1):
         prefix = os.path.join(prefix, part)
         try:
@@ -129,11 +203,6 @@ def read_untrusted_under(
             return None, (f"無法讀取（{e}）", f"it is unreadable ({e})"), True
         if stat.S_ISLNK(st.st_mode) or _reparse_point(st):
             return None, _SYMLINK if depth == len(parts) else _SYMLINKED_DIRECTORY, True
-    # 每一段都 lstat 過、沒有 symlink 時，realpath 不會跑出 root：這一道只在逐段檢查之後被換掉（競態）或掛載點時
-    # 才有作用，是縱深防禦；之後開檔前目錄仍可能被換掉（要逐層 openat 才守得住，#434 不做）
-    # With every component lstat-ed and no symlink found, the realpath cannot leave root: this check only matters when
-    # something was swapped after the walk (a race) or for a mount point, as defence in depth; a directory may still be
-    # swapped before the open below (only a per-level openat would guard that, not done in #434)
     real_root = os.path.realpath(base)
     if os.path.commonpath([real_root, os.path.realpath(path)]) != real_root:
         return None, _OUTSIDE_ROOT, True
