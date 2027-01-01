@@ -15,7 +15,7 @@ from clean_live import assert_only_gap, respond_with
 from vibeharness.core.codecheck import check_test_code
 from vibeharness.core.models import GeneratedTest, TestStatus
 from vibeharness.core.sandbox import (
-    TIMEOUT_EXIT_CODE, LocalSubprocessSandbox, NodeRuntime, SandboxRun, _TOP_MODULES_SOURCE, harden_harness_process,
+    TIMEOUT_EXIT_CODE, LocalSubprocessSandbox, NodeRuntime, SandboxRun, harden_harness_process,
 )
 from vibeharness.runners.attribution import REASON_NOT_RUN_CORRECTLY, attribute
 from vibeharness.runners.test_executor import REASON_RERUN_BUDGET_EXHAUSTED, TestSuiteExecutor
@@ -437,15 +437,19 @@ def test_the_local_sandbox_start_up_modules_are_unknown_when_its_temp_directory_
     assert LocalSubprocessSandbox().startup_modules() is None
 
 
-# 產生的測試模組被匯入時，以斷言訊息寫出 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組；
-# 規則與 startup_imported_modules 的探針是同一段原始碼（_TOP_MODULES_SOURCE）
-# A generated test module that, when imported, reports through its assertion message the top-level modules in
-# sys.modules outside the standard library that were loaded from a file under their own name; the rule is the same
-# source fragment as the probe of startup_imported_modules (_TOP_MODULES_SOURCE)
-_STARTUP_MODULES_PROBE = (
-    "import sys\n" + _TOP_MODULES_SOURCE
-    + "def test_report():\n"
-    "    assert False, 'TOPMODS=' + ','.join(TOP) + '=END'\n")
+def _startup_modules_probe() -> str:
+    """產生的測試模組：被匯入時，以斷言訊息寫出 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組。
+    規則與 startup_imported_modules 的探針是同一段原始碼（_TOP_MODULES_SOURCE）。在函式裡匯入：master 沒有這個
+    名稱，放在模組層級會讓整個檔案在 red-on-base 時收集失敗，其他新測試就看不出各自的紅燈原因。
+    A generated test module that, when imported, reports through its assertion message the top-level modules in
+    sys.modules outside the standard library that were loaded from a file under their own name. The rule is the same
+    source fragment as the probe of startup_imported_modules (_TOP_MODULES_SOURCE). Imported in here: master lacks the
+    name, so a module-level import would fail the whole file's collection on red-on-base and hide why each of the
+    other new tests goes red."""
+    from vibeharness.core.sandbox import _TOP_MODULES_SOURCE
+
+    return ("import sys\n" + _TOP_MODULES_SOURCE + "def test_report():\n"
+            "    assert False, 'TOPMODS=' + ','.join(TOP) + '=END'\n")
 
 
 def _docker_image_ready() -> bool:
@@ -500,7 +504,7 @@ def test_every_module_a_sandbox_imports_before_the_tests_is_a_shadowed_runner_na
     target.mkdir()
     (target / "app.py").write_text("", encoding="utf-8")
     run = sandbox.execute_pytest_files(
-        {"test_vh_001.py": _STARTUP_MODULES_PROBE}, working_dir=str(target), collect_coverage=collect_coverage)
+        {"test_vh_001.py": _startup_modules_probe()}, working_dir=str(target), collect_coverage=collect_coverage)
     found = re.search(r"TOPMODS=(.*?)=END", (run.junit_xml or "") + run.stdout)
     assert found, run.stdout[-2000:]
     loaded = [m for m in found.group(1).split(",") if m != "test_vh_001"]
