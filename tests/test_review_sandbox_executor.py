@@ -15,7 +15,7 @@ from clean_live import assert_only_gap, respond_with
 from vibeharness.core.codecheck import check_test_code
 from vibeharness.core.models import GeneratedTest, TestStatus
 from vibeharness.core.sandbox import (
-    TIMEOUT_EXIT_CODE, LocalSubprocessSandbox, NodeRuntime, SandboxRun, harden_harness_process,
+    TIMEOUT_EXIT_CODE, LocalSubprocessSandbox, NodeRuntime, SandboxRun, _TOP_MODULES_SOURCE, harden_harness_process,
 )
 from vibeharness.runners.attribution import REASON_NOT_RUN_CORRECTLY, attribute
 from vibeharness.runners.test_executor import REASON_RERUN_BUDGET_EXHAUSTED, TestSuiteExecutor
@@ -425,19 +425,26 @@ def test_start_up_modules_are_unknown_when_the_python_cannot_start(tmp_path):
     assert startup_imported_modules(str(tmp_path / "no-such-python"), {"PATH": os.environ.get("PATH", "")}) is None
 
 
-# 產生的測試模組被匯入時，以斷言訊息寫出 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組
-# （__main__／__mp_main__ 的 spec 名稱是別的模組，$coverage 沒有來自檔案的 spec，都不會從 sys.path 匯入）
+def test_the_local_sandbox_start_up_modules_are_unknown_when_its_temp_directory_cannot_be_made(tmp_path, monkeypatch):
+    # 量測前要先建假家目錄與暫存目錄；建不起來（例如磁碟滿）時也是「量不到」，回傳 None 讓閘門 fail closed，
+    # 不是讓 OSError 中止整次執行（GHSA-7w9x-2hhm-qqwp）
+    # Measuring first makes the fake home and the temp directory; when they cannot be made (a full disk, say), that
+    # is "cannot measure" too, so this returns None and the gate fails closed, instead of an OSError aborting the
+    # whole run (GHSA-7w9x-2hhm-qqwp)
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-such-dir"))
+    assert LocalSubprocessSandbox().startup_modules() is None
+
+
+# 產生的測試模組被匯入時，以斷言訊息寫出 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組；
+# 規則與 startup_imported_modules 的探針是同一段原始碼（_TOP_MODULES_SOURCE）
 # A generated test module that, when imported, reports through its assertion message the top-level modules in
-# sys.modules outside the standard library that were loaded from a file under their own name (the spec of __main__ /
-# __mp_main__ names another module and $coverage has no spec from a file, so none of them is imported from sys.path)
+# sys.modules outside the standard library that were loaded from a file under their own name; the rule is the same
+# source fragment as the probe of startup_imported_modules (_TOP_MODULES_SOURCE)
 _STARTUP_MODULES_PROBE = (
-    "import sys\n"
-    "def _from_file(name):\n"
-    "    spec = getattr(sys.modules.get(name), '__spec__', None)\n"
-    "    return spec is not None and spec.name == name and spec.origin not in (None, 'built-in', 'frozen')\n"
-    "TOP = sorted(m for m in list(sys.modules) if '.' not in m and m not in sys.stdlib_module_names\n"
-    "             and _from_file(m))\n"
-    "def test_report():\n"
+    "import sys\n" + _TOP_MODULES_SOURCE
+    + "def test_report():\n"
     "    assert False, 'TOPMODS=' + ','.join(TOP) + '=END'\n")
 
 
@@ -457,7 +464,7 @@ def _sandbox_of_kind(kind):
     """漂移測試要量的沙盒。沒有 Docker 或映像檔時 skip；VIBEHARNESS_REQUIRE_DOCKER=1（CI 的 Linux 格）時改成失敗，
     Docker 版的保證才不會悄悄消失。
     The sandbox the drift test measures. Without Docker or its image this skips; with VIBEHARNESS_REQUIRE_DOCKER=1 (the
-    CI Linux cell) it fails instead, so the Docker guarantee cannot vanish silently."""
+    CI Linux cells) it fails instead, so the Docker guarantee cannot vanish silently."""
     from vibeharness.core.sandbox import DockerSandbox
 
     if kind == "local":

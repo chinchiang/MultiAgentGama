@@ -425,19 +425,22 @@ def _is_shadowed_name(name: str, startup_modules: AbstractSet[str] = frozenset()
 # the slack is for slow CI machines
 _STARTUP_PROBE_SECONDS = 30.0
 _STARTUP_PROBE_MARK = "VH_STARTUP_MODULES="
-# 印出 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組（與漂移測試的探針同一條規則：__main__ 的
-# spec 名稱是別的模組或沒有 spec，不會從 sys.path 匯入）
-# Prints the top-level modules in sys.modules outside the standard library that were loaded from a file under their
-# own name (the same rule as the drift test's probe: the spec of __main__ names another module or is missing, so it is
-# not imported from sys.path)
-_STARTUP_PROBE = (
-    "import json, sys\n"
+# 一段原始碼：把 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組排序後存進 TOP（需要先匯入 sys）。
+# __main__／__mp_main__ 的 spec 名稱是別的模組或沒有 spec，$coverage 沒有來自檔案的 spec，都不會從 sys.path 匯入。
+# 這裡的探針與漂移測試的探針共用它，兩者量的是同一條規則
+# A source fragment that stores in TOP, sorted, the top-level modules in sys.modules outside the standard library
+# that were loaded from a file under their own name (sys must be imported first). The spec of __main__ / __mp_main__
+# names another module or is missing, and $coverage has no spec from a file, so none of them is imported from
+# sys.path. The probe here and the drift test's probe share it, so both measure by the same rule
+_TOP_MODULES_SOURCE = (
     "def _from_file(name):\n"
     "    spec = getattr(sys.modules.get(name), '__spec__', None)\n"
     "    return spec is not None and spec.name == name and spec.origin not in (None, 'built-in', 'frozen')\n"
-    "print(%r + json.dumps(sorted(m for m in list(sys.modules) if '.' not in m\n"
-    "                             and m not in sys.stdlib_module_names and _from_file(m))))\n"
-) % _STARTUP_PROBE_MARK
+    "TOP = sorted(m for m in list(sys.modules) if '.' not in m and m not in sys.stdlib_module_names\n"
+    "             and _from_file(m))\n"
+)
+# 印出 TOP ／ Prints TOP
+_STARTUP_PROBE = "import json, sys\n" + _TOP_MODULES_SOURCE + f"print({_STARTUP_PROBE_MARK!r} + json.dumps(TOP))\n"
 
 
 def startup_imported_modules(python: str, env: Dict[str, str]) -> Optional[FrozenSet[str]]:
@@ -906,18 +909,30 @@ class LocalSubprocessSandbox:
         return REASON_JS_COVERAGE_UNSUPPORTED
 
     def startup_modules(self) -> Optional[FrozenSet[str]]:
-        """本機沙盒用 harness 自己的 Python（sys.executable）執行 pytest：以與 _build_command 相同的安全環境（呼叫端的
-        PYTHONPATH、假家目錄、暫存目錄，不含目標）實際啟動它一次，量它啟動時載入的模組（GHSA-7w9x-2hhm-qqwp）。
-        目標不在 PYTHONPATH 上，所以量到的是 harness 的環境，不是目標的模組。量不到時回傳 None。
-        The local sandbox runs pytest with the harness's own Python (sys.executable): starts it once for real with the
-        same safe environment as _build_command (the caller's PYTHONPATH, the fake home, the temp directory, without
-        the target) and measures the modules it loads at start-up (GHSA-7w9x-2hhm-qqwp). The target is not on
-        PYTHONPATH, so this measures the harness's environment, not the target's modules. Returns None when they
-        cannot be measured."""
-        with tempfile.TemporaryDirectory(prefix="vibe_startup_env_") as run_dir:
-            env = build_safe_env({"PYTHONPATH": os.pathsep.join(_caller_pythonpath()),
-                                  **sandbox_home_env(run_dir), **sandbox_temp_env(run_dir)})
-            return startup_imported_modules(sys.executable, _without_real_home(env))
+        """本機沙盒用 harness 自己的 Python（sys.executable）執行 pytest：實際啟動它一次，量它啟動時載入的模組
+        （GHSA-7w9x-2hhm-qqwp）。環境取 _build_command 裡會影響啟動時匯入的部分：允許清單的環境變數
+        （build_safe_env）、只含呼叫端項目的 PYTHONPATH（不含目標與它的父目錄）、假家目錄（sandbox_home_env，
+        包括 PYTHONUSERBASE）與暫存目錄（sandbox_temp_env）。_build_command 另外設的 COVERAGE_FILE、COVERAGE_RCFILE、
+        PYTHONDONTWRITEBYTECODE、PYTEST_PLUGIN_ENV 只有 coverage、pytest 或寫 bytecode 時才讀，custom_env 又擋掉了會在
+        啟動時匯入模組的變數（filter_custom_env），所以這裡不帶。目標不在 PYTHONPATH 上，量到的是 harness 的環境，
+        不是目標的模組。量不到時回傳 None，包括假家目錄或暫存目錄建不起來（OSError）。
+        The local sandbox runs pytest with the harness's own Python (sys.executable): starts it once for real and
+        measures the modules it loads at start-up (GHSA-7w9x-2hhm-qqwp). The environment takes the parts of
+        _build_command's that affect start-up imports: the allowlisted variables (build_safe_env), a PYTHONPATH holding
+        only the caller's entries (not the target or its parent), the fake home (sandbox_home_env, PYTHONUSERBASE
+        included) and the temp directory (sandbox_temp_env). The COVERAGE_FILE, COVERAGE_RCFILE,
+        PYTHONDONTWRITEBYTECODE and PYTEST_PLUGIN_ENV that _build_command also sets are read only by coverage, pytest
+        or the bytecode writer, and custom_env already has the variables that import a module at start-up filtered
+        out (filter_custom_env), so none of them is set here. The target is not on PYTHONPATH, so this measures the
+        harness's environment, not the target's modules. Returns None when they cannot be measured, including when
+        the fake home or the temp directory cannot be made (OSError)."""
+        try:
+            with tempfile.TemporaryDirectory(prefix="vibe_startup_env_") as run_dir:
+                env = build_safe_env({"PYTHONPATH": os.pathsep.join(_caller_pythonpath()),
+                                      **sandbox_home_env(run_dir), **sandbox_temp_env(run_dir)})
+                return startup_imported_modules(sys.executable, _without_real_home(env))
+        except OSError:
+            return None
 
     def execute_pytest_files(
         self,
