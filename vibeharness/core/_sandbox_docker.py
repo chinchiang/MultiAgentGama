@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from vibeharness.core import sandbox as _sandbox
 from vibeharness.core.i18n import bi
@@ -104,6 +104,14 @@ class DockerSandbox(_sandbox.LocalSubprocessSandbox):
     # Code in the container cannot see the harness's /proc: no need to make the harness non-dumpable (and lose
     # debuggability for it)
     _hardens_harness = False
+
+    def startup_modules(self) -> Optional[FrozenSet[str]]:
+        """容器裡的 Python 是映像檔的，不是 harness 的，這裡不量：只查固定清單（RUNNER_MODULES 與標準函式庫）。
+        映像檔啟動時的匯入由 Docker 版的漂移測試保證都在固定清單裡（GHSA-7w9x-2hhm-qqwp）。
+        The Python in the container is the image's, not the harness's, so nothing is measured here: only the fixed
+        lists (RUNNER_MODULES and the standard library) are checked. The Docker drift test keeps the image's start-up
+        imports on those lists (GHSA-7w9x-2hhm-qqwp)."""
+        return frozenset()
 
     def __init__(
         self,

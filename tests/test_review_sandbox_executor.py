@@ -4,6 +4,8 @@ Regression tests for sandbox / test-executor review findings: environment leaks,
 attribution, vacuous class test methods, the JS timeout budget, Node's error tags and a 0s per-test budget."""
 import json
 import os
+import pathlib
+import re
 import sys
 import time
 
@@ -362,6 +364,182 @@ def test_shadowed_runner_modules_lists_modules_named_like_the_standard_library(t
 
     expected = sorted(str(tmp_path / name) for name in ("queue.py", "email", "json.cpython-312-x86_64-linux-gnu.so"))
     assert shadowed_runner_modules(str(tmp_path), include_parent=False) == expected
+
+
+def test_shadowed_runner_modules_lists_modules_the_runner_imports_at_start_up(tmp_path):
+    # pytest 每次執行都在啟動時匯入 pygments，涵蓋率執行還會匯入平台專屬的 _sysconfigdata_<平台> 模組，兩個沙盒都是：
+    # 目標頂層的同名模組會在任何測試執行之前取代它們（GHSA-7w9x-2hhm-qqwp）；只取前綴相符的完整名稱
+    # pytest imports pygments at start-up on every run, and coverage runs also import the platform's
+    # _sysconfigdata_<platform> module, in both sandboxes: a top-level target module of the same name replaces them
+    # before any test runs (GHSA-7w9x-2hhm-qqwp); only names that carry the whole prefix count
+    from vibeharness.core.sandbox import shadowed_runner_modules
+
+    (tmp_path / "pygments").mkdir()
+    (tmp_path / "pygments" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "_sysconfigdata__linux_x86_64-linux-gnu.py").write_text("", encoding="utf-8")
+    (tmp_path / "_sysconfigdata__darwin_darwin.cpython-312-darwin.so").write_bytes(b"")
+    (tmp_path / "pygments_helpers.py").write_text("", encoding="utf-8")
+    (tmp_path / "sysconfigdata.py").write_text("", encoding="utf-8")
+
+    expected = sorted(str(tmp_path / name) for name in (
+        "pygments", "_sysconfigdata__linux_x86_64-linux-gnu.py", "_sysconfigdata__darwin_darwin.cpython-312-darwin.so"))
+    assert shadowed_runner_modules(str(tmp_path), include_parent=False) == expected
+
+
+def _bare_venv(root):
+    """在 `root` 建一個沒有 pip 的 venv，回傳它的 Python 與 site-packages。
+    Creates a venv without pip under `root` and returns its Python and site-packages."""
+    import subprocess
+
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root)], check=True, capture_output=True)
+    python = root / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    purelib = subprocess.run([str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+    return str(python), purelib
+
+
+def test_the_modules_a_python_imports_at_start_up_are_measured_not_parsed(tmp_path):
+    # Python 啟動時執行 site-packages 裡 .pth 檔的 import 行；那一行可以用 exec 匯入，被匯入的模組又能匯入別的模組，
+    # 解析 .pth 的文字看不到這些（GHSA-7w9x-2hhm-qqwp）。實際啟動一次才量得到：兩個都要回報，標準函式庫不回報
+    # At start-up Python runs the import lines of the site-packages .pth files; such a line can import through exec,
+    # and the module it imports can import another, which parsing the .pth text cannot see (GHSA-7w9x-2hhm-qqwp).
+    # Only starting it once measures them: both must be reported, and the standard library must not be
+    from vibeharness.core.sandbox import startup_imported_modules
+
+    python, purelib = _bare_venv(tmp_path / "venv")
+    site_dir = pathlib.Path(purelib)
+    (site_dir / "vh_startup.pth").write_text('import sys; exec("import vh_exec_mod")\n', encoding="utf-8")
+    (site_dir / "vh_exec_mod.py").write_text("import vh_indirect_mod\n", encoding="utf-8")
+    (site_dir / "vh_indirect_mod.py").write_text("", encoding="utf-8")
+
+    assert startup_imported_modules(python, {"PATH": os.environ.get("PATH", "")}) == frozenset(
+        {"vh_exec_mod", "vh_indirect_mod"})
+
+
+def test_start_up_modules_are_unknown_when_the_python_cannot_start(tmp_path):
+    # 量不到就回傳 None，不是空集合：呼叫端要能分辨「沒有」與「不知道」，後者要 fail closed（GHSA-7w9x-2hhm-qqwp）
+    # Returns None, not an empty set, when nothing can be measured: the caller must tell "none" from "unknown", and
+    # the latter fails closed (GHSA-7w9x-2hhm-qqwp)
+    from vibeharness.core.sandbox import startup_imported_modules
+
+    assert startup_imported_modules(str(tmp_path / "no-such-python"), {"PATH": os.environ.get("PATH", "")}) is None
+
+
+def test_the_local_sandbox_start_up_modules_are_unknown_when_its_temp_directory_cannot_be_made(tmp_path, monkeypatch):
+    # 量測前要先建假家目錄與暫存目錄；建不起來（例如磁碟滿）時也是「量不到」，回傳 None 讓閘門 fail closed，
+    # 不是讓 OSError 中止整次執行（GHSA-7w9x-2hhm-qqwp）
+    # Measuring first makes the fake home and the temp directory; when they cannot be made (a full disk, say), that
+    # is "cannot measure" too, so this returns None and the gate fails closed, instead of an OSError aborting the
+    # whole run (GHSA-7w9x-2hhm-qqwp)
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-such-dir"))
+    assert LocalSubprocessSandbox().startup_modules() is None
+
+
+def _startup_modules_probe() -> str:
+    """產生的測試模組：被匯入時，以斷言訊息寫出 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組。
+    規則與 startup_imported_modules 的探針是同一段原始碼（_TOP_MODULES_SOURCE）。在函式裡匯入：master 沒有這個
+    名稱，放在模組層級會讓整個檔案在 red-on-base 時收集失敗，其他新測試就看不出各自的紅燈原因。
+    A generated test module that, when imported, reports through its assertion message the top-level modules in
+    sys.modules outside the standard library that were loaded from a file under their own name. The rule is the same
+    source fragment as the probe of startup_imported_modules (_TOP_MODULES_SOURCE). Imported in here: master lacks the
+    name, so a module-level import would fail the whole file's collection on red-on-base and hide why each of the
+    other new tests goes red."""
+    from vibeharness.core.sandbox import _TOP_MODULES_SOURCE
+
+    return ("import sys\n" + _TOP_MODULES_SOURCE + "def test_report():\n"
+            "    assert False, 'TOPMODS=' + ','.join(TOP) + '=END'\n")
+
+
+def _docker_image_ready() -> bool:
+    """docker 指令與預設的沙盒映像檔是否都在。
+    Whether both the docker command and the default sandbox image are present."""
+    import shutil
+    import subprocess
+
+    from vibeharness.core.sandbox import DEFAULT_DOCKER_IMAGE
+
+    return bool(shutil.which("docker")) and subprocess.run(
+        ["docker", "image", "inspect", DEFAULT_DOCKER_IMAGE], capture_output=True).returncode == 0
+
+
+def _sandbox_of_kind(kind):
+    """漂移測試要量的沙盒。沒有 Docker 或映像檔時 skip；VIBEHARNESS_REQUIRE_DOCKER=1（CI 的 Linux 格）時改成失敗，
+    Docker 版的保證才不會悄悄消失。
+    The sandbox the drift test measures. Without Docker or its image this skips; with VIBEHARNESS_REQUIRE_DOCKER=1 (the
+    CI Linux cells) it fails instead, so the Docker guarantee cannot vanish silently."""
+    from vibeharness.core.sandbox import DockerSandbox
+
+    if kind == "local":
+        return LocalSubprocessSandbox(timeout_seconds=120)
+    if not _docker_image_ready():
+        if os.environ.get("VIBEHARNESS_REQUIRE_DOCKER") == "1":
+            pytest.fail("VIBEHARNESS_REQUIRE_DOCKER=1 but Docker or the default sandbox image is unavailable")
+        pytest.skip("Docker or the default sandbox image is unavailable")
+    return DockerSandbox(timeout_seconds=120)
+
+
+@pytest.mark.parametrize("kind", ["local", "docker"])
+@pytest.mark.parametrize("collect_coverage", [False, True])
+def test_every_module_a_sandbox_imports_before_the_tests_is_a_shadowed_runner_name(tmp_path, kind, collect_coverage):
+    # 漂移檢查：實際跑沙盒，記下第一個產生的測試模組被匯入時已經載入、標準函式庫以外的頂層模組；目標頂層的同名
+    # 模組都會在測試之前取代它們，所以每一個都必須被列為頂替執行器：固定清單，加上沙盒回報的啟動時模組
+    # （GHSA-7w9x-2hhm-qqwp）。pytest 或 coverage 改版多匯入一個相依、或映像檔啟動時多匯入一個模組時，這裡會先變紅。
+    # 它刻意依賴執行環境：要量的就是這個環境（本機是 harness 自己的 Python，Docker 是映像檔的 Python）
+    # Drift check: run the sandbox for real and record the top-level modules outside the standard library that are
+    # loaded when the first generated test module is imported; a top-level target module of the same name replaces
+    # each of them before the tests, so every one must be listed as shadowing the runner: the fixed lists plus the
+    # start-up modules the sandbox reports (GHSA-7w9x-2hhm-qqwp). When a pytest or coverage release imports one more
+    # dependency, or the image imports one more module at start-up, this goes red first. It depends on the running
+    # environment on purpose: that environment is what it measures (the harness's own Python locally, the image's
+    # Python in Docker)
+    from vibeharness.core.sandbox import shadowed_runner_modules
+
+    sandbox = _sandbox_of_kind(kind)
+    startup = sandbox.startup_modules()
+    assert startup is not None
+
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "app.py").write_text("", encoding="utf-8")
+    run = sandbox.execute_pytest_files(
+        {"test_vh_001.py": _startup_modules_probe()}, working_dir=str(target), collect_coverage=collect_coverage)
+    found = re.search(r"TOPMODS=(.*?)=END", (run.junit_xml or "") + run.stdout)
+    assert found, run.stdout[-2000:]
+    loaded = [m for m in found.group(1).split(",") if m != "test_vh_001"]
+    assert "pytest" in loaded and ("coverage" in loaded) == collect_coverage, loaded
+
+    names = tmp_path / "names"
+    names.mkdir()
+    for module in loaded:
+        (names / f"{module}.py").write_text("", encoding="utf-8")
+    listed = shadowed_runner_modules(str(names), include_parent=False, startup_modules=startup)
+    assert sorted(m for m in loaded if str(names / f"{m}.py") not in listed) == []
+
+
+def test_a_target_module_named_like_one_the_local_sandbox_loads_at_start_up_is_the_only_gap(clean_live_run, monkeypatch):
+    # 判定由沙盒回報的啟動時模組決定：本機沙盒說它啟動時載入 vh_startup_probe，目標頂層的同名模組就是唯一的缺口
+    # runner_shadowed（GHSA-7w9x-2hhm-qqwp）。這個名稱不在任何固定清單裡，缺口只可能來自沙盒的回報
+    # The Verdict follows the start-up modules the sandbox reports: the local sandbox says it loads vh_startup_probe
+    # at start-up, so a top-level target module of that name is the only gap, runner_shadowed (GHSA-7w9x-2hhm-qqwp).
+    # The name is on no fixed list, so the gap can only come from the sandbox's report
+    monkeypatch.setattr(LocalSubprocessSandbox, "startup_modules", lambda self: frozenset({"vh_startup_probe"}))
+
+    summary = clean_live_run({"vh_startup_probe.py": ""})
+    reason = assert_only_gap(summary, "named like the test runner's")
+    assert "vh_startup_probe.py" in reason, reason
+
+
+def test_start_up_modules_the_local_sandbox_cannot_list_are_the_only_gap(clean_live_run, monkeypatch):
+    # 本機沙盒量不到啟動時載入的模組（回傳 None）時 fail closed：執行過 Python 測試，唯一的缺口就是「無法列出」，
+    # 因為頂替那些模組的目標模組可能沒被回報（GHSA-7w9x-2hhm-qqwp）；乾淨目標沒有同名模組，不會有其他缺口
+    # When the local sandbox cannot measure the modules loaded at start-up (it returns None), this fails closed: with
+    # Python tests run, the only gap is "cannot be listed", since a target module replacing one of them may go
+    # unreported (GHSA-7w9x-2hhm-qqwp); the clean target has no such module, so there is no other gap
+    monkeypatch.setattr(LocalSubprocessSandbox, "startup_modules", lambda self: None)
+
+    assert_only_gap(clean_live_run(), "loads at start-up could not be listed")
 
 
 def test_a_target_module_named_like_the_hypothesis_pytest_plugin_is_not_a_shadowed_runner(tmp_path):

@@ -768,6 +768,7 @@ class VibeHarnessCommander:
 
         reviewer_groups = routed_models(reviewer_models, "reviewer")
         verifier_groups = routed_models(sorted(set(self.debater.verifiers.values())), "verifier")
+        startup_modules = self.sandbox.startup_modules()
 
         gate = evaluate(GateEvidence(
             threat_report=threat_report,
@@ -815,11 +816,16 @@ class VibeHarnessCommander:
                 # 兩個階段各是獨立的批次：分別記錄、一起交給閘門（#375）
                 # The two phases are separate batches: each records its own, the gate gets both (#375)
                 import_order=wb_suite.import_order.plus(bb_suite.import_order),
-                # docker 沙盒的 PYTHONPATH 只有目標；本機沙盒還有目標的父目錄
-                # The docker sandbox's PYTHONPATH holds the target only; the local one also its parent
+                # docker 沙盒的 PYTHONPATH 只有目標；本機沙盒還有目標的父目錄。啟動時載入的模組由沙盒回報
+                # （GHSA-7w9x-2hhm-qqwp），量不到時閘門 fail closed
+                # The docker sandbox's PYTHONPATH holds the target only; the local one also its parent. The sandbox
+                # reports the modules loaded at start-up (GHSA-7w9x-2hhm-qqwp); when they cannot be measured the gate
+                # fails closed
                 runner_shadows=shadowed_runner_modules(
                     work_dir, include_parent=not isinstance(self.sandbox, DockerSandbox),
-                    python_paths=self.settings.sandbox.python_paths),
+                    python_paths=self.settings.sandbox.python_paths,
+                    startup_modules=startup_modules or frozenset()),
+                startup_modules_unknown=startup_modules is None,
                 # 目標自己的模組名稱：匯入不到它們不是映像檔缺套件（#372）
                 # The target's own module names: failing to import one is not a package missing from the image (#372)
                 target_modules=target_module_names(work_dir),

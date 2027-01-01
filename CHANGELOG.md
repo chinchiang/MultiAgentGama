@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 資安
+
+- `runner_shadowed` 證據缺口也涵蓋與「測試行程啟動時、任何測試執行之前就匯入的模組」同名的目標頂層模組：`pygments`（pytest 每次執行都會匯入）、平台專屬的 `_sysconfigdata_<平台>` 模組（涵蓋率執行；以 `_sysconfigdata_` 前綴比對），以及本機沙盒時，執行 harness 的 Python 啟動時載入的模組：以沙盒環境中會影響啟動時匯入的部分實際啟動它一次來量：允許清單的環境變數、只含呼叫端項目而不含目標的 `PYTHONPATH`、假家目錄與暫存目錄（`vibeharness/core/sandbox.py` 的 `startup_imported_modules`：例如 virtualenv 或 uv 建的 venv 裡的 `_virtualenv`、editable 安裝的 finder、setuptools 的 `_distutils_hack`，以及它們再匯入的模組）。量不到時（假家目錄或暫存目錄建不起來，或無法啟動、結束碼不是 0、逾時、輸出讀不懂），只要執行了 Python 測試，就以另一筆訊息記成這個缺口，因為頂替那些模組的目標模組可能沒被回報。Docker 沙盒不量，因為映像檔的 Python 不是 harness 的，只查固定清單。新的測試實際執行本機沙盒，以及 Docker 與沙盒映像檔都在時（CI 的 Linux 格必須有）的 Docker 沙盒，檢查第一個產生的測試模組匯入前已載入、標準函式庫以外的每個模組都被涵蓋，所以 pytest 或 coverage 改版、或映像檔多匯入一個模組時它會失敗（GHSA-7w9x-2hhm-qqwp）。
+
 ## [0.21.2] - 2026-12-31
 
 本次修補強化執行期與供應鏈資安防禦：在黑箱存活探測以單次 DNS 解析與 IP 釘選連線封死 SSRF DNS rebinding、以 POSIX 逐層 `openat` 消除目錄置換 TOCTOU 競態、強化 `live-smoke.yml` 與 Docker 逾時清理重試、新增預設拒絕的 `.dockerignore` 與 `skills-lock.json` 完整性檢查，並將 `core/sanitize.py`、`ai_static_scanner.py` 與離線校準腳本拆分為高內聚模組（零行為變更）。

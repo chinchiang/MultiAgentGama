@@ -150,6 +150,10 @@ class ExecutionEvidence:
     # 目標中與測試執行器或標準函式庫同名的模組（見 sandbox.shadowed_runner_modules）
     # Target modules named like the test runner's or the standard library's (see sandbox.shadowed_runner_modules)
     runner_shadows: Sequence[str] = ()
+    # 沙盒量不到執行測試的 Python 啟動時載入的模組，runner_shadows 可能漏掉頂替它們的目標模組（GHSA-7w9x-2hhm-qqwp）
+    # The sandbox could not measure the modules the Python running the tests loads at start-up, so runner_shadows
+    # may miss a target module replacing one of them (GHSA-7w9x-2hhm-qqwp)
+    startup_modules_unknown: bool = False
     # 只靠同批次另一個測試加上的 sys.path 路徑才 import 得到的測試，以及沒有 import 記錄的 Python 測試模組數（#375）
     # Tests that imported only through a sys.path entry another test of the batch added, and the number of Python
     # test modules without an import record (#375)
@@ -445,6 +449,12 @@ def _evidence_gaps(evidence: GateEvidence, missing: Dict[str, int]) -> List[Evid
             f"The target has modules named like the test runner's or the standard library's ({shown}); they can replace "
             "pytest, its plugins or the standard-library modules they import, so the Python test results cannot be "
             "trusted"
+        ))
+    if ex.startup_modules_unknown and ran_python:
+        gap(GapCode.RUNNER_SHADOWED, bi(
+            "執行 Python 測試的直譯器啟動時載入的模組無法列出，頂替它們的目標模組可能沒被回報，Python 測試結果因此不可信",
+            "The modules the Python running the tests loads at start-up could not be listed, so a target module "
+            "replacing one of them may go unreported and the Python test results cannot be trusted"
         ))
     if ex.import_order.leaks:
         first_by_test: Dict[str, OrderDependentImport] = {}

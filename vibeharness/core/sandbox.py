@@ -1,3 +1,4 @@
+import json
 import subprocess
 import tempfile
 import os
@@ -8,7 +9,7 @@ import shutil  # noqa: F401  # 供呼叫端與測試透過 sandbox.shutil 修補
 import signal
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Protocol, Sequence, Tuple, List
+from typing import AbstractSet, Any, Dict, FrozenSet, Optional, Protocol, Sequence, Tuple, List
 
 from vibeharness.core.i18n import bi
 from vibeharness.core.jscoverage import JsLineCoverage
@@ -90,6 +91,11 @@ class Sandbox(Protocol):
     supports_typescript: bool
 
     def js_coverage_problem(self) -> Optional[str]: ...
+
+    # 執行測試的 Python 啟動時載入、目標模組可能取代的模組；None 表示量不到（見 startup_imported_modules）
+    # The modules the Python running the tests loads at start-up, which a target module may replace; None when they
+    # cannot be measured (see startup_imported_modules)
+    def startup_modules(self) -> Optional[FrozenSet[str]]: ...
 
     # JS/TS 逐行涵蓋率透過回傳值 SandboxRun.js_coverage 傳回 ／ JS/TS per-line coverage is returned on SandboxRun.js_coverage
     def execute_pytest_files(
@@ -221,6 +227,19 @@ def sandbox_temp_env(run_dir: str) -> Dict[str, str]:
     temp = os.path.join(run_dir, "tmp")
     os.makedirs(temp, exist_ok=True)
     return {"TMPDIR": temp, "TMP": temp, "TEMP": temp}
+
+
+def _caller_pythonpath() -> List[str]:
+    """呼叫端 PYTHONPATH 的各個項目，相對路徑與空白項目一律相對於 VibeHarness 啟動時的工作目錄解析，避免落進目標
+    複本（#379）。
+    The entries of the caller's PYTHONPATH, relative and empty ones resolved against VibeHarness's cwd, never the
+    target copy (#379)."""
+    existing = os.environ.get("PYTHONPATH", "")
+    if not existing:
+        return []
+    caller_cwd = os.getcwd()
+    return [entry if os.path.isabs(entry) else os.path.abspath(os.path.join(caller_cwd, entry))
+            for entry in existing.split(os.pathsep)]
 
 
 def _without_real_home(env: Dict[str, str]) -> Dict[str, str]:
@@ -378,9 +397,13 @@ def _read_capture(stream: Any) -> str:
 # plugins, coverage, and the sitecustomize / usercustomize Python imports at start-up. A top-level module of the same
 # name in the target replaces the runner and can write its own JUnit report
 RUNNER_MODULES = (
-    "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "coverage", "pytest_cov",
+    "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "pygments", "coverage", "pytest_cov",
     "hypothesis", "sitecustomize", "usercustomize",
 )
+# 名稱隨平台而變、所以以前綴比對的執行器模組：涵蓋率執行在啟動時匯入 _sysconfigdata_<平台>（GHSA-7w9x-2hhm-qqwp）
+# Runner modules whose name varies by platform, so they are matched by prefix: coverage runs import
+# _sysconfigdata_<platform> at start-up (GHSA-7w9x-2hhm-qqwp)
+RUNNER_MODULE_PREFIXES = ("_sysconfigdata_",)
 # 目標也排在標準函式庫前面，所以頂層與標準函式庫同名的模組，可能在 pytest 與 coverage 的行程裡取代它們之後才匯入的
 # 標準函式庫模組，即使沒有任何產生的測試匯入它（GHSA-86c5-866c-99h6）。名稱來自執行 harness 的 Python
 # The target also sits ahead of the standard library, so a top-level module named like a standard-library one can
@@ -388,6 +411,66 @@ RUNNER_MODULES = (
 # imports it (GHSA-86c5-866c-99h6). The names come from the Python running the harness
 _SHADOWED_NAMES = frozenset(RUNNER_MODULES) | sys.stdlib_module_names
 _EXTENSION_SUFFIXES = (".so", ".pyd")
+
+
+def _is_shadowed_name(name: str, startup_modules: AbstractSet[str] = frozenset()) -> bool:
+    """`name` 是否與 RUNNER_MODULES、RUNNER_MODULE_PREFIXES、標準函式庫或 `startup_modules` 裡的模組同名。
+    Whether `name` is named like a module in RUNNER_MODULES, RUNNER_MODULE_PREFIXES, the standard library or
+    `startup_modules`."""
+    return name in _SHADOWED_NAMES or name in startup_modules or name.startswith(RUNNER_MODULE_PREFIXES)
+
+
+# 量啟動時載入的模組的時間上限：Python 啟動一次通常不到 1 秒，留寬是為了慢的 CI 機器
+# The time limit for measuring the modules loaded at start-up: starting Python once usually takes under a second, and
+# the slack is for slow CI machines
+_STARTUP_PROBE_SECONDS = 30.0
+_STARTUP_PROBE_MARK = "VH_STARTUP_MODULES="
+# 一段原始碼：把 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組排序後存進 TOP（需要先匯入 sys）。
+# __main__／__mp_main__ 的 spec 名稱是別的模組或沒有 spec，$coverage 沒有來自檔案的 spec，都不會從 sys.path 匯入。
+# 這裡的探針與漂移測試的探針共用它，兩者量的是同一條規則
+# A source fragment that stores in TOP, sorted, the top-level modules in sys.modules outside the standard library
+# that were loaded from a file under their own name (sys must be imported first). The spec of __main__ / __mp_main__
+# names another module or is missing, and $coverage has no spec from a file, so none of them is imported from
+# sys.path. The probe here and the drift test's probe share it, so both measure by the same rule
+_TOP_MODULES_SOURCE = (
+    "def _from_file(name):\n"
+    "    spec = getattr(sys.modules.get(name), '__spec__', None)\n"
+    "    return spec is not None and spec.name == name and spec.origin not in (None, 'built-in', 'frozen')\n"
+    "TOP = sorted(m for m in list(sys.modules) if '.' not in m and m not in sys.stdlib_module_names\n"
+    "             and _from_file(m))\n"
+)
+# 印出 TOP ／ Prints TOP
+_STARTUP_PROBE = "import json, sys\n" + _TOP_MODULES_SOURCE + f"print({_STARTUP_PROBE_MARK!r} + json.dumps(TOP))\n"
+
+
+def startup_imported_modules(python: str, env: Dict[str, str]) -> Optional[FrozenSet[str]]:
+    """以 `env` 在全新的空暫存目錄啟動一次 `python`，回傳它啟動後已載入、標準函式庫以外、以自己的名稱從檔案載入的
+    頂層模組。本機沙盒用 harness 自己的 Python 執行 pytest，這些模組（.pth 檔的 import 行匯入的，以及它們再匯入的）
+    在任何測試之前就已載入，目標頂層的同名模組會取代它們（GHSA-7w9x-2hhm-qqwp）。無法啟動、結束碼不是 0、逾時或
+    輸出讀不懂時回傳 None：呼叫端無法列出它們，要 fail closed。
+    Starts `python` once with `env` in a fresh empty temporary directory and returns the top-level modules outside
+    the standard library that are loaded after start-up from a file under their own name. The local sandbox runs pytest
+    with the harness's own Python, so these modules (those the import lines of .pth files import, and whatever those
+    import) are loaded before any test, and a top-level target module of the same name replaces them
+    (GHSA-7w9x-2hhm-qqwp). Returns None when it cannot start, exits non-zero, times out or prints unreadable output:
+    the caller cannot list them and must fail closed."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="vibe_startup_") as cwd:
+            proc = subprocess.run([python, "-c", _STARTUP_PROBE], cwd=cwd, env=env, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=_STARTUP_PROBE_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    lines = [line for line in proc.stdout.splitlines() if line.startswith(_STARTUP_PROBE_MARK)]
+    try:
+        names = json.loads(lines[-1][len(_STARTUP_PROBE_MARK):]) if lines else None
+    except ValueError:
+        return None
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return None
+    return frozenset(names)
+
 
 # 兩個沙盒都關掉 pytest 的外掛自動載入，所以 sys.path 上（包括目標裡）以 pytest11 entry point 宣告的外掛都不會
 # 被載入（GHSA-gw2f-5h9v-p5wc）；需要的外掛（涵蓋率）以 -p 明確載入
@@ -462,14 +545,17 @@ def python_path_dirs(work_dir: str, python_paths: Sequence[str]) -> List[str]:
     return [os.path.normpath(os.path.join(root, p)) for p in python_paths]
 
 
-def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_paths: Sequence[str] = ()) -> List[str]:
+def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_paths: Sequence[str] = (),
+                            startup_modules: AbstractSet[str] = frozenset()) -> List[str]:
     """`base_dir`（以及 include_parent 時它的父目錄，本機沙盒把兩者都放進 PYTHONPATH；還有 `python_paths`，相對於 base_dir
-    的 global.python_paths，#374）頂層與 RUNNER_MODULES 或標準函式庫（sys.stdlib_module_names）同名的模組，
+    的 global.python_paths，#374）頂層與 RUNNER_MODULES、RUNNER_MODULE_PREFIXES 的前綴、`startup_modules`（沙盒的
+    startup_modules() 回報的，GHSA-7w9x-2hhm-qqwp）或標準函式庫（sys.stdlib_module_names）同名的模組，
     以 "<目錄>/<項目>" 列出並排序：`name.py`、`name.pyc`、含 `__init__.py` 的目錄，或 `name.*.so`／`.pyd` 擴充模組
     （沒有 `__init__.py` 的目錄是命名空間套件，敵不過已安裝的一般套件或標準函式庫）。讀不到的目錄略過。
     The top-level modules of `base_dir` (and, with include_parent, its parent: the local sandbox puts both on
-    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES or
-    the standard library (sys.stdlib_module_names), listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a
+    PYTHONPATH; and `python_paths`, the global.python_paths relative to base_dir, #374) named like RUNNER_MODULES, a
+    RUNNER_MODULE_PREFIXES prefix, `startup_modules` (what the sandbox's startup_modules() reports,
+    GHSA-7w9x-2hhm-qqwp) or the standard library (sys.stdlib_module_names), listed sorted as "<dir>/<entry>": `name.py`, `name.pyc`, a
     directory with `__init__.py`, or a `name.*.so` / `.pyd` extension (a directory without `__init__.py` is a
     namespace package, which loses to an installed regular package or the standard library). An unreadable directory
     is skipped."""
@@ -486,11 +572,11 @@ def shadowed_runner_modules(base_dir: str, include_parent: bool = True, python_p
         for entry in entries:
             path = os.path.join(directory, entry)
             stem, ext = os.path.splitext(entry)
-            if ext in (".py", ".pyc") and stem in _SHADOWED_NAMES and os.path.isfile(path):
+            if ext in (".py", ".pyc") and _is_shadowed_name(stem, startup_modules) and os.path.isfile(path):
                 found.add(path)
-            elif ext in _EXTENSION_SUFFIXES and entry.split(".", 1)[0] in _SHADOWED_NAMES:
+            elif ext in _EXTENSION_SUFFIXES and _is_shadowed_name(entry.split(".", 1)[0], startup_modules):
                 found.add(path)
-            elif entry in _SHADOWED_NAMES and os.path.isfile(os.path.join(path, "__init__.py")):
+            elif _is_shadowed_name(entry, startup_modules) and os.path.isfile(os.path.join(path, "__init__.py")):
                 found.add(path)
     return sorted(found)
 
@@ -822,6 +908,32 @@ class LocalSubprocessSandbox:
         Why JS/TS line coverage cannot be collected; the Node sandboxes override it by version."""
         return REASON_JS_COVERAGE_UNSUPPORTED
 
+    def startup_modules(self) -> Optional[FrozenSet[str]]:
+        """本機沙盒用 harness 自己的 Python（sys.executable）執行 pytest：實際啟動它一次，量它啟動時載入的模組
+        （GHSA-7w9x-2hhm-qqwp）。環境取 _build_command 裡會影響啟動時匯入的部分：允許清單的環境變數
+        （build_safe_env）、只含呼叫端項目的 PYTHONPATH（不含目標與它的父目錄）、假家目錄（sandbox_home_env，
+        包括 PYTHONUSERBASE）與暫存目錄（sandbox_temp_env）。_build_command 另外設的 COVERAGE_FILE、COVERAGE_RCFILE、
+        PYTHONDONTWRITEBYTECODE、PYTEST_PLUGIN_ENV 只有 coverage、pytest 或寫 bytecode 時才讀，custom_env 又擋掉了會在
+        啟動時匯入模組的變數（filter_custom_env），所以這裡不帶。目標不在 PYTHONPATH 上，量到的是 harness 的環境，
+        不是目標的模組。量不到時回傳 None，包括假家目錄或暫存目錄建不起來（OSError）。
+        The local sandbox runs pytest with the harness's own Python (sys.executable): starts it once for real and
+        measures the modules it loads at start-up (GHSA-7w9x-2hhm-qqwp). The environment takes the parts of
+        _build_command's that affect start-up imports: the allowlisted variables (build_safe_env), a PYTHONPATH holding
+        only the caller's entries (not the target or its parent), the fake home (sandbox_home_env, PYTHONUSERBASE
+        included) and the temp directory (sandbox_temp_env). The COVERAGE_FILE, COVERAGE_RCFILE,
+        PYTHONDONTWRITEBYTECODE and PYTEST_PLUGIN_ENV that _build_command also sets are read only by coverage, pytest
+        or the bytecode writer, and custom_env already has the variables that import a module at start-up filtered
+        out (filter_custom_env), so none of them is set here. The target is not on PYTHONPATH, so this measures the
+        harness's environment, not the target's modules. Returns None when they cannot be measured, including when
+        the fake home or the temp directory cannot be made (OSError)."""
+        try:
+            with tempfile.TemporaryDirectory(prefix="vibe_startup_env_") as run_dir:
+                env = build_safe_env({"PYTHONPATH": os.pathsep.join(_caller_pythonpath()),
+                                      **sandbox_home_env(run_dir), **sandbox_temp_env(run_dir)})
+                return startup_imported_modules(sys.executable, _without_real_home(env))
+        except OSError:
+            return None
+
     def execute_pytest_files(
         self,
         files: Dict[str, str],
@@ -1003,14 +1115,7 @@ class LocalSubprocessSandbox:
         Returns (command, cwd, env) for one pytest run over the modules in run_dir."""
         # 把路徑注入 PYTHONPATH，讓目標模組能可靠地被解析
         # Inject paths into PYTHONPATH to resolve target modules reliably
-        paths_to_inject = [base_dir, os.path.dirname(base_dir)]
-        existing_pythonpath = os.environ.get("PYTHONPATH", "")
-        if existing_pythonpath:
-            # 呼叫端的相對路徑與空白項目一律相對於 VibeHarness 啟動時的工作目錄解析，避免落進目標複本（#379）
-            # Resolve the caller's relative and empty entries against VibeHarness's cwd, never the target copy (#379)
-            caller_cwd = os.getcwd()
-            for entry in existing_pythonpath.split(os.pathsep):
-                paths_to_inject.append(entry if os.path.isabs(entry) else os.path.abspath(os.path.join(caller_cwd, entry)))
+        paths_to_inject = [base_dir, os.path.dirname(base_dir), *_caller_pythonpath()]
         coverage_config = empty_coverage_config(run_dir)
         env = build_safe_env({
             "PYTHONPATH": os.pathsep.join(paths_to_inject),
