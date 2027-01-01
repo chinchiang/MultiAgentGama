@@ -386,6 +386,19 @@ def test_shadowed_runner_modules_lists_modules_the_runner_imports_at_start_up(tm
     assert shadowed_runner_modules(str(tmp_path), include_parent=False) == expected
 
 
+def test_shadowed_runner_modules_lists_a_module_named_colorama(tmp_path):
+    # Windows 上 pytest 在第一個測試模組被匯入之前就載入 colorama（CI 的 Windows 格上漂移測試量到），目標頂層的
+    # colorama.py 會取代它（GHSA-7w9x-2hhm-qqwp）。名稱不分平台都列：檢查跑在 harness 這一邊，目標可能在別的平台執行
+    # On Windows pytest loads colorama before the first test module is imported (the drift test measured it on CI's
+    # Windows cells), so a top-level colorama.py in the target replaces it (GHSA-7w9x-2hhm-qqwp). The name is listed
+    # on every platform: the check runs on the harness's side, and the target may run on another platform
+    from vibeharness.core.sandbox import shadowed_runner_modules
+
+    (tmp_path / "colorama.py").write_text("", encoding="utf-8")
+    (tmp_path / "app.py").write_text("", encoding="utf-8")
+    assert shadowed_runner_modules(str(tmp_path), include_parent=False) == [str(tmp_path / "colorama.py")]
+
+
 def _bare_venv(root):
     """在 `root` 建一個沒有 pip 的 venv，回傳它的 Python 與 site-packages。
     Creates a venv without pip under `root` and returns its Python and site-packages."""

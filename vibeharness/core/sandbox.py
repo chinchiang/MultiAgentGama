@@ -391,13 +391,15 @@ def _read_capture(stream: Any) -> str:
     return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
 
-# 測試執行器本身在目標之後才匯入、目標卻排在 sys.path 前面的模組：pytest 與它的相依和外掛、涵蓋率，以及 Python
-# 啟動時自動匯入的 sitecustomize／usercustomize。目標頂層有同名模組時，它就取代了執行器，能自己寫出 JUnit 報告
+# 測試執行器本身在目標之後才匯入、目標卻排在 sys.path 前面的模組：pytest 與它的相依和外掛（Windows 上還有 colorama，
+# GHSA-7w9x-2hhm-qqwp）、涵蓋率，以及 Python 啟動時自動匯入的 sitecustomize／usercustomize。目標頂層有同名模組時，
+# 它就取代了執行器，能自己寫出 JUnit 報告
 # Modules the test runner imports while the target sits ahead of them on sys.path: pytest with its dependencies and
-# plugins, coverage, and the sitecustomize / usercustomize Python imports at start-up. A top-level module of the same
-# name in the target replaces the runner and can write its own JUnit report
+# plugins (colorama too on Windows, GHSA-7w9x-2hhm-qqwp), coverage, and the sitecustomize / usercustomize Python
+# imports at start-up. A top-level module of the same name in the target replaces the runner and can write its own
+# JUnit report
 RUNNER_MODULES = (
-    "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "pygments", "coverage", "pytest_cov",
+    "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "py", "pygments", "colorama", "coverage", "pytest_cov",
     "hypothesis", "sitecustomize", "usercustomize",
 )
 # 名稱隨平台而變、所以以前綴比對的執行器模組：涵蓋率執行在啟動時匯入 _sysconfigdata_<平台>（GHSA-7w9x-2hhm-qqwp）
