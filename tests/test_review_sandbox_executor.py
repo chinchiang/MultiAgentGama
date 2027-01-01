@@ -4,6 +4,7 @@ Regression tests for sandbox / test-executor review findings: environment leaks,
 attribution, vacuous class test methods, the JS timeout budget, Node's error tags and a 0s per-test budget."""
 import json
 import os
+import pathlib
 import re
 import sys
 import time
@@ -385,37 +386,43 @@ def test_shadowed_runner_modules_lists_modules_the_runner_imports_at_start_up(tm
     assert shadowed_runner_modules(str(tmp_path), include_parent=False) == expected
 
 
-def test_the_modules_site_pth_files_import_at_start_up_are_shadowed_runner_names(tmp_path):
-    # Python 啟動時執行 site-packages 裡 .pth 檔以 import 開頭的行（virtualenv／uv 的 _virtualenv、editable 安裝的
-    # finder、setuptools 的 _distutils_hack），本機沙盒用的就是 harness 自己的 Python：這些模組在任何測試之前就被匯入，
-    # 目標頂層的同名模組會取代它們（GHSA-7w9x-2hhm-qqwp）；路徑行與註解不算
-    # At start-up Python runs the lines of the site-packages .pth files that start with import (virtualenv / uv's
-    # _virtualenv, an editable install's finder, setuptools' _distutils_hack), and the local sandbox runs the
-    # harness's own Python: these modules are imported before any test, and a top-level target module of the same name
-    # replaces them (GHSA-7w9x-2hhm-qqwp); path lines and comments do not count
-    from vibeharness.core.sandbox import pth_imported_modules, shadowed_runner_modules
+def _bare_venv(root):
+    """在 `root` 建一個沒有 pip 的 venv，回傳它的 Python 與 site-packages。
+    Creates a venv without pip under `root` and returns its Python and site-packages."""
+    import subprocess
 
-    site = tmp_path / "site-packages"
-    site.mkdir()
-    (site / "_virtualenv.pth").write_text("import _virtualenv\n", encoding="utf-8")
-    (site / "__editable__.app-1.0.pth").write_text(
-        "import __editable___app_1_0_finder; __editable___app_1_0_finder.install()\n", encoding="utf-8")
-    (site / "distutils-precedence.pth").write_text(
-        "import os; enabled = os.environ.get('X', 'local') == 'local'; "
-        "enabled and __import__('_distutils_hack').add_shim(); \n", encoding="utf-8")
-    (site / "paths.pth").write_text("# import not_a_module\n/opt/extra\nimportlib_note\n", encoding="utf-8")
-    (site / "notes.txt").write_text("import not_a_pth\n", encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(root)], check=True, capture_output=True)
+    python = root / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    purelib = subprocess.run([str(python), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+    return str(python), purelib
 
-    names = pth_imported_modules([str(site)])
-    assert names == {"_virtualenv", "__editable___app_1_0_finder", "os", "_distutils_hack"}
 
-    target = tmp_path / "target"
-    target.mkdir()
-    for name in ("_virtualenv.py", "_distutils_hack.py", "app.py"):
-        (target / name).write_text("", encoding="utf-8")
-    assert shadowed_runner_modules(str(target), include_parent=False) == []
-    assert shadowed_runner_modules(str(target), include_parent=False, startup_modules=names) == sorted(
-        str(target / name) for name in ("_distutils_hack.py", "_virtualenv.py"))
+def test_the_modules_a_python_imports_at_start_up_are_measured_not_parsed(tmp_path):
+    # Python 啟動時執行 site-packages 裡 .pth 檔的 import 行；那一行可以用 exec 匯入，被匯入的模組又能匯入別的模組，
+    # 解析 .pth 的文字看不到這些（GHSA-7w9x-2hhm-qqwp）。實際啟動一次才量得到：兩個都要回報，標準函式庫不回報
+    # At start-up Python runs the import lines of the site-packages .pth files; such a line can import through exec,
+    # and the module it imports can import another, which parsing the .pth text cannot see (GHSA-7w9x-2hhm-qqwp).
+    # Only starting it once measures them: both must be reported, and the standard library must not be
+    from vibeharness.core.sandbox import startup_imported_modules
+
+    python, purelib = _bare_venv(tmp_path / "venv")
+    site_dir = pathlib.Path(purelib)
+    (site_dir / "vh_startup.pth").write_text('import sys; exec("import vh_exec_mod")\n', encoding="utf-8")
+    (site_dir / "vh_exec_mod.py").write_text("import vh_indirect_mod\n", encoding="utf-8")
+    (site_dir / "vh_indirect_mod.py").write_text("", encoding="utf-8")
+
+    assert startup_imported_modules(python, {"PATH": os.environ.get("PATH", "")}) == frozenset(
+        {"vh_exec_mod", "vh_indirect_mod"})
+
+
+def test_start_up_modules_are_unknown_when_the_python_cannot_start(tmp_path):
+    # 量不到就回傳 None，不是空集合：呼叫端要能分辨「沒有」與「不知道」，後者要 fail closed（GHSA-7w9x-2hhm-qqwp）
+    # Returns None, not an empty set, when nothing can be measured: the caller must tell "none" from "unknown", and
+    # the latter fails closed (GHSA-7w9x-2hhm-qqwp)
+    from vibeharness.core.sandbox import startup_imported_modules
+
+    assert startup_imported_modules(str(tmp_path / "no-such-python"), {"PATH": os.environ.get("PATH", "")}) is None
 
 
 # 產生的測試模組被匯入時，以斷言訊息寫出 sys.modules 裡標準函式庫以外、以自己的名稱從檔案載入的頂層模組
@@ -434,21 +441,58 @@ _STARTUP_MODULES_PROBE = (
     "    assert False, 'TOPMODS=' + ','.join(TOP) + '=END'\n")
 
 
+def _docker_image_ready() -> bool:
+    """docker 指令與預設的沙盒映像檔是否都在。
+    Whether both the docker command and the default sandbox image are present."""
+    import shutil
+    import subprocess
+
+    from vibeharness.core.sandbox import DEFAULT_DOCKER_IMAGE
+
+    return bool(shutil.which("docker")) and subprocess.run(
+        ["docker", "image", "inspect", DEFAULT_DOCKER_IMAGE], capture_output=True).returncode == 0
+
+
+def _sandbox_of_kind(kind):
+    """漂移測試要量的沙盒。沒有 Docker 或映像檔時 skip；VIBEHARNESS_REQUIRE_DOCKER=1（CI 的 Linux 格）時改成失敗，
+    Docker 版的保證才不會悄悄消失。
+    The sandbox the drift test measures. Without Docker or its image this skips; with VIBEHARNESS_REQUIRE_DOCKER=1 (the
+    CI Linux cell) it fails instead, so the Docker guarantee cannot vanish silently."""
+    from vibeharness.core.sandbox import DockerSandbox
+
+    if kind == "local":
+        return LocalSubprocessSandbox(timeout_seconds=120)
+    if not _docker_image_ready():
+        if os.environ.get("VIBEHARNESS_REQUIRE_DOCKER") == "1":
+            pytest.fail("VIBEHARNESS_REQUIRE_DOCKER=1 but Docker or the default sandbox image is unavailable")
+        pytest.skip("Docker or the default sandbox image is unavailable")
+    return DockerSandbox(timeout_seconds=120)
+
+
+@pytest.mark.parametrize("kind", ["local", "docker"])
 @pytest.mark.parametrize("collect_coverage", [False, True])
-def test_every_module_the_local_sandbox_imports_before_the_tests_is_a_shadowed_runner_name(tmp_path, collect_coverage):
-    # 漂移檢查：實際跑本機沙盒，記下第一個產生的測試模組被匯入時已經載入、標準函式庫以外的頂層模組；目標頂層的同名
-    # 模組都會在測試之前取代它們，所以每一個都必須被列為頂替執行器（GHSA-7w9x-2hhm-qqwp）。pytest 或 coverage 改版
-    # 多匯入一個相依時，這裡會先變紅
-    # Drift check: run the local sandbox for real and record the top-level modules outside the standard library that
-    # are loaded when the first generated test module is imported; a top-level target module of the same name replaces
-    # each of them before the tests, so every one must be listed as shadowing the runner (GHSA-7w9x-2hhm-qqwp). When a
-    # pytest or coverage release imports one more dependency, this goes red first
-    from vibeharness.core.sandbox import LocalSubprocessSandbox, pth_imported_modules, shadowed_runner_modules
+def test_every_module_a_sandbox_imports_before_the_tests_is_a_shadowed_runner_name(tmp_path, kind, collect_coverage):
+    # 漂移檢查：實際跑沙盒，記下第一個產生的測試模組被匯入時已經載入、標準函式庫以外的頂層模組；目標頂層的同名
+    # 模組都會在測試之前取代它們，所以每一個都必須被列為頂替執行器：固定清單，加上沙盒回報的啟動時模組
+    # （GHSA-7w9x-2hhm-qqwp）。pytest 或 coverage 改版多匯入一個相依、或映像檔啟動時多匯入一個模組時，這裡會先變紅。
+    # 它刻意依賴執行環境：要量的就是這個環境（本機是 harness 自己的 Python，Docker 是映像檔的 Python）
+    # Drift check: run the sandbox for real and record the top-level modules outside the standard library that are
+    # loaded when the first generated test module is imported; a top-level target module of the same name replaces
+    # each of them before the tests, so every one must be listed as shadowing the runner: the fixed lists plus the
+    # start-up modules the sandbox reports (GHSA-7w9x-2hhm-qqwp). When a pytest or coverage release imports one more
+    # dependency, or the image imports one more module at start-up, this goes red first. It depends on the running
+    # environment on purpose: that environment is what it measures (the harness's own Python locally, the image's
+    # Python in Docker)
+    from vibeharness.core.sandbox import shadowed_runner_modules
+
+    sandbox = _sandbox_of_kind(kind)
+    startup = sandbox.startup_modules()
+    assert startup is not None
 
     target = tmp_path / "target"
     target.mkdir()
     (target / "app.py").write_text("", encoding="utf-8")
-    run = LocalSubprocessSandbox(timeout_seconds=120).execute_pytest_files(
+    run = sandbox.execute_pytest_files(
         {"test_vh_001.py": _STARTUP_MODULES_PROBE}, working_dir=str(target), collect_coverage=collect_coverage)
     found = re.search(r"TOPMODS=(.*?)=END", (run.junit_xml or "") + run.stdout)
     assert found, run.stdout[-2000:]
@@ -459,8 +503,32 @@ def test_every_module_the_local_sandbox_imports_before_the_tests_is_a_shadowed_r
     names.mkdir()
     for module in loaded:
         (names / f"{module}.py").write_text("", encoding="utf-8")
-    listed = shadowed_runner_modules(str(names), include_parent=False, startup_modules=pth_imported_modules())
+    listed = shadowed_runner_modules(str(names), include_parent=False, startup_modules=startup)
     assert sorted(m for m in loaded if str(names / f"{m}.py") not in listed) == []
+
+
+def test_a_target_module_named_like_one_the_local_sandbox_loads_at_start_up_is_the_only_gap(clean_live_run, monkeypatch):
+    # 判定由沙盒回報的啟動時模組決定：本機沙盒說它啟動時載入 vh_startup_probe，目標頂層的同名模組就是唯一的缺口
+    # runner_shadowed（GHSA-7w9x-2hhm-qqwp）。這個名稱不在任何固定清單裡，缺口只可能來自沙盒的回報
+    # The Verdict follows the start-up modules the sandbox reports: the local sandbox says it loads vh_startup_probe
+    # at start-up, so a top-level target module of that name is the only gap, runner_shadowed (GHSA-7w9x-2hhm-qqwp).
+    # The name is on no fixed list, so the gap can only come from the sandbox's report
+    monkeypatch.setattr(LocalSubprocessSandbox, "startup_modules", lambda self: frozenset({"vh_startup_probe"}))
+
+    summary = clean_live_run({"vh_startup_probe.py": ""})
+    reason = assert_only_gap(summary, "named like the test runner's")
+    assert "vh_startup_probe.py" in reason, reason
+
+
+def test_start_up_modules_the_local_sandbox_cannot_list_are_the_only_gap(clean_live_run, monkeypatch):
+    # 本機沙盒量不到啟動時載入的模組（回傳 None）時 fail closed：執行過 Python 測試，唯一的缺口就是「無法列出」，
+    # 因為頂替那些模組的目標模組可能沒被回報（GHSA-7w9x-2hhm-qqwp）；乾淨目標沒有同名模組，不會有其他缺口
+    # When the local sandbox cannot measure the modules loaded at start-up (it returns None), this fails closed: with
+    # Python tests run, the only gap is "cannot be listed", since a target module replacing one of them may go
+    # unreported (GHSA-7w9x-2hhm-qqwp); the clean target has no such module, so there is no other gap
+    monkeypatch.setattr(LocalSubprocessSandbox, "startup_modules", lambda self: None)
+
+    assert_only_gap(clean_live_run(), "loads at start-up could not be listed")
 
 
 def test_a_target_module_named_like_the_hypothesis_pytest_plugin_is_not_a_shadowed_runner(tmp_path):
@@ -516,27 +584,6 @@ def test_a_target_module_named_like_the_standard_library_is_an_evidence_gap(clea
     assert clean_live_run({}).overall_status == "READY_TO_SHIP"
     reason = assert_only_gap(clean_live_run({"queue.py": ""}), "standard library")
     assert "queue.py" in reason, reason
-
-
-def test_a_target_module_named_like_one_a_site_pth_file_imports_is_an_evidence_gap(clean_live_run, tmp_path,
-                                                                                    monkeypatch):
-    """harness 的 site-packages 裡有個 .pth 檔在啟動時匯入 vh_startup_probe，目標頂層有空的 vh_startup_probe.py：
-    本機沙盒用 harness 自己的 Python，啟動時就匯入它，所以它是唯一的一筆缺口，判定是 INCONCLUSIVE
-    （GHSA-7w9x-2hhm-qqwp）。只換掉 harness 看到的 site 目錄，沙盒的 Python 照常啟動。
-    A .pth file in the harness's site-packages imports vh_startup_probe at start-up, and the target has an empty
-    top-level vh_startup_probe.py: the local sandbox runs the harness's own Python, which imports it at start-up, so it
-    is the only gap and the Verdict is INCONCLUSIVE (GHSA-7w9x-2hhm-qqwp). Only the site directories the harness sees
-    are replaced; the sandbox's Python starts as usual."""
-    import site
-
-    site_dir = tmp_path / "site-packages"
-    site_dir.mkdir()
-    (site_dir / "vh_startup.pth").write_text("import vh_startup_probe\n", encoding="utf-8")
-    monkeypatch.setattr(site, "getsitepackages", lambda: [str(site_dir)])
-    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)
-    assert clean_live_run({}).overall_status == "READY_TO_SHIP"
-    reason = assert_only_gap(clean_live_run({"vh_startup_probe.py": ""}), "named like the test runner's")
-    assert "vh_startup_probe.py" in reason, reason
 
 
 _PASS_AND_XFAIL = (
