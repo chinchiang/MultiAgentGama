@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.21.3] - 2027-01-02
+
+This patch closes a gap in the `runner_shadowed` evidence gap: a target module named like one the test process loads before any test runs (`pygments`, `colorama` on Windows, `_sysconfigdata_*`, and the modules the harness's own Python loads at start-up, now measured rather than parsed from `.pth` files) is reported, and a start-up that cannot be measured fails closed (GHSA-7w9x-2hhm-qqwp).
+
 ### Security
 
 - The `runner_shadowed` evidence gap also covers a top-level target module named like a module the test process imports at start-up before any test runs: `pygments` (which pytest imports on every run), `colorama` (which pytest loads on Windows before the first test module; the drift test below found it on CI's Windows cells), the platform's `_sysconfigdata_<platform>` module (coverage runs; matched by its `_sysconfigdata_` prefix), and, for the local sandbox, the modules the harness's Python loads at start-up, measured by starting it once with the parts of the sandbox's environment that affect start-up imports: the allowlisted variables, a `PYTHONPATH` of the caller's entries without the target, the fake home and the temp directory (`startup_imported_modules` in `vibeharness/core/sandbox.py`: for example `_virtualenv` in a virtualenv or uv venv, an editable install's finder, setuptools' `_distutils_hack`, and whatever these import in turn). When that measurement fails (the fake home or temp directory cannot be made, or the Python does not start, exits non-zero, times out or prints unreadable output) and Python tests ran, the gap is recorded with its own message, since a target module replacing one of those modules could go unreported. The Docker sandbox measures nothing, since its image's Python is not the harness's, and checks only the fixed lists. A new test runs the local sandbox and, where Docker and the sandbox image are available (required on CI's Linux cells), the Docker sandbox, and checks that every module outside the standard library loaded before the first generated test module is covered, so a pytest or coverage release, or an image, that imports one more module fails it (GHSA-7w9x-2hhm-qqwp).
@@ -1082,7 +1086,8 @@ Initial release.
 - CI matrix: ubuntu / windows × Python 3.10 / 3.13, with lint and coverage reporting
 - MIT license
 
-[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.2...HEAD
+[Unreleased]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.3...HEAD
+[0.21.3]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.2...v0.21.3
 [0.21.2]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/chinchiang/MultiAgentGama/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/chinchiang/MultiAgentGama/compare/v0.20.3...v0.21.0
